@@ -48,6 +48,72 @@ function statusCell(tab,binding){
  });
  if(matches.length!==1)fail('DOC_STATUS_AMBIGUOUS','Ô tình trạng nộp bài bị thiếu hoặc trùng.');return matches[0];
 }
+const normalizeCtaLabel=value=>value.normalize('NFKC').trim().replace(/\s+/gu,' ');
+
+export function ctaParagraphs(content){
+ const paragraphs=[];
+ function scan(items){
+  let flow={};
+  for(const element of items||[]){
+   if(element.paragraph){
+    const parts=element.paragraph.elements||[],rs=runs([element]);
+    const textOnly=parts.every(part=>part.textRun);
+    paragraphs.push({runs:rs,text:rs.map(run=>run.text).join(''),flow:textOnly?flow:null});
+    if(!textOnly)flow={};
+    continue;
+   }
+   flow={};
+   for(const row of element.table?.tableRows||[])for(const cell of row.tableCells||[])scan(cell.content);
+  }
+ }
+ scan(content);
+ return paragraphs;
+}
+
+// Match complete logical labels within one body or cell. Keep original text offsets for Docs writes.
+export function findCtaLabels(paragraphs,{legacyInline=false}={}){
+ const matches=[],nonempty=paragraphs.filter(p=>p.text.trim()||!p.flow);
+ for(let end=0;end<nonempty.length;end++){
+  const last=nonempty[end];
+  if(!last.flow)continue;
+  let label='',matched=false;
+  for(let start=end;start>=0&&nonempty[start].flow===last.flow;start--){
+   const part=normalizeCtaLabel(nonempty[start].text);
+   label=label?part+' '+label:part;
+   if(label===CTA){
+    const spans=nonempty.slice(start,end+1).flatMap(paragraph=>
+     [...paragraph.text.matchAll(/[^\r\n\v\u2028\u2029]+/gu)].flatMap(span=>{
+      const visible=span[0].trim();
+      if(!visible)return[];
+      const offset=span.index+span[0].length-span[0].trimStart().length;
+      return[{paragraph,offset,length:visible.length}];
+     })
+    );
+    matches.push({last,spans,requiresPair:start!==end||!last.text.includes(CTA)});
+    matched=true;
+    break;
+   }
+   if(!CTA.endsWith(' '+label))break;
+  }
+  if(legacyInline&&!matched){
+   for(let offset=last.text.indexOf(CTA);offset>=0;offset=last.text.indexOf(CTA,offset+CTA.length)){
+    matches.push({last,spans:[{paragraph:last,offset,length:CTA.length}],requiresPair:false});
+   }
+  }
+ }
+ return matches;
+}
+
+function ctaRanges(match){
+ return match.spans.map(({paragraph,offset,length})=>{
+  const rs=paragraph.runs;
+  if(!rs.length||rs.some((run,index)=>!Number.isInteger(run.start)||run.end!==run.start+run.text.length||
+    (index>0&&rs[index-1].end!==run.start)))fail('DOC_CTA_AMBIGUOUS','Phạm vi nút mở bài không rõ.');
+  const start=rs[0].start+offset,end=start+length;
+  return{start,end,runs:rs.filter(run=>run.end>start&&run.start<end)};
+ });
+}
+
 function linkAt(runs,start,end,url){
  let covered=start;
  for(const r of runs.filter(r=>r.end>start&&r.start<end).sort((a,b)=>a.start-b.start)){
@@ -59,14 +125,23 @@ function linkAt(runs,start,end,url){
 export function planDocWrite(document,binding,job){
  const tab=checkedTab(document,binding),tabId=binding.tab_id;
  if(job.kind==='cta'){
-  const matches=[];walk(tab.documentTab?.body?.content,e=>{
-   const rs=runs([e]),value=rs.map(r=>r.text).join(''),index=value.indexOf(CTA);
-   if(index>=0)matches.push({start:rs[0].start+index,end:rs[0].start+index+CTA.length,runs:rs});
-  });
+  const paragraphs=ctaParagraphs(tab.documentTab?.body?.content);
+  const matches=findCtaLabels(paragraphs,{legacyInline:true});
   if(matches.length!==1)fail('DOC_CTA_AMBIGUOUS','Nút mở bài bị thiếu hoặc trùng.');
   const match=matches[0];
-  const good=linkAt(match.runs,match.start,match.end,job.payload.url);
-  return{revisionId:document.revisionId,requests:good?[]:[{updateTextStyle:{range:{startIndex:match.start,endIndex:match.end,tabId},textStyle:{link:{url:job.payload.url},underline:false,foregroundColor:{color:{rgbColor:{red:1,green:1,blue:1}}}},fields:'link,underline,foregroundColor'}}],verified:good};
+  if(match.requiresPair){
+   const next=paragraphs.slice(paragraphs.indexOf(match.last)+1).find(p=>p.text.trim());
+   if(next?.text.trim()!==lessonFor(binding.code||CODE).code)fail('DOC_CODE_MISMATCH','Mã bài phải nằm ngay dưới đúng nút mở bài.');
+  }
+  const ranges=ctaRanges(match);
+  const urls=new Set(ranges.flatMap(range=>range.runs.map(run=>run.style.link?.url).filter(Boolean)));
+  if(urls.size>1)fail('DOC_CTA_AMBIGUOUS','Các phần của nút mở bài có đường dẫn khác nhau.');
+  const requests=ranges.filter(range=>!linkAt(range.runs,range.start,range.end,job.payload.url)).map(({start,end})=>({
+   updateTextStyle:{range:{startIndex:start,endIndex:end,tabId},
+    textStyle:{link:{url:job.payload.url},underline:false,foregroundColor:{color:{rgbColor:{red:1,green:1,blue:1}}}},
+    fields:'link,underline,foregroundColor'}
+  }));
+  return{revisionId:document.revisionId,requests,verified:requests.length===0};
  }
  const prefix=binding.owner_proof?.mode==='shared'||lessonFor(binding.code||CODE).authored?SHARED_STATUS_PREFIX:'';
  const cell=statusCell(tab,binding);
