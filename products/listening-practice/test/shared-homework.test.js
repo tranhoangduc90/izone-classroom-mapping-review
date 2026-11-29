@@ -71,6 +71,8 @@ test('Homework bài mới: nhận theo đúng mã dù Lesson trong tên khác',a
  const f=setup(),code='67-practice-listening_homework-new-fixture';
  registerAuthoredLesson({code,lesson:77,title:'Fixture mới',totalMs:1200000,paragraphs:['A'],groups:[{id:'notes',kind:'completion',label:'Notes',start:1,end:1}]});
  f.binding.code=code;f.state.works[0].title='Homework Lesson 5';
- f.state.document.tabs[0].childTabs[0].documentTab.body.content[0].paragraph.elements[0].textRun.content=code+'\n'+CTA+'\n';
+ const run=f.state.document.tabs[0].childTabs[0].documentTab.body.content[0].paragraph.elements[0];
+ run.textRun.content=code+'\n'+CTA+'\n';
+ run.endIndex=run.startIndex+run.textRun.content.length;
  const target=await f.resolver(f.binding);assert.equal(target.code,code);assert.equal(target.documentId,'doc1');
 });

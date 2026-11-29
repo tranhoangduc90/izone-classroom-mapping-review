@@ -14,15 +14,22 @@ function bundle(){
  const lesson=authoredLesson(code),key=Object.fromEntries(lesson.questionIds.map(n=>[n,['green']]));
  return{code,version,totalMs:lesson.totalMs,key,definition:{authored:true,lesson,groups:lesson.groups.map(g=>({...g,instruction:'ONE WORD ONLY',questions:lesson.questionIds.filter(n=>+n>=g.start&&+n<=g.end).map(n=>({n:+n,text:'The roof is {blank}.'}))})),audio:{durationMs:lesson.audioMs,sha256:'1'.repeat(64)}},explanations:{passage:{A:'The roof is green.'},entries:Object.fromEntries(lesson.questionIds.map(n=>[n,{number:+n,kind:'completion',answer:key[n],prompt:p('Roof'),reason:[p('Explicit colour.')],evidenceGroups:[{paragraph:'A',paragraphs:[p('The roof is green.')],marks:[{start:0,end:18}]}]}]))}};
 }
-function document(id){
+function document(id,split=false){
  const manual='Nhận xét tay giữ nguyên.';
  const status=docsTextBuffer(400,manual);
- let link='https://old.test/listening',revision=0,writes=0;
+ const labels=split?['NHẤN VÀO',CTA.slice('NHẤN VÀO '.length)]:[CTA];
+ const links=labels.map(()=>'https://old.test/listening');
+ let revision=0,writes=0;
  const paragraph=(start,text,url)=>({paragraph:{elements:[{startIndex:start,endIndex:start+text.length+1,textRun:{content:text+'\n',textStyle:url?{link:{url},bold:true}:{}}}]}});
- return{get link(){return link;},get writes(){return writes;},get value(){return status.text;},
-  docs:{read:async doc=>{assert.equal(doc,id);return{documentId:id,revisionId:'r'+revision,tabs:[{tabProperties:{tabId:'t.0'},documentTab:{body:{content:[paragraph(1,'Reading unchanged','https://reading.test/original'),paragraph(100,CTA,link),paragraph(200,code),{table:{tableRows:[{tableCells:[{content:[paragraph(300,STATUS_HEADING)]}]},{tableCells:[{content:[{paragraph:{elements:status.elements()}}]}]}]}}]}}}]};},
+ return{get links(){return [...links];},get writes(){return writes;},get value(){return status.text;},
+  docs:{read:async doc=>{assert.equal(doc,id);return{documentId:id,revisionId:'r'+revision,tabs:[{tabProperties:{tabId:'t.0'},documentTab:{body:{content:[paragraph(1,'Reading unchanged','https://reading.test/original'),...labels.map((label,index)=>paragraph(100+index*50,label,links[index])),paragraph(200,code),{table:{tableRows:[{tableCells:[{content:[paragraph(300,STATUS_HEADING)]}]},{tableCells:[{content:[{paragraph:{elements:status.elements()}}]}]}]}}]}}}]};},
    write:async(doc,plan)=>{assert.equal(doc,id);assert.equal(plan.revisionId,'r'+revision);for(const r of plan.requests){
-    if(r.updateTextStyle?.range.startIndex===100)link=r.updateTextStyle.textStyle.link.url;
+    const start=r.updateTextStyle?.range.startIndex;
+    const labelIndex=start===100?0:split&&start===150?1:-1;
+    if(labelIndex>=0){
+     assert.equal(r.updateTextStyle.range.endIndex,start+labels[labelIndex].length);
+     links[labelIndex]=r.updateTextStyle.textStyle.link.url;
+    }
     else if(r.insertText){const at=r.insertText.location.index-400;assert.ok(at>=manual.length);status.apply(r);}
     else if(r.deleteContentRange){const range=r.deleteContentRange.range;assert.ok(range.startIndex>=400+manual.length);status.apply(r);}
     else if(r.updateTextStyle?.range.startIndex>=400+manual.length){status.apply(r);}
@@ -37,7 +44,7 @@ async function setup(t){
  f.context.classes=async()=>[{id:'1124',classCode:'FIXTURE 67'}];f.context.student=async(c,s)=>c==='1124'?members.find(m=>m.studentRef===s):undefined;f.context.roster=async()=>members;
  f.context.snapshot=async()=>({classes:[{erp_course_class_id:'1124',erp_class_name_snapshot:'FIXTURE 67'}]});
  const docs=new Map(members.map((m,i)=>['shared_homework_fixture_'+i+'_'+uuid().replaceAll('-',''),document('pending')]));
- const records=members.map((member,i)=>{const id=[...docs.keys()][i];docs.set(id,document(id));return{member,id,event:{schema_version:'course67_cta_registration_v2',course:67,doc_id:id,classroom_course_id:'123',coursework_id:'456',submission_id:'submission-'+i,student_id:'google-'+i,class_name:'FIXTURE 67'}};});
+ const records=members.map((member,i)=>{const id=[...docs.keys()][i];docs.set(id,document(id,i===0));return{member,id,event:{schema_version:'course67_cta_registration_v2',course:67,doc_id:id,classroom_course_id:'123',coursework_id:'456',submission_id:'submission-'+i,student_id:'google-'+i,class_name:'FIXTURE 67'}};});
  const adapter={read:id=>docs.get(id).docs.read(id),write:(id,plan)=>docs.get(id).docs.write(id,plan)};
  const resolver=async b=>({...b.owner_proof.homework});
  const worker=createDocsWorker({pool:f.pool,docs:adapter,resolveSharedHomework:resolver});
@@ -53,7 +60,7 @@ test('Buổi 10 qua cùng API giao Homework: link chung, đúng hai Docs và ret
  await f.pool.query("UPDATE listening_practice.doc_job SET available_at=now()+interval '1 day' WHERE kind='status'");
  const first=await f.register(a.event);assert.equal(first.status,'verified');assert.equal(first.bindingId,before.identity.bindingId);
  const second=await f.register(b.event);assert.equal(second.status,'verified');assert.notEqual(first.bindingId,second.bindingId);
- for(const row of f.records){const expected=new URL('https://example.test/listening-practice/');expected.search=new URLSearchParams({lesson:code,mode:'student',class:'FIXTURE 67',documentId:row.id});assert.equal(f.documents.get(row.id).link,expected.href);assert.equal(f.documents.get(row.id).writes,1);assert.equal(f.documents.get(row.id).value,'Nhận xét tay giữ nguyên.');}
+ for(const row of f.records){const expected=new URL('https://example.test/listening-practice/');expected.search=new URLSearchParams({lesson:code,mode:'student',class:'FIXTURE 67',documentId:row.id});assert.deepEqual(f.documents.get(row.id).links,row===a?[expected.href,expected.href]:[expected.href]);assert.equal(f.documents.get(row.id).writes,1);assert.equal(f.documents.get(row.id).value,'Nhận xét tay giữ nguyên.');}
  const repeat=await Promise.all([f.register(b.event),f.register(a.event),f.register(a.event)]);assert.ok(repeat.every(r=>r.status==='verified'));
  assert.equal(f.documents.get(a.id).writes,1);assert.equal(f.documents.get(b.id).writes,1);
  const reopened=await f.service.sharedLogin({code,classId:'1124',studentRef:a.member.studentRef});

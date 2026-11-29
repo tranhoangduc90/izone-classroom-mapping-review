@@ -1,6 +1,6 @@
 import {createHmac} from 'node:crypto';
 import {CODE,fail,hash} from './domain.js';
-import {CTA,planDocWrite} from './docs.js';
+import {ctaParagraphs,findCtaLabels,planDocWrite} from './docs.js';
 import {authoredLesson} from './authored-content.js';
 
 // Match the exact codes accepted by the Listening Homework CTA workflow.
@@ -15,17 +15,21 @@ const LISTENING_HOMEWORK_CODES=new Set([
 // Đọc đủ tab và bảng lồng; chỉ nhận một CTA Listening đi cùng đúng mã ngay phía dưới.
 function documentParagraphs(document){
  const paragraphs=[];
- function walk(content,tabId){for(const e of content||[]){
-  if(e.paragraph)paragraphs.push({tabId,text:(e.paragraph.elements||[]).map(x=>x.textRun?.content||'').join('').trim()});
-  for(const row of e.table?.tableRows||[])for(const cell of row.tableCells||[])walk(cell.content,tabId);
- }}
- function tabs(items){for(const t of items||[]){walk(t.documentTab?.body?.content,t.tabProperties?.tabId);tabs(t.childTabs);}}
+ function tabs(items){
+  for(const tab of items||[]){
+   const tabId=tab.tabProperties?.tabId;
+   for(const paragraph of ctaParagraphs(tab.documentTab?.body?.content)){
+    paragraphs.push({...paragraph,tabId,text:paragraph.text.trim()});
+   }
+   tabs(tab.childTabs);
+  }
+ }
  tabs(document.tabs);
  return paragraphs;
 }
 export function findListeningCta(document,code=CODE){
  const paragraphs=documentParagraphs(document);
- const labels=paragraphs.filter(p=>p.text===CTA),codes=paragraphs.filter(p=>p.text===code);
+ const labels=findCtaLabels(paragraphs).map(match=>match.last),codes=paragraphs.filter(p=>p.text===code);
  if(!labels.length&&!codes.length)return null;
  // The shared CTA label also belongs to Listening Homework. Require one exact Homework code.
  if(labels.length===1&&!codes.length){
