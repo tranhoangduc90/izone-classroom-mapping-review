@@ -1,7 +1,7 @@
 import { createHash,createHmac,randomUUID } from 'node:crypto';
 import { withTransaction } from './db.js';
 import { SpeakingHomeworkError } from './speaking-homework.js';
-import { planSpeakingCopyCta,verifySpeakingCopyCta } from './speaking-classroom-copies.js';
+import { findSpeakingCta,planSpeakingCopyCta,verifySpeakingCopyCta } from './speaking-classroom-copies.js';
 import { planSpeakingStatusWrite,verifySpeakingStatusWrite } from './speaking-independent-status.js';
 import { enqueueSpeakingProgress,enqueueExistingSpeakingProgress,existingSpeakingDocsProgress,createSpeakingProgressDocsWorker,readSpeakingDocsProgress } from './speaking-progress-docs.js';
 
@@ -15,12 +15,13 @@ function allText(value) {
 }
 export function validateIndependentDocument(document,{documentId,assignmentCode}) {
   if(document.documentId!==documentId||!document.revisionId) error('DOCUMENT_IDENTITY_MISMATCH','Nội dung Docs chưa khớp file đang mở.');
+  const cta=findSpeakingCta(document);
   const found=[];
   for(const tab of document.tabs||[]) {
     const text=allText(tab.documentTab?.body).normalize('NFKC');
     const codes=[...new Set(text.match(/(?<![a-z0-9_-])67-speaking-[a-z0-9_-]+/gi)||[])];
     if(codes.length===1 && codes[0]===assignmentCode && /SPEAKING\s*[-–]/i.test(text)
-      && text.includes('NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP SPEAKING') && text.includes('TÌNH TRẠNG NỘP BÀI SPEAKING')) found.push(tab.tabProperties?.tabId);
+      && cta && cta.tabId===tab.tabProperties?.tabId && text.includes('TÌNH TRẠNG NỘP BÀI SPEAKING')) found.push(tab.tabProperties?.tabId);
   }
   if(found.length!==1||!found[0]) error('DOCUMENT_CONTENT_INVALID','Docs cần đúng mã và cấu trúc Homework Speaking; hãy kiểm lại bản sao.');
   return {tabId:found[0],revision:document.revisionId};

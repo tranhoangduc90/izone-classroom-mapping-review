@@ -6,25 +6,81 @@ const PAGE_ORIGIN = 'https://tranhoangduc90.github.io';
 const PAGE_PATH = '/izone-ai-team-pages/speaking-homework/lesson-3.html';
 const LESSON_4_CODE = '67-speaking-diem_giua';
 
-function textRuns(document) {
-  const runs = [];
+const CTA_PATTERN = new RegExp(CTA_TEXT.replaceAll(' ', '\\s+'), 'gu');
+const graphemes = new Intl.Segmenter('vi', { granularity: 'grapheme' });
+
+// Translate normalized match offsets back to the original UTF-16 indices used by Docs.
+function ctaMatches(text) {
+  const normalized = text.normalize('NFKC');
+  const matches = [...normalized.matchAll(CTA_PATTERN)];
+  if (normalized === text || !matches.length) {
+    return matches.map(match => [match.index, match.index + match[0].length]);
+  }
+  const original = [];
+  for (const { segment, index } of graphemes.segment(text)) {
+    for (let offset = 0; offset < segment.normalize('NFKC').length; offset++) {
+      original.push([index, index + segment.length]);
+    }
+  }
+  return matches.map(match => [
+    original[match.index][0], original[match.index + match[0].length - 1][1],
+  ]);
+}
+
+// A CTA can cross adjacent paragraphs, but stays inside one body or table cell.
+export function findSpeakingCta(document) {
+  const matches = [];
   function walk(content, tabId) {
-    for (const element of content || []) {
-      for (const part of element.paragraph?.elements || []) {
-        if (part.textRun) runs.push({ text: part.textRun.content || '',
-          start: part.startIndex, end: part.endIndex,
-          url: part.textRun.textStyle?.link?.url || '',
-          style: part.textRun.textStyle || {}, tabId });
+    let text = '';
+    let runs = [];
+    function flush() {
+      for (const [from, to] of ctaMatches(text)) {
+        const fragments = [];
+        for (const run of runs) {
+          const left = Math.max(0, from - run.offset);
+          const right = Math.min(run.text.length, to - run.offset);
+          if (left >= right) continue;
+          // Links apply to the label's text, never to a paragraph terminator.
+          for (const span of run.text.slice(left, right).matchAll(/[^\r\n]+/gu)) {
+            if (!span[0].trim()) continue;
+            const startIndex = Number.isInteger(run.startIndex) ? run.startIndex + left + span.index : null;
+            fragments.push({ startIndex, endIndex: startIndex === null ? null : startIndex + span[0].length,
+              style: run.style, url: run.style?.link?.url || '' });
+          }
+        }
+        matches.push({ tabId, fragments });
       }
+      text = '';
+      runs = [];
+    }
+    for (const element of content || []) {
+      if (element.paragraph) {
+        for (const part of element.paragraph.elements || []) {
+          if (!part.textRun) {
+            flush();
+            continue;
+          }
+          const value = part.textRun.content || '';
+          runs.push({ offset: text.length, text: value, startIndex: part.startIndex, style: part.textRun.textStyle });
+          text += value;
+        }
+        text += '\n';
+        continue;
+      }
+      flush();
       for (const row of element.table?.tableRows || []) {
         for (const cell of row.tableCells || []) walk(cell.content, tabId);
       }
     }
+    flush();
   }
   for (const tab of document.tabs || []) {
     walk(tab.documentTab?.body?.content, tab.tabProperties?.tabId);
   }
-  return runs;
+  if (matches.length !== 1 || !matches[0].tabId) return null;
+  const match = matches[0];
+  const urls = new Set(match.fragments.map(fragment => fragment.url).filter(Boolean));
+  return urls.size <= 1 ? match : null;
 }
 
 function hasWhiteCtaStyle(style) {
@@ -74,29 +130,28 @@ export function speakingCopyUrl({ documentId, classCode, assignmentCode }) {
 export function planSpeakingCopyCta({ document, documentId, classCode, assignmentCode }) {
   if (document.documentId !== documentId || !document.revisionId) throw new Error('DOC_IDENTITY_MISMATCH');
   const url = speakingCopyUrl({ documentId, classCode, assignmentCode });
-  const matches = textRuns(document).filter(run => run.text.includes(CTA_TEXT));
-  if (matches.length !== 1 || matches[0].start == null || !matches[0].tabId) {
+  const match = findSpeakingCta(document);
+  if (!match || match.fragments.some(fragment => fragment.startIndex === null)) {
     throw new Error('DOC_CTA_AMBIGUOUS');
   }
-  const run = matches[0];
-  if (run.url === url && hasWhiteCtaStyle(run.style)) return { status: 'already_current', url,
+  if (ctaIsCurrent(match, url)) return { status: 'already_current', url,
     revisionId: document.revisionId, requests: [] };
-  const startIndex = run.start + run.text.indexOf(CTA_TEXT);
-  return { status: 'write', url, revisionId: document.revisionId,
-    requests: [{ updateTextStyle: {
-      range: { startIndex, endIndex: startIndex + CTA_TEXT.length, tabId: run.tabId },
-      textStyle: { link: { url }, underline: false, foregroundColor: {
-        color: { rgbColor: { red: 1, green: 1, blue: 1 } }
-      } }, fields: 'link,foregroundColor,underline'
-    } }] };
+  const requests = match.fragments.map(({ startIndex, endIndex }) => ({ updateTextStyle: {
+    range: { startIndex, endIndex, tabId: match.tabId },
+    textStyle: { link: { url }, underline: false, foregroundColor: {
+      color: { rgbColor: { red: 1, green: 1, blue: 1 } }
+    } }, fields: 'link,foregroundColor,underline'
+  } }));
+  return { status: 'write', url, revisionId: document.revisionId, requests };
+}
+
+function ctaIsCurrent(match, url) {
+  return Boolean(match && match.fragments.every(fragment => fragment.url === url && hasWhiteCtaStyle(fragment.style)));
 }
 
 export function verifySpeakingCopyCta({ document, documentId, classCode, assignmentCode }) {
   if (document.documentId !== documentId) return false;
-  const url = speakingCopyUrl({ documentId, classCode, assignmentCode });
-  const matches = textRuns(document).filter(run => run.text.includes(CTA_TEXT));
-  return matches.length === 1 && matches[0].url === url
-    && hasWhiteCtaStyle(matches[0].style);
+  return ctaIsCurrent(findSpeakingCta(document), speakingCopyUrl({ documentId, classCode, assignmentCode }));
 }
 
 export function createSpeakingClassroomCopies({ pool }) {
