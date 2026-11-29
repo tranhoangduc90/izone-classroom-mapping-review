@@ -2,7 +2,7 @@ import { assertSpeakingConversationLength, speakingCheckErrorCode } from './spea
 import { createHash } from 'node:crypto';
 import { parseSpeakingShareUrl } from './speaking-homework.js';
 import { readSpeakingShare } from './speaking-share-reader.js';
-import { fetchSpeakingEvidence } from './speaking-ai-verification.js';
+import { fetchSpeakingEvidence, speakingEvidenceFailure } from './speaking-ai-verification.js';
 
 const endpoint = process.env.SPEAKING_CHECK_AI_ENDPOINT || 'https://ducizone.ddns.net/dispatcher/webhook/phan_phoi_31_flash_lite';
 
@@ -27,11 +27,43 @@ export async function analyzeHowTo(messages) {
     if (!Array.isArray(result?.completed) || !Number.isFinite(result.confidence) || result.confidence < 0.65) {
       throw new Error('HOW_TO_UNCERTAIN');
     }
-    if (result.completed.some(item => item?.questionText == null)) {
-      throw new Error('AI_EVIDENCE_REFERENCE_MISSING');
+    const missingIndex = result.completed.findIndex(item => item?.questionText == null);
+    if (missingIndex >= 0) {
+      throw speakingEvidenceFailure('AI_EVIDENCE_REFERENCE_MISSING', {
+        field: 'questionText', reason: 'reference_missing', entryIndex: missingIndex,
+      });
+    }
+    for (const [entryIndex, item] of result.completed.entries()) {
+      const issue = howToEvidenceIssue(messages, item);
+      if (issue) throw speakingEvidenceFailure('AI_EVIDENCE_MESSAGE_MISMATCH', { ...issue, entryIndex });
     }
   } });
   return JSON.parse((await response.json()).text);
+}
+
+function howToEvidenceIssue(messages, item) {
+  const {stage, stageEvidenceMessage: e, questionMessage: q, answerMessage: a} = item || {};
+  if (!['guided', 'free'].includes(stage)) return {field:'stage', reason:'stage_invalid'};
+  const positions = [
+    ['stageEvidenceMessage', e, 'assistant'],
+    ['questionMessage', q, 'assistant'],
+    ['answerMessage', a, 'user'],
+  ];
+  for (const [field, position] of positions) {
+    if (!Number.isInteger(position) || position < 1 || position > messages.length) {
+      return {field, reason:'message_position_invalid'};
+    }
+  }
+  if (e > q) return {field:'stageEvidenceMessage', reason:'message_order_invalid'};
+  if (q >= a) return {field:'answerMessage', reason:'message_order_invalid'};
+  for (const [field, position, role] of positions) {
+    if (messages[position - 1].role !== role) return {field, reason:'message_role_mismatch'};
+  }
+  const quote = typeof item.questionText === 'string' ? item.questionText.trim() : '';
+  if (!quote || !messages[q - 1].text.includes(quote)) {
+    return {field:'questionText', reason:'quote_not_in_message'};
+  }
+  return null;
 }
 
 // Đối chiếu vị trí/vai trò/câu hỏi với nguồn thật, loại câu hoặc lượt làm bị đếm trùng.
@@ -41,11 +73,8 @@ export function validHowToEvidence(messages, proposed) {
   const completed = [];
   for (const item of proposed) {
     const { stage, stageEvidenceMessage: e, questionMessage: q, answerMessage: a } = item || {};
-    if (!['guided', 'free'].includes(stage) || ![e, q, a].every(n => Number.isInteger(n) && n >= 1 && n <= messages.length)) continue;
-    if (e > q || q >= a || messages[e - 1].role !== 'assistant'
-      || messages[q - 1].role !== 'assistant' || messages[a - 1].role !== 'user') continue;
-    const text = typeof item.questionText === 'string' ? item.questionText.trim() : '';
-    if (!text || !messages[q - 1].text.includes(text)) continue;
+    if (howToEvidenceIssue(messages, item)) continue;
+    const text = item.questionText.trim();
     const key = `${stage}:${text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()}`;
     if (seenQuestions.has(key) || seenAnswers.has(a)) continue;
     seenQuestions.add(key); seenAnswers.add(a);
