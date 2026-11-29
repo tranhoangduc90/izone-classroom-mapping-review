@@ -103,3 +103,53 @@ test('request AI mô tả đúng hai giai đoạn và không yêu cầu nói l�
     assert.match(requests[1].prompt,/AI_EVIDENCE_REFERENCE_INVALID/);
   } finally { globalThis.fetch = original; }
 });
+
+test('worker logs the field, item, reason and response attempt even when AI repairs the evidence', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const references = completed.map(item => ({
+    ...item, questionText: '@m' + item.questionMessage + '.s' + ([1, 5].includes(item.questionMessage) ? 3 : 1),
+  }));
+  const badRole = references.map((item, index) => index === 1 ? { ...item, stageEvidenceMessage: 2 } : item);
+  const replies = [badRole, references];
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const { prompt } = JSON.parse(options.body);
+    requests.push(prompt);
+    const items = replies.shift();
+    assert.ok(items, 'unexpected extra provider request');
+    return Response.json({ text: JSON.stringify(bindFixtureReferences({ confidence: 0.9, completed: items }, prompt)) });
+  });
+  const effects = [];
+  const job = { job_id: 'fixture-job', link_id: 'fixture-link', attempts: 3, part: 'how_to_do', share_url: url, min_questions: 4 };
+  const status = await runSpeakingCheckJob({
+    async completeCheck(data) { effects.push(data); return { status: 'accepted' }; },
+    async failCheckJob(data) { effects.push(data); return 'retry'; },
+  }, job, i => checkSubmission(i, { readShare: deps().readShare, analyzeCompletion: deps().analyzeCompletion }));
+  assert.equal(status, 'accepted');
+  assert.equal(effects.length, 1);
+  assert.equal(effects[0].checkJobId, 'fixture-job');
+  assert.equal(effects[0].questionCount, 4);
+  assert.equal(requests.length, 2);
+  assert.match(requests[1], /AI_EVIDENCE_MESSAGE_MISMATCH/);
+  assert.deepEqual(warn.mock.calls.map(call => JSON.parse(call.arguments[0])), [{
+    event: 'speaking_evidence_validation_failed', version: 1, jobId: 'fixture-job', linkId: 'fixture-link',
+    part: 'how_to_do', jobAttempt: 3, field: 'stageEvidenceMessage', reason: 'message_role_mismatch',
+    entryIndex: 1, code: 'AI_EVIDENCE_MESSAGE_MISMATCH', responseAttempt: 1,
+  }]);
+});
+
+test('outer whitespace around a valid catalog reference needs no repair', async t => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    calls++;
+    const { prompt } = JSON.parse(options.body);
+    const references = completed.map(item => ({
+      ...item, questionText: '@m' + item.questionMessage + '.s' + ([1, 5].includes(item.questionMessage) ? 3 : 1),
+    }));
+    const result = bindFixtureReferences({ confidence: 0.9, completed: references }, prompt);
+    result.completed[0].questionText = ' \t' + result.completed[0].questionText + '\n';
+    return Response.json({ text: JSON.stringify(result) });
+  });
+  assert.deepEqual((await analyzeHowTo(messages)).completed, completed);
+  assert.equal(calls, 1);
+});

@@ -2,6 +2,7 @@ import { checkSubmission } from './speaking-checker.js';
 import { createSpeakingHomeworkService } from './speaking-homework.js';
 import { COMPLETION_POLICY, hasChatbotCompletion } from './speaking-completion-policy.js';
 import { SHARE_OPENING_ATTACHMENT } from './speaking-share-reader.js';
+import { withSpeakingEvidenceDiagnostics } from './speaking-ai-verification.js';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -11,7 +12,15 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export async function runSpeakingCheckJob(service, job, check = checkSubmission) {
   service=service.workerService?.(job)||service;
   try {
-    const result = await check({ section: job.part, url: job.share_url, minimum: Number(job.min_questions) });
+    const result = await withSpeakingEvidenceDiagnostics(
+      diagnostic => console.warn(JSON.stringify({
+        event: 'speaking_evidence_validation_failed', version: 1,
+        jobId: job.job_id, linkId: job.link_id,
+        part: job.part, jobAttempt: job.attempts,
+        ...diagnostic,
+      })),
+      () => check({ section: job.part, url: job.share_url, minimum: Number(job.min_questions) }),
+    );
     if (result.errorCode === SHARE_OPENING_ATTACHMENT) {
       await service.rejectCheckJob({ checkJobId: job.job_id, checkCode: SHARE_OPENING_ATTACHMENT });
       return 'rejected';

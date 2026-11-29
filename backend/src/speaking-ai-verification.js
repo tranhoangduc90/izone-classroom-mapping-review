@@ -2,11 +2,24 @@
 // máy chủ lấy nguyên văn, giữ validator nghiệp vụ và chỉ sửa phản hồi sai một lần.
 // Không thay ngưỡng, tự công nhận, đổi provider hoặc ghi trạng thái bài.
 import {createHash} from 'node:crypto';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {speakingProviderCall} from './speaking-provider-journal.js';
 
 function failure(code,cause){
   const error=new Error(code,{cause});error.code=code;error.stage='ai_verification';return error;
 }
+const evidenceDiagnostics = new AsyncLocalStorage();
+
+export function withSpeakingEvidenceDiagnostics(observe, action) {
+  return evidenceDiagnostics.run(observe, action);
+}
+
+export function speakingEvidenceFailure(code, {field, reason, entryIndex}) {
+  const error = failure(code);
+  error.evidenceDiagnostic = {field, reason, entryIndex};
+  return error;
+}
+
 function evidenceCatalog(messages,strict){
   const entries=new Map();const lines=[];
   const scope=strict?createHash('sha256').update(JSON.stringify(messages.map(({role,text})=>[role,text])))
@@ -37,22 +50,26 @@ function evidenceCatalog(messages,strict){
   return {entries,scope,text:lines.join('\n')};
 }
 const positionFields={questionText:'questionMessage',answerQuote:'answerMessage',repeatQuote:'repeatMessage',reasonQuote:'reasonMessage',quote:'message'};
-function bindReferences(value,catalog,requireReferences){
-  if(Array.isArray(value))return value.map(item=>bindReferences(item,catalog,requireReferences));
+function bindReferences(value,catalog,requireReferences,entryIndex){
+  if(Array.isArray(value))return value.map((item,index)=>bindReferences(item,catalog,requireReferences,index));
   if(!value||typeof value!=='object')return value;
   const result={...value};
   for(const [key,item] of Object.entries(value)){
-    const citation=positionFields[key]&&typeof item==='string'?item.trim():null;
+    const field=Object.hasOwn(positionFields,key)?key:null;
+    const citation=field&&typeof item==='string'?item.trim():null;
     const reference=citation&&/^@m\d+\.s\d+(?:\.k([a-f0-9]{16}))?$/.exec(citation);
+    const mismatch=(code,reason)=>speakingEvidenceFailure(code,{field,reason,entryIndex});
     if(reference&&(!requireReferences||reference[1])){
-      if(requireReferences&&reference[1]!==catalog.scope)throw failure('AI_EVIDENCE_SOURCE_MISMATCH');
+      if(requireReferences&&reference[1]!==catalog.scope)throw mismatch('AI_EVIDENCE_SOURCE_MISMATCH','different_snapshot');
       const entry=catalog.entries.get(citation);
-      if(!entry)throw failure('AI_EVIDENCE_REFERENCE_UNKNOWN');
-      if(result[positionFields[key]]!==entry.message)throw failure('AI_EVIDENCE_MESSAGE_MISMATCH');
+      if(!entry)throw mismatch('AI_EVIDENCE_REFERENCE_UNKNOWN','reference_not_in_catalog');
+      if(result[positionFields[key]]!==entry.message)throw mismatch('AI_EVIDENCE_MESSAGE_MISMATCH','reference_message_mismatch');
       result[key]=entry.text;
-    }else if(positionFields[key]&&requireReferences&&item!=null){
-      throw failure('AI_EVIDENCE_REFERENCE_INVALID');
-    }else if(item&&typeof item==='object')result[key]=bindReferences(item,catalog,requireReferences);
+    }else if(field&&requireReferences&&item!=null){
+      const reason=typeof item!=='string'?'reference_expected_string':
+        !citation?'reference_blank':reference?'snapshot_scope_missing':'reference_format_invalid';
+      throw mismatch('AI_EVIDENCE_REFERENCE_INVALID',reason);
+    }else if(item&&typeof item==='object')result[key]=bindReferences(item,catalog,requireReferences,entryIndex);
   }
   return result;
 }
@@ -102,6 +119,12 @@ export async function fetchSpeakingEvidence(endpoint,options,{
       await validate?.(analysis);
       return Response.json({text:JSON.stringify(analysis)});
     }catch(error){
+      if(error?.evidenceDiagnostic){
+        // A diagnostic sink must never affect verification or its retry budget.
+        try{
+          evidenceDiagnostics.getStore()?.({...error.evidenceDiagnostic,code:error.code,responseAttempt:attempt+1});
+        }catch{}
+      }
       lastError=error;
       if(error.permanent||attempt===1||Date.now()>=deadline){
         throw failure(speakingVerificationCode(error,error?.name==='TimeoutError'?'AI_VERIFICATION_TIMEOUT':'AI_VERIFICATION_UNAVAILABLE'),error);
