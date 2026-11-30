@@ -278,13 +278,12 @@ test('general checks request a bounded correction for the wrong speaker position
   ];
   const calls = [];
   const observed = [];
-  const valid = {questionMessage:1, questionText:'@m1.s1',answerMessage:2,answerQuote:'@m2.s1',
-    feedbackMessage:3,repeatMessage:4,repeatQuote:'@m4.s1'};
+  const valid = {questionMessage:1,answerMessage:2,feedbackMessage:3,repeatMessage:4};
   t.mock.method(globalThis,'fetch',async (_url, options) => {
     const {prompt}=JSON.parse(options.body);
     calls.push(prompt);
     const value=calls.length===1 ? {...valid,feedbackMessage:4} : valid;
-    return Response.json({text:JSON.stringify(bindFixtureReferences({confidence:.95,completed:[value]},prompt))});
+    return Response.json({text:JSON.stringify({confidence:.95,completed:[value]})});
   });
   const outcome=await withSpeakingEvidenceDiagnostics(d=>observed.push(d),()=>checkSubmission({
     section:'freestyle',url,minimum:1,
