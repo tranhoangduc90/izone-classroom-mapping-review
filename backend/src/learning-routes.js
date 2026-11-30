@@ -1,3 +1,5 @@
+import {createLearningAssignmentRoster} from './learning-assignment-roster.js';
+import {createIntradayClassRoster,readIntradayRoster,readIntradayRosterClassIds} from './learning-intraday-class-roster.js';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import express from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
@@ -223,7 +225,7 @@ function attemptRateKey(req) {
 }
 
 export function createLearningRouter({ pool, authenticate:sharedAuthenticate, erpScheduleReader = null, classPolicy=null,
-  portalAssignmentScheduleReader = null,
+  portalAssignmentScheduleReader = null,portalClassRosterReader = null,
   portalFirstClasses=process.env.LEARNING_PORTAL_FIRST_CLASSES||'',
   portalFirstCourses=process.env.LEARNING_PORTAL_FIRST_COURSES||'',
   testSourceReader = null, testResultReader = null, portalTestReader = null, demoSourceSecret = '', logger = null,
@@ -282,7 +284,49 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   });
   const portalAssignmentReader=createScheduleMonitor(readPortal,
     {cacheMs:30000,displayCacheMs:30000,cacheFromStart:true,maxClasses:portalCourseIds.size?512:80+portalClassIds.size});
-  const service = createLearningService({ pool, erpScheduleReader: monitoredReader, portalAssignmentReader, portalFirstForClass, portalWindowForClass, testSourceReader, testResultReader,
+  const intradayIds=readIntradayRosterClassIds();
+  const intradayEnabled=classId=>Boolean(portalClassRosterReader&&intradayIds.has(String(classId)));
+  const classRoster=portalClassRosterReader?createIntradayClassRoster({pool,portalRoster:portalClassRosterReader,logger}):null;
+  const refreshClassRoster=(classId,options)=>intradayEnabled(classId)?classRoster(String(classId),options):Promise.resolve(null);
+  const verifyAssignmentRoster=async (classId,options)=>{
+    const observed=await portalClassRosterReader(classId,options);
+    await refreshClassRoster(classId,{observed});
+    return observed;
+  };
+  const assignmentRoster=createLearningAssignmentRoster({pool,portalRoster:verifyAssignmentRoster,
+    portalSchedule:portalAssignmentReader,enabled:intradayEnabled,logger,
+    validateSource:async(db,id,source)=>{
+      const current=await readIntradayRoster(db,id);
+      return Boolean(current?.fresh&&current.revision===source.revision);
+    }});
+  const automaticRosterIds=configuredIds(process.env.LEARNING_PORTAL_AUTO_ROSTER_CLASS_IDS||'');
+  if(portalClassRosterReader&&intradayIds.size){
+    let updating=false;
+    const updateRosters=async()=>{
+      if(updating)return;
+      updating=true;
+      try{
+        const gate=classPolicy?.deliveryCheck();
+        for(const id of intradayIds){
+          try{
+            await gate?.(id);
+            await refreshClassRoster(id);
+            const autoMode=process.env.LEARNING_PORTAL_AUTO_ROSTER_MODE||'';
+            if(automaticRosterIds.has(id))await assignmentRoster.reconcileAutomatic(id,autoMode);
+          }catch(error){
+            try{logger?.warn?.(JSON.stringify({type:'progress_log_operation',operation:'class_roster_refresh',
+              classId:id,status:'failed',error:error.code||'ROSTER_REFRESH_FAILED'}));}catch{}
+          }
+        }
+      }finally{updating=false;}
+    };
+    setInterval(updateRosters,120000).unref();
+  }
+  const checkedDelivery=()=>{
+    const rule=classPolicy?.deliveryCheck({fresh:true});
+    return async id=>{await rule?.(id);await refreshClassRoster(id,{fresh:true});};
+  };
+  const service = createLearningService({ pool,refreshClassRoster, erpScheduleReader: monitoredReader, portalAssignmentReader, portalFirstForClass, portalWindowForClass, testSourceReader, testResultReader,
     checkpointAnalyticsClassIds, draftAnalyticsClassIds, logger,
     portalTestReader:portalTestReader||createLearningPortalTestReader({pool}),
     journeyJitOff:process.env.LEARNING_JOURNEY_JIT_OFF!=='false',
@@ -610,7 +654,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     return res.json({ ok: true, reviewer: req.reviewer, ...options,
       assignments:(req.query.includeOrigins==='1'?await withAssignmentOrigins(pool,options.assignments):options.assignments).map(assignment=>({...assignment,live_updates_enabled:realtimeEnabled&&(!realtimeClassIds||realtimeClassIds.includes(String(assignment.class_id))),
         draft_analytics_enabled:draftAnalyticsClassIds.includes(String(assignment.class_id))})),
-      capabilities:{liveUpdates:realtimeEnabled,questionResponses:true,submittedPartAnalytics:checkpointAnalyticsClassIds.length>0,draftAnalytics:draftAnalyticsClassIds.length>0} });
+      capabilities:{rosterUpdateClasses:[...intradayIds].filter(intradayEnabled),liveUpdates:realtimeEnabled,questionResponses:true,submittedPartAnalytics:checkpointAnalyticsClassIds.length>0,draftAnalytics:draftAnalyticsClassIds.length>0} });
   }));
 
   router.get('/teacher/assignments/:assignmentId/live-updates',authenticate,asyncRoute(async(req,res)=>{
@@ -716,6 +760,20 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     const input=parseOrReply(z.object({assignmentId:uuidSchema}).strict(),req.params,res,'INVALID_ASSIGNMENT');if(!input)return;
     res.set('Cache-Control','no-store');return res.json({ok:true,management:await management.get({...input,reviewer:await assignmentRead(req.reviewer,input.assignmentId)})});
   }));
+  const assignmentRosterParams=z.object({assignmentId:uuidSchema}).strict();
+  const assignmentRosterPath='/teacher/assignments/:assignmentId/roster-update';
+  router.get(assignmentRosterPath,authenticate,asyncRoute(async(req,res)=>{
+    const path=parseOrReply(assignmentRosterParams,req.params,res,'INVALID_ASSIGNMENT');if(!path)return;
+    const preview=await assignmentRoster.preview({...path,reviewer:req.reviewer});
+    return res.set('Cache-Control','no-store').json({ok:true,preview});
+  }));
+  router.post(assignmentRosterPath,authenticate,asyncRoute(async(req,res)=>{
+    const path=parseOrReply(assignmentRosterParams,req.params,res,'INVALID_ASSIGNMENT');if(!path)return;
+    const input=parseOrReply(z.object({operationId:uuidSchema,revision:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),
+      req.body,res,'INVALID_ROSTER_UPDATE');if(!input)return;
+    const receipt=await assignmentRoster.apply({...path,...input,reviewer:req.reviewer});
+    return res.set('Cache-Control','no-store').json({ok:true,receipt});
+  }));
   router.post('/teacher/assignments/:assignmentId/management',authenticate,asyncRoute(async(req,res)=>{
     const path=parseOrReply(z.object({assignmentId:uuidSchema}).strict(),req.params,res,'INVALID_ASSIGNMENT');if(!path)return;
     const input=parseOrReply(z.object({action:z.enum(['extend','withdraw']),reason:z.string().trim().min(1).max(1000),
@@ -794,11 +852,12 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     const path=parseOrReply(z.object({id:uuidSchema}).strict(),req.params,res,'INVALID_PUBLICATION_ID');if(!path)return;
     const input=parseOrReply(z.object({operationId:uuidSchema,origin:z.object({source:z.enum(['draft','library']),id:uuidSchema}).strict().optional(),targets:z.array(z.object({
       classId:z.string().regex(/^\d{1,18}$/u),sessionNumber:z.number().int().min(1).max(100),
+      rosterRevision:z.string().regex(/^[a-f0-9]{64}$/u).optional(),
       portalTarget:z.object({id:z.string().regex(/^[1-9]\d{0,17}$/u),startsAt:z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/u)}).strict().optional()
     }).strict()).min(1).max(100)}).strict(),req.body,res,'INVALID_DELIVERY');if(!input)return;
     res.locals.sharedDraft={publicationId:path.id,operationId:input.operationId,targetCount:input.targets.length,
       ...(input.origin?.source==='library'?{libraryEntryId:input.origin.id}:{})};
-    const delivery=await drafts.assignPublication({...path,...input,reviewer:req.reviewer,assertAssignable:classPolicy?.deliveryCheck({fresh:true})});
+    const delivery=await drafts.assignPublication({...path,...input,reviewer:req.reviewer,assertAssignable:checkedDelivery()});
     Object.assign(res.locals.sharedDraft,{deliveryStatus:delivery.status,deliveryErrors:[...new Set(delivery.results.filter(result=>!result.ok).map(result=>result.error))]});
     res.set('Cache-Control','no-store');return res.json({ok:true,delivery});
   }));
@@ -807,9 +866,10 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     const input=parseOrReply(z.object({operationId:uuidSchema,expectedRevision:z.number().int().positive(),
       expectedHash:z.string().regex(/^[a-f0-9]{64}$/u),confirmedAnswers:z.literal(true),
       targets:z.array(z.object({classId:z.string().regex(/^\d{1,18}$/u),sessionNumber:z.number().int().min(1).max(100),
-        portalTarget:z.object({id:z.string().regex(/^[1-9]\d{0,17}$/u),startsAt:z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/u)}).strict()
+        rosterRevision:z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+      portalTarget:z.object({id:z.string().regex(/^[1-9]\d{0,17}$/u),startsAt:z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/u)}).strict()
       }).strict()).min(1).max(100)}).strict(),req.body,res,'INVALID_CLASS_DRAFT_DELIVERY');if(!input)return;
-    const delivery=await drafts.assignOwnedDraft({...path,...input,reviewer:req.reviewer,assertAssignable:classPolicy?.deliveryCheck({fresh:true})});
+    const delivery=await drafts.assignOwnedDraft({...path,...input,reviewer:req.reviewer,assertAssignable:checkedDelivery()});
     res.locals.classDraftDelivery={outcome:delivery.status,delivered:delivery.results.filter(result=>result.ok).length,
       rejected:delivery.results.filter(result=>!result.ok).map(result=>result.error)};
     res.set('Cache-Control','no-store');return res.json({ok:true,delivery,sourceRevision:input.expectedRevision,sourceHash:input.expectedHash});

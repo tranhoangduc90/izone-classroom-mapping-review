@@ -1,3 +1,4 @@
+import {readIntradayRoster,readIntradayRosterClassIds} from './learning-intraday-class-roster.js';
 // Nhận lịch chốt, roster và trạng thái từng phiếu, tạo đủ ô học viên × buổi.
 // Buổi chưa có phiếu/Test/tương lai không bị đánh là vắng; trạng thái Portal tách khỏi Progress Log.
 export function buildCourseOverview({classId,className,plan,currentRoster,rows,testResults=[],testCoverage=null,capturedAt=new Date().toISOString()}) {
@@ -128,9 +129,14 @@ const fetchLastVerifiedPortalCourseRosterSql=portalCourseRosterSql(
     WHERE erp_course_class_id=$1::bigint),'{}'::bigint[]))`);
 
 export async function readPortalRosterSources(database,classIds){
+  const intraday=readIntradayRosterClassIds();
+  const markIntraday=out=>{
+    for(const id of classIds.map(String))if(intraday.has(id))out.set(id,'intraday');
+    return out;
+  };
   const ids=classIds.map(String);
   const eligible=new Map(ids.filter(usesProgressLogPortalRoster).map(id=>[id,'pilot']));
-  if(process.env.LEARNING_PORTAL_ROSTER_SYNC!=='true'||!ids.length)return eligible;
+  if(process.env.LEARNING_PORTAL_ROSTER_SYNC!=='true'||!ids.length)return markIntraday(eligible);
   const {rows}=await database.query(`SELECT input.id::text AS class_id,
     CASE WHEN state.source_run_id IS NULL THEN 'awaiting_sync'
          WHEN state.state<>'verified' THEN state.state
@@ -148,11 +154,18 @@ export async function readPortalRosterSources(database,classIds){
         AND source.source='n8n_k56_erp_ongoing' AND source.status='completed'
     )`,[ids]);
   for(const row of rows)eligible.set(row.class_id,row.status);
-  return eligible;
+  return markIntraday(eligible);
 }
 
 export async function readCourseCurrentRoster(database,classId,sources){
   const portalSource=(sources||await readPortalRosterSources(database,[classId])).get(String(classId));
+  if(portalSource==='intraday'){
+    const live=await readIntradayRoster(database,classId);
+    if(live)return {rows:live.rows,rowCount:live.rows.length,portalSource:live.fresh?'verified':'stale',
+      intraday:true,rosterRevision:live.revision,rosterCheckedAt:live.checkedAt};
+    const data=await database.query(fetchCourseCurrentRosterSql,[classId]);
+    return {rows:data.rows,rowCount:data.rowCount,portalSource:'awaiting_sync',intraday:true};
+  }
   const query=!portalSource?fetchCourseCurrentRosterSql:portalSource==='pilot'?fetchPortalCourseRosterSql:fetchLastVerifiedPortalCourseRosterSql;
   const data=await database.query(query,[classId]);
   return {rows:data.rows,rowCount:data.rowCount,...(portalSource?{portalSource}:{})};
