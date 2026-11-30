@@ -785,3 +785,51 @@ test('exhausting the current practice check refreshes Docs once and a late old c
     assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM speaking_independent.receipt')).rows[0].n,0);
   }finally{await f.db.close();}
 });
+
+test('Doctor serves the new prompt only for the matching published Docs delivery and template',async()=>{
+  const f=await fixture({recommendations:[{exercise_id:exercise(1),recommendation_count:3,practice_count:2,waiting:true}]});
+  try {
+    await f.db.exec(await readFile(new URL('../ops/migrations/202611300801_speaking_doctor_prompt_delivery.sql',import.meta.url),'utf8'));
+    const app=createIndependentApp({service:f.service});
+    const list=async()=>{
+      const response=await request(app).post('/api/speaking-homework-independent/doctor/list').send(f.identity);
+      assert.equal(response.status,200,response.body.error);
+      return response.body;
+    };
+    const newLink='https://chatgpt.com/share/00000000-0000-4000-8000-000000000909';
+    const original=await list();
+    assert.equal(original.needed[0].exercise_url,'https://example.invalid/1');
+    const docs=createIndependentDocuments({pool:f.pool,source:f.source,accessSecret:'fixture-secret-32-characters-long-only',gateway:{}});
+    const courseId='826336470852',courseWorkId='123456';
+    await docs.register({courseId,courseWorkId,assignmentCode:code,classroomState:'PUBLISHED'});
+    await docs.sync({courseId,courseWorkId,submissions:[{id:'fixture-submission',userId:'fixture-user',documentId:'fixture-document'}]});
+    let doc=documentFixture();
+    const plan=await docs.plan({documentId:doc.documentId,document:doc});
+    doc=documentFixture(doc.documentId,plan.url);
+    assert.equal((await docs.verify({documentId:doc.documentId,document:doc})).status,'linked');
+    assert.deepEqual(await list(),original);
+    await f.pool.query(`INSERT INTO speaking_homework.doctor_prompt_delivery
+      (engine,course_id,course_work_id,class_id,assignment_code,content_version,prompt_version,published_at,eligible_from,publication_proof_sha256,urls)
+      VALUES('independent',$1,$2,1293,$3,$4,'v2','2026-11-30T11:00:00Z','2026-11-30T10:00:00Z',$5,$6)`,
+    [courseId,courseWorkId,code,template.digest,'c'.repeat(64),JSON.stringify({[exercise(1)]:newLink})]);
+    // An older web unit that later gets a document keeps its original version.
+    await f.pool.query("UPDATE speaking_independent.work_unit SET created_at='2026-11-30T10:59:00Z' WHERE id=$1",[f.session.workUnitId]);
+    assert.deepEqual(await list(),original);
+    await f.pool.query("UPDATE speaking_independent.work_unit SET created_at='2026-11-30T11:01:00Z' WHERE id=$1",[f.session.workUnitId]);
+    const updated=await list();
+    assert.equal(updated.needed[0].exercise_url,newLink);
+    assert.equal(updated.needed[0].prompt_version,'v2');
+    assert.equal(updated.needed[0].exercise_id,original.needed[0].exercise_id);
+    assert.equal(updated.needed[0].practice_count,2);
+    assert.deepEqual(updated.sharedCatalog,original.sharedCatalog);
+    assert.deepEqual(await list(),updated);
+    await f.pool.query('UPDATE speaking_homework.doctor_prompt_delivery SET content_version=$1',['b'.repeat(64)]);
+    assert.deepEqual(await list(),original);
+    await f.pool.query('UPDATE speaking_homework.doctor_prompt_delivery SET content_version=$1',[template.digest]);
+    await f.pool.query("UPDATE speaking_independent.source_assignment SET state='DELETED' WHERE course_work_id=$1",[courseWorkId]);
+    assert.deepEqual(await list(),original);
+    assert.equal((await f.pool.query('SELECT count(*)::int n FROM speaking_independent.receipt')).rows[0].n,0);
+  } finally {
+    await f.db.close();
+  }
+});

@@ -8,6 +8,7 @@ import { isDoctorText } from './speaking-doctor-text.js';
 import { hasChatbotCompletion } from './speaking-completion-policy.js';
 import { canRetrySpeakingCheck, speakingCheckView } from './speaking-check-retry.js';
 import { SHARE_OPENING_ATTACHMENT } from './speaking-share-reader.js';
+import {applyDoctorPromptDelivery,readLegacyDoctorPromptDelivery} from './speaking-doctor-prompt-delivery.js';
 
 export class SpeakingHomeworkError extends Error {
   constructor(code, message, httpStatus = 409) {
@@ -826,7 +827,9 @@ export function createSpeakingHomeworkService({ pool, accessSecret = '', nativeD
         AND e.course_key = $3
       ORDER BY r.waiting DESC, r.recommendation_count DESC, e.title, e.id`,
     [grant.class_id, studentRef, grant.doctor_course_key]);
-    const needed = result.rows.filter(row => row.waiting);
+    const delivery = await readLegacyDoctorPromptDelivery(pool, grant);
+    const personal = result.rows.map(row => applyDoctorPromptDelivery(row, delivery));
+    const needed = personal.filter(row => row.waiting);
     const catalog = Number(grant.required_practice_count) > 0
       ? await pool.query(`SELECT id AS exercise_id, title, exercise_url
           FROM speaking_homework.doctor_exercise
@@ -834,8 +837,9 @@ export function createSpeakingHomeworkService({ pool, accessSecret = '', nativeD
         [grant.doctor_course_key]) : { rows: [] };
     const assigned = new Set(result.rows.map(row => row.exercise_id));
     return { needed: needed.slice(0, 5), neededCount: needed.length,
-      allNeeded: needed, practiced: result.rows.filter(row => !row.waiting),
-      sharedCatalog: catalog.rows.filter(row => !assigned.has(row.exercise_id)),
+      allNeeded: needed, practiced: personal.filter(row => !row.waiting),
+      sharedCatalog: catalog.rows.filter(row => !assigned.has(row.exercise_id))
+        .map(row => applyDoctorPromptDelivery(row, delivery)),
       personalCount: result.rows.length };
   }
 
