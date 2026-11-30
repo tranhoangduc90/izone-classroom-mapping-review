@@ -50,7 +50,7 @@ function evidenceCatalog(messages,strict){
   });
   return {entries,scope,text:lines.join('\n')};
 }
-const positionFields={questionText:'questionMessage',answerQuote:'answerMessage',repeatQuote:'repeatMessage',evidenceQuote:'evidenceMessage',reasonQuote:'reasonMessage',quote:'message'};
+const positionFields={questionText:'questionMessage',answerQuote:'answerMessage',repeatQuote:'repeatMessage',reasonQuote:'reasonMessage',quote:'message'};
 function bindReferences(value,catalog,requireReferences,entryIndex){
   if(Array.isArray(value))return value.map((item,index)=>bindReferences(item,catalog,requireReferences,index));
   if(!value||typeof value!=='object')return value;
@@ -92,7 +92,7 @@ export async function fetchSpeakingEvidence(endpoint,options,{
     }
     prompt += '\n\nQUY ƯỚC DẪN CHỨNG — giữ nguyên mọi tiêu chí và schema ở trên. '
       +(requireReferences
-        ? 'Với questionText, answerQuote, repeatQuote, evidenceQuote, reasonQuote và quote, chọn MỘT mã @mN.sK.k... có thật bên dưới. Giữ đủ phần .k của mã. '
+        ? 'Với questionText, answerQuote, repeatQuote, reasonQuote và quote, chọn MỘT mã @mN.sK.k... có thật bên dưới. Giữ đủ phần .k của mã. '
         : 'Với questionText, answerQuote, repeatQuote, reasonQuote và quote, trả MỘT mã @mN.sK có thật bên dưới thay vì tự viết/trích/ghép câu. ')
       +'Trường vị trí tương ứng vẫn là SỐ N; feedbackMessage cũng phải là số tin, không phải đoạn văn. '
       +'Không ghép các câu học viên thành một câu, không lấy câu trước góp ý làm lượt nói lại. '
