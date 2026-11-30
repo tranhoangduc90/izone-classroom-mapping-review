@@ -11,7 +11,7 @@ import {parseFormDefinition,parseFormGradingKey} from './learning-contracts.js';
 import {decorateSchedule,matchesConfirmedScheduleSlot} from './learning-schedule-plan.js';
 import {assignmentPortalSchedule,occupiedPortalTargetsSql,portalAssignmentTargets,isPortalAssignmentOccupied,
   portalAssignmentStorageNumber,reservedPortalStorageNumbersSql} from './learning-portal-assignment-schedule.js';
-import {readCourseCurrentRoster,usesProgressLogPortalRoster} from './learning-course-overview.js';
+import {readCourseCurrentRoster,rosterIsVerified} from './learning-course-overview.js';
 import {buildLearningClassAccessPredicate,authorizeLearningJourneyPlanAssignmentSql,insertLearningAssignmentSql,insertLearningAssignmentRosterSql,
   insertLearningAssignmentBlockReleaseSql,fetchLearningRosterForClassSql} from './learning-sql.js';
 
@@ -161,8 +161,8 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
       if(existing.rowCount)throw fail('ASSIGNMENT_SESSION_CONFLICT','Buổi này đã có phiếu; hãy thu hồi hoặc thay phiếu có giữ lịch sử.');
     }
     const current=await readCourseCurrentRoster(database,target.classId);
-    if(!current.rowCount||current.rows.some(s=>s.membership_verified!==true))throw fail('DRAFT_ROSTER_UNVERIFIED','Đọc lại danh sách ERP trước khi giao bài.');
-    const refs=new Set(current.rows.map(s=>s.student_ref)),roster=usesProgressLogPortalRoster(target.classId)?current.rows
+    if(!current.rowCount||!rosterIsVerified(current))throw fail('DRAFT_ROSTER_UNVERIFIED','Đọc lại danh sách ERP trước khi giao bài.');
+    const refs=new Set(current.rows.map(s=>s.student_ref)),roster=current.portalSource?current.rows
       :(await database.query(fetchLearningRosterForClassSql,[target.classId])).rows.filter(s=>refs.has(s.student_ref));
     if(roster.length!==refs.size)throw fail('DRAFT_ROSTER_CHANGED','Danh sách học viên cần được đối chiếu lại.');
     await prepareVersion?.(storage);

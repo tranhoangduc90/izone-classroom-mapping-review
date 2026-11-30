@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
-import {postgresFixture} from './learning-postgres-fixture.js';
+import {postgresFixture,publishedFixture} from './learning-postgres-fixture.js';
 import {createLearningFormDraftService} from '../src/learning-form-drafts.js';
 import {createLearningFormLibrary} from '../src/learning-form-library.js';
 import {previewFormImport} from '../src/learning-form-import.js';
 import {createLearningService} from '../src/learning-service.js';
+import {createScheduleMonitor} from '../src/learning-schedule-reconciliation.js';
 import {importReviewContent} from '../src/learning-form-authoring.js';
+import {readCourseCurrentRoster,rosterIsVerified} from '../src/learning-course-overview.js';
 import {provisionPortalRosterRefs} from '../src/learning-portal-roster-provision.js';
 
 test('Làm nóng định nghĩa theo giờ mở hoặc đúng giờ đã ghim của buổi',async()=>{
@@ -348,5 +350,179 @@ test('Kho cá nhân PostgreSQL: lưu theo chủ, phân trang và giữ đúng b�
     const editable=(await drafts.listPersonal({reviewer})).drafts.filter(row=>row.worksheetId===created.id);
     assert.deepEqual(editable.map(row=>[row.id,row.status]),[[edit.id,'draft']]);
     assert.equal((await drafts.listPublications({reviewer}))[0].id,publication.id);
+  }finally{await fixture.close();}
+});
+
+test('Cửa sổ Portal PostgreSQL: cùng mã đổi giờ, link cũ và điểm danh giữ đúng đích',{timeout:60000},async()=>{
+  const clock={value:Date.parse('2026-12-02T11:57:00Z')};
+  const fixture=await postgresFixture({asApplication:true,clock,studentCount:2});
+  try{
+    await fixture.pool.query(await readFile(new URL('../ops/learning-migrations/202611040001_form_assignment_portal_target.sql',import.meta.url),'utf8'));
+    const reviewer={email:'teacher@example.test',canAccessAllClasses:false};
+    const publish=(sessionNumber,opensAt=null)=>fixture.service.publishReflectionForm({
+      reviewer,title:'Fixture Portal '+sessionNumber,courseCode:'course-67',classId:'2139',sessionNumber,opensAt,closesAt:null,
+      items:[{libraryItemId:'10000000-0000-4000-8000-000000000001',checkpoint:1,required:true}]
+    });
+    const first=await publish(21),manual=await publish(22,'2000-01-01T12:00:00Z');
+    for(const [assignment,id] of [[first,'71921'],[manual,'71922']]){
+      await fixture.pool.query(`INSERT INTO learning.form_assignment_portal_target(assignment_id,portal_session_id,starts_at,attendance_fingerprint)
+        VALUES ($1,$2,'2026-12-02 19:00:00','fixture')`,[assignment.assignmentId,id]);
+    }
+    let startsAt='2026-12-02 20:00:00',status=0,failPortal=false;
+    const lesson=(erpSessionId,time,statusCode)=>({erpSessionId,startsAt:'2026-12-02 '+time,
+      endsAt:'2026-12-02 21:30:00',date:'2026-12-02',statusCode});
+    const portalAssignmentReader=async()=>{
+      if(failPortal)throw Error('FIXTURE_PORTAL_TIMEOUT');
+      return {classId:'2139',sessions:[
+        lesson('71921',startsAt.slice(11),status),lesson('71922','21:00:00',0),lesson('71923','22:00:00',0)
+      ]};
+    };
+    const service=createLearningService({pool:fixture.clockPool,portalAssignmentReader,portalFirstForClass:()=>true,portalWindowForClass:()=>true});
+    const read=()=>service.getPublicAssignment(first.publicToken);
+    const future=await read();
+    assert.equal(future.submissionWindow.effectiveOpensAt,'2026-12-02T12:55:00.000Z');
+    assert.equal(future.submissionWindow.reason,'not_open');
+    const start=student=>service.startAttempt({publicToken:first.publicToken,studentRef:student.studentRef,
+      clientIdempotencyKey:randomUUID(),identityConfirmed:true});
+    await assert.rejects(()=>start(future.roster[0]),{code:'ASSIGNMENT_CLOSED'});
+    const withManual=(await service.getPublicAssignment(manual.publicToken)).submissionWindow;
+    assert.equal(withManual.canSubmit,true);
+    assert.equal(withManual.effectiveOpensAt,'2000-01-01T12:00:00.000Z');
+    startsAt='2026-12-02 19:00:00';
+    assert.equal((await read()).submissionWindow.canSubmit,true);
+    const attempt=await start(future.roster[0]);
+    const block=future.definition.blocks[0],responses={[block.items[0].itemVersionId]:'Lời giải thử đủ.'};
+    const input={attemptToken:attempt.attemptToken,submissionId:randomUUID(),definitionHash:future.definitionHash,draftRevision:1,responses};
+    startsAt='2026-12-02 20:00:00';
+    await assert.rejects(()=>service.submit(input),{code:'ASSIGNMENT_CLOSED'});
+    assert.equal((await service.saveDraft({...input,revision:1})).revision,1);
+    status=2;
+    clock.value=Date.parse('2026-12-02T13:00:00Z');
+    assert.equal((await read()).submissionWindow.portalSession.status,'cancelled');
+    await assert.rejects(()=>service.submit(input),{code:'ERP_SESSION_REVIEW_REQUIRED'});
+    status=0;
+    failPortal=true;
+    assert.equal((await read()).submissionWindow.reason,'schedule_unavailable');
+    await assert.rejects(()=>service.submit(input),{code:'ERP_SCHEDULE_UNAVAILABLE'});
+    failPortal=false;
+    assert.equal((await read()).submissionWindow.canSubmit,true);
+    const submitted=await service.submit(input);
+    assert.equal(submitted.receipt.submissionId,input.submissionId);
+    const bound=(await fixture.pool.query('SELECT target_session_id::text FROM learning.portal_attendance_binding WHERE assignment_id=$1',[first.assignmentId])).rows[0];
+    assert.equal(bound.target_session_id,'71921');
+    status=2;
+    assert.equal((await service.getResult({attemptToken:attempt.attemptToken})).receipt.submissionId,input.submissionId);
+    assert.equal((await service.submit(input)).replayed,true);
+  }finally{await fixture.close();}
+});
+
+test('K56: roster nguồn cũ vẫn đọc được và bị chặn khi chưa xác minh lượt mới',{timeout:60000},async t=>{
+  const value=process.env.LEARNING_PORTAL_ROSTER_SYNC;
+  process.env.LEARNING_PORTAL_ROSTER_SYNC='true';
+  t.after(()=>{
+    if(value===undefined)delete process.env.LEARNING_PORTAL_ROSTER_SYNC;
+    else process.env.LEARNING_PORTAL_ROSTER_SYNC=value;
+  });
+  const fixture=await postgresFixture({asApplication:true,studentCount:0});
+  try{
+    await fixture.pool.query(`ALTER TABLE mapping.erp_class_membership_snapshot ADD COLUMN IF NOT EXISTS erp_student_name_snapshot text;
+      ALTER TABLE mapping.erp_class_membership_snapshot ADD COLUMN IF NOT EXISTS source_state text;
+      ALTER TABLE mapping.erp_class_membership_snapshot ADD COLUMN IF NOT EXISTS registration_status text;
+      ALTER TABLE mapping.erp_class_membership_snapshot ADD COLUMN IF NOT EXISTS sync_run_id bigint;
+      CREATE TABLE IF NOT EXISTS mapping.sync_run(id bigint PRIMARY KEY, source text, status text, finished_at timestamptz);
+      CREATE TABLE IF NOT EXISTS learning.class_student_public_ref(
+        erp_course_class_id bigint,erp_student_contact_id bigint,student_ref uuid UNIQUE,PRIMARY KEY(erp_course_class_id,erp_student_contact_id));
+      CREATE TABLE learning.progress_log_roster_sync(erp_course_class_id bigint,source_run_id bigint,source_observed_at timestamptz,state text);
+      CREATE TABLE learning.progress_log_roster_membership(erp_course_class_id bigint,source_run_id bigint,student_ids bigint[]);
+      GRANT SELECT ON mapping.sync_run,learning.class_student_public_ref,learning.progress_log_roster_sync,
+        learning.progress_log_roster_membership TO learning_api;
+      INSERT INTO mapping.sync_run VALUES(101,'n8n_k56_erp_ongoing','completed',now());
+      INSERT INTO mapping.erp_class_membership_snapshot(erp_course_class_id,erp_student_contact_id,erp_student_name_snapshot,source_state,registration_status,sync_run_id)
+        VALUES(2139,9001,'Học viên A','active','on_going',101),(4410,9001,'Học viên B','active','on_going',null);
+      INSERT INTO learning.class_student_public_ref VALUES(2139,9001,'00000000-0000-4000-a000-000000009001');`);
+    let roster=await readCourseCurrentRoster(fixture.clockPool,'2139');
+    assert.equal(roster.portalSource,'awaiting_sync');assert.equal(rosterIsVerified(roster),false);
+    await fixture.pool.query(`INSERT INTO learning.progress_log_roster_sync VALUES(2139,101,now(),'verified');
+      INSERT INTO learning.progress_log_roster_membership VALUES(2139,101,ARRAY[9001]::bigint[]);`);
+    roster=await readCourseCurrentRoster(fixture.clockPool,'2139');
+    assert.equal(roster.portalSource,'verified');assert.equal(rosterIsVerified(roster),true);
+    assert.deepEqual(roster.rows.map(row=>row.student_id),['9001']);
+    const legacy=await readCourseCurrentRoster(fixture.clockPool,'4410');
+    assert.equal(legacy.portalSource,undefined);
+    await fixture.pool.query(`UPDATE mapping.erp_class_membership_snapshot SET sync_run_id=102,registration_status='transferred'
+      WHERE erp_course_class_id=2139;`);
+    roster=await readCourseCurrentRoster(fixture.clockPool,'2139');
+    assert.equal(roster.portalSource,'awaiting_sync');assert.equal(rosterIsVerified(roster),false);
+    assert.deepEqual(roster.rows.map(row=>row.student_id),['9001']);
+    await fixture.pool.query(`UPDATE learning.progress_log_roster_sync SET source_observed_at=now()-interval '37 hours';`);
+    roster=await readCourseCurrentRoster(fixture.clockPool,'2139');
+    assert.equal(roster.portalSource,'stale');assert.equal(rosterIsVerified(roster),false);
+    assert.deepEqual(roster.rows.map(row=>row.student_id),['9001']);
+  }finally{await fixture.close();}
+});
+
+test('Phát phiếu cũ: chỉ chốt đúng mã, số buổi và giờ Portal của kế hoạch đã xác nhận',{timeout:60000},async()=>{
+  const f=await postgresFixture({asApplication:true,studentCount:1});
+  try{
+    await f.pool.query(await readFile(new URL('../ops/learning-migrations/202611040001_form_assignment_portal_target.sql',import.meta.url),'utf8'));
+    const reviewer={email:'teacher@example.test',canAccessAllClasses:false};
+    const base=[
+      {erpSessionId:'71921',startsAt:'2026-12-01 19:00:00',endsAt:'2026-12-01 21:00:00',date:'2026-12-01',statusCode:0},
+      {erpSessionId:'71922',startsAt:'2026-12-02 19:00:00',endsAt:'2026-12-02 21:00:00',date:'2026-12-02',statusCode:0}
+    ];
+    let calendar={classId:'2139',sessions:structuredClone(base)};
+    const service=createLearningService({pool:f.clockPool,portalWindowForClass:()=>true,portalFirstForClass:()=>true,
+      portalAssignmentReader:async()=>structuredClone(calendar)});
+    const publish=sessionNumber=>service.publishReflectionForm({
+      reviewer,title:'Phiếu cũ thử lịch Portal',courseCode:'course-67',classId:'2139',sessionNumber,
+      items:[{libraryItemId:'10000000-0000-4000-8000-000000000001',checkpoint:1,required:true}]
+    });
+    await assert.rejects(()=>publish(1),{code:'ERP_SESSION_NOT_CONFIRMED'});
+    await f.pool.query(`INSERT INTO learning.class_journey_plan(erp_course_class_id,total_sessions,session_dates,revision,confirmed_by_email)
+      VALUES(2139,2,$1,1,$2)`,[JSON.stringify(base.map((slot,i)=>({sessionNumber:i+1,date:slot.date,erpSessionId:slot.erpSessionId}))),reviewer.email]);
+    await f.pool.query(`INSERT INTO learning.journey_plan_change(class_id,operation_id,request_hash,next_plan,erp_snapshot,actor_email)
+      VALUES(2139,$1,'fixture','{}',$2,$3)`,[randomUUID(),JSON.stringify(calendar),reviewer.email]);
+    calendar.sessions[0].statusCode=2;
+    await assert.rejects(()=>publish(1),{code:'ERP_SESSION_REVIEW_REQUIRED'});
+    assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM learning.form_assignment')).rows[0].n,0);
+    calendar.sessions=structuredClone(base);
+    const assigned=await publish(2);
+    const pinned=(await f.pool.query('SELECT portal_session_id::text,starts_at FROM learning.form_assignment_portal_target WHERE assignment_id=$1',
+      [assigned.assignmentId])).rows[0];
+    assert.deepEqual(pinned,{portal_session_id:'71922',starts_at:base[1].startsAt});
+    calendar.sessions[1]={...calendar.sessions[1],statusCode:2,date:'2026-12-03',startsAt:'2026-12-03 20:00:00'};
+    const journey=await service.getStudentCourseJourney({publicToken:assigned.publicToken,
+      studentRef:(await service.getPublicAssignment(assigned.publicToken)).roster[0].studentRef});
+    const history=journey.sessions.find(s=>s.assignmentId===assigned.assignmentId);
+    assert.equal(history.scheduleStatus,'cancelled');
+    assert.equal(history.sessionDate,'2026-12-02');
+    assert.equal(history.submissionWindow.canSubmit,false);
+  }finally{await f.close();}
+});
+
+test('Cửa sổ Portal: 20 học viên nộp trước hạn với một lần đọc lịch và một biên nhận mỗi người',{timeout:60000},async()=>{
+  const fixture=await postgresFixture({asApplication:true,clock:{value:'2026-12-02T12:00:00Z'},studentCount:20});
+  try{
+    await fixture.pool.query(await readFile(new URL('../ops/learning-migrations/202611040001_form_assignment_portal_target.sql',import.meta.url),'utf8'));
+    const {published,inputs}=await publishedFixture(fixture);
+    await fixture.pool.query(`INSERT INTO learning.form_assignment_portal_target(assignment_id,portal_session_id,starts_at,attendance_fingerprint)
+      VALUES($1,71923,'2026-12-02 18:30:00','fixture')`,[published.assignmentId]);
+    let calls=0;
+    const portalAssignmentReader=createScheduleMonitor(async classId=>{
+      calls++;
+      return {classId,sessions:[{erpSessionId:'71923',startsAt:'2026-12-02 18:30:00',
+        endsAt:'2026-12-02 20:00:00',date:'2026-12-02',statusCode:0}]};
+    },{cacheMs:30000,cacheFromStart:true});
+    const service=createLearningService({pool:fixture.clockPool,portalAssignmentReader,portalWindowForClass:()=>true});
+    const started=performance.now();
+    const submitted=await Promise.all(inputs.map(input=>service.submit(input)));
+    assert.equal(submitted.length,20);
+    assert.equal(new Set(submitted.map(item=>item.receipt.submissionId)).size,20);
+    assert.ok(performance.now()-started<60000);
+    assert.equal(calls,1);
+    assert.equal((await service.submit(inputs[0])).replayed,true);
+    const counts=(await fixture.pool.query(`SELECT (SELECT count(*)::int FROM learning.submission) AS submits,
+      (SELECT count(*)::int FROM learning.outbox_job WHERE job_type='sync_portal_attendance') AS jobs`)).rows[0];
+    assert.deepEqual(counts,{submits:20,jobs:20});
   }finally{await fixture.close();}
 });

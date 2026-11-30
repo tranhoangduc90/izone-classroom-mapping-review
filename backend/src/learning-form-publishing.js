@@ -3,8 +3,9 @@
 import {withTransaction} from './db.js';
 import {validateAuthoringPayload,FormAuthoringError} from './learning-form-authoring.js';
 import {sha256,stableStringify} from './learning-domain.js';
-import {readCourseCurrentRoster,usesProgressLogPortalRoster} from './learning-course-overview.js';
+import {readCourseCurrentRoster,rosterIsVerified} from './learning-course-overview.js';
 import {decorateSchedule} from './learning-schedule-plan.js';
+import {legacyPortalDelivery,pinLegacyPortalDelivery} from './learning-legacy-portal-delivery.js';
 import {createLearningFormPublications} from './learning-form-publications.js';
 import {assertSharedCourse,sharedCourseCapabilities} from './learning-shared-course-policy.js';
 import {lockSharedLibraryDraft,assertCatalogSource,catalogVisible} from './learning-catalog-archive.js';
@@ -16,7 +17,7 @@ const fail=(code,message,status=409)=>new FormAuthoringError(code,message,[],sta
 const scored=definition=>definition.blocks.some(block=>block.items.some(item=>item.graderType!=='none'||item.maxScore>0));
 
 export function createLearningFormPublishingService({pool,authorizeClass,owned,dto,erpScheduleReader=null,portalAssignmentReader=null,
-  portalFirstForClass=()=>false,sharedRevisionCatalog=false,sharedEditingEnabled=sharedRevisionCatalog}) {
+  portalFirstForClass=()=>false,portalWindowForClass=()=>false,sharedRevisionCatalog=false,sharedEditingEnabled=sharedRevisionCatalog}) {
   async function authority(database,email,definition,ownerEmail,shared=false) {
     const owner=email.toLowerCase()===ownerEmail.toLowerCase();
     if(!scored(definition)){
@@ -148,10 +149,15 @@ export function createLearningFormPublishingService({pool,authorizeClass,owned,d
         const checked=validateAuthoringPayload({definition:row.public_definition,gradingKey:row.private_definition,requireAnswers:true});
         await assertCourse(client,row);
         const target=await authorizeClass(client,row.erp_course_class_id,reviewer);
+        const portalManaged=await portalWindowForClass(row.erp_course_class_id);
         // Khóa một dòng lớp để hai nháp cùng buổi không vượt qua bước kiểm trùng đồng thời.
-        await client.query('INSERT INTO learning.form_draft_class_lock VALUES ($1::bigint) ON CONFLICT DO NOTHING;',[row.erp_course_class_id]);
-        await client.query('SELECT erp_course_class_id FROM learning.form_draft_class_lock WHERE erp_course_class_id=$1::bigint FOR UPDATE;',[row.erp_course_class_id]);
-        if (erpScheduleReader) {
+        if(!portalManaged){
+          await client.query('INSERT INTO learning.form_draft_class_lock VALUES ($1::bigint) ON CONFLICT DO NOTHING;',[row.erp_course_class_id]);
+          await client.query('SELECT erp_course_class_id FROM learning.form_draft_class_lock WHERE erp_course_class_id=$1::bigint FOR UPDATE;',[row.erp_course_class_id]);
+        }
+        const portalTarget=portalManaged?await legacyPortalDelivery(client,portalAssignmentReader,
+          row.erp_course_class_id,row.session_number,fail):null;
+        if (!portalManaged&&erpScheduleReader) {
           const plan=(await client.query('SELECT session_dates FROM learning.class_journey_plan WHERE erp_course_class_id=$1::bigint',[row.erp_course_class_id])).rows[0];
           const dates=typeof plan?.session_dates==='string'?JSON.parse(plan.session_dates):plan?.session_dates || [];
           const confirmed=dates.find(s=>Number(s.sessionNumber)===Number(row.session_number));
@@ -170,9 +176,9 @@ export function createLearningFormPublishingService({pool,authorizeClass,owned,d
           AND session_number=$2 AND status IN ('published','closed') LIMIT 1;`,[row.erp_course_class_id,row.session_number]);
         if(conflict.rowCount) throw fail('ASSIGNMENT_SESSION_CONFLICT','Buổi này đã có phiếu. Không tạo phiếu thứ hai hoặc thay bài đã nộp.');
         const currentRoster=await readCourseCurrentRoster(client,row.erp_course_class_id);
-        if(!currentRoster.rowCount||currentRoster.rows.some(student=>student.membership_verified!==true)) throw fail('DRAFT_ROSTER_UNVERIFIED','Cần đọc lại danh sách ERP của lớp trước khi phát hành phiếu.');
+        if(!currentRoster.rowCount||!rosterIsVerified(currentRoster)) throw fail('DRAFT_ROSTER_UNVERIFIED','Cần đọc lại danh sách ERP của lớp trước khi phát hành phiếu.');
         const refs=new Set(currentRoster.rows.map(student=>student.student_ref));
-        const roster=usesProgressLogPortalRoster(row.erp_course_class_id)?currentRoster.rows
+        const roster=currentRoster.portalSource?currentRoster.rows
           :(await client.query(fetchLearningRosterForClassSql,[row.erp_course_class_id])).rows.filter(student=>refs.has(student.student_ref));
         if(roster.length!==refs.size) throw fail('DRAFT_ROSTER_CHANGED','Danh sách học viên cần được đối chiếu lại.');
         const definition=checked.definition,key=checked.gradingKey;
@@ -184,6 +190,7 @@ export function createLearningFormPublishingService({pool,authorizeClass,owned,d
           VALUES ($1::uuid,'FormGradingKeyV1',$2,$3::jsonb,$4);`,[definition.formVersionId,key.graderVersion,JSON.stringify(key),sha256(stableStringify(key))]);
         const assignment=(await client.query(insertLearningAssignmentSql,[definition.formVersionId,definition.courseCode||null,
           row.erp_course_class_id,target.class_name,row.session_number,definition.title,null,null,row.owner_email])).rows[0];
+        await pinLegacyPortalDelivery(client,assignment.assignment_id,portalTarget);
         for(const student of roster) await client.query(insertLearningAssignmentRosterSql,[assignment.assignment_id,student.student_ref,student.student_id,student.student_name,student.display_discriminator]);
         const firstCheckpoint=Math.min(...definition.blocks.map(block=>block.checkpoint));
         for(const block of definition.blocks) await client.query(insertLearningAssignmentBlockReleaseSql,[assignment.assignment_id,

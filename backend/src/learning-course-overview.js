@@ -101,7 +101,8 @@ export function usesProgressLogPortalRoster(classId) {
     .map(id => id.trim()).filter(Boolean).includes(String(classId));
 }
 
-export const fetchPortalCourseRosterSql = `WITH eligible AS (
+function portalCourseRosterSql(membershipPredicate){
+  return `WITH eligible AS (
   SELECT identity.student_ref, membership.erp_student_contact_id AS student_id,
     membership.erp_student_name_snapshot AS student_name,
     bool_and(identity.student_ref IS NOT NULL) OVER () AS membership_verified
@@ -109,8 +110,7 @@ export const fetchPortalCourseRosterSql = `WITH eligible AS (
   LEFT JOIN learning.class_student_public_ref AS identity
     USING (erp_course_class_id, erp_student_contact_id)
   WHERE membership.erp_course_class_id=$1::bigint
-    AND membership.source_state='active'
-    AND lower(trim(membership.registration_status))='on_going'
+    AND ${membershipPredicate}
 ), numbered AS (
   SELECT eligible.*, count(*) OVER (PARTITION BY lower(trim(student_name))) AS same_name_count,
     row_number() OVER (PARTITION BY lower(trim(student_name)) ORDER BY student_ref) AS same_name_number
@@ -119,10 +119,48 @@ export const fetchPortalCourseRosterSql = `WITH eligible AS (
 SELECT student_ref::text, student_id::text, student_name, membership_verified,
   CASE WHEN same_name_count > 1 THEN 'Học viên '||same_name_number::text ELSE '' END AS display_discriminator
 FROM numbered ORDER BY student_name,student_ref;`;
+}
 
-export function readCourseCurrentRoster(database, classId) {
-  const query = usesProgressLogPortalRoster(classId) ? fetchPortalCourseRosterSql : fetchCourseCurrentRosterSql;
-  return database.query(query, [classId]);
+export const fetchPortalCourseRosterSql=portalCourseRosterSql(
+  "membership.source_state='active' AND lower(trim(membership.registration_status))='on_going'");
+const fetchLastVerifiedPortalCourseRosterSql=portalCourseRosterSql(
+  `membership.erp_student_contact_id=ANY(COALESCE((SELECT student_ids FROM learning.progress_log_roster_membership
+    WHERE erp_course_class_id=$1::bigint),'{}'::bigint[]))`);
+
+export async function readPortalRosterSources(database,classIds){
+  const ids=classIds.map(String);
+  const eligible=new Map(ids.filter(usesProgressLogPortalRoster).map(id=>[id,'pilot']));
+  if(process.env.LEARNING_PORTAL_ROSTER_SYNC!=='true'||!ids.length)return eligible;
+  const {rows}=await database.query(`SELECT input.id::text AS class_id,
+    CASE WHEN state.source_run_id IS NULL THEN 'awaiting_sync'
+         WHEN state.state<>'verified' THEN state.state
+         WHEN state.source_observed_at < clock_timestamp()-interval '36 hours' THEN 'stale'
+         WHEN EXISTS (SELECT 1 FROM mapping.erp_class_membership_snapshot member
+           WHERE member.erp_course_class_id=input.id AND member.source_state='active'
+             AND member.sync_run_id IS DISTINCT FROM state.source_run_id) THEN 'awaiting_sync'
+         ELSE 'verified' END AS status
+    FROM unnest($1::bigint[]) input(id)
+    LEFT JOIN learning.progress_log_roster_sync state ON state.erp_course_class_id=input.id
+    WHERE state.erp_course_class_id IS NOT NULL OR EXISTS (
+      SELECT 1 FROM mapping.erp_class_membership_snapshot member
+      JOIN mapping.sync_run source ON source.id=member.sync_run_id
+      WHERE member.erp_course_class_id=input.id AND member.source_state='active'
+        AND source.source='n8n_k56_erp_ongoing' AND source.status='completed'
+    )`,[ids]);
+  for(const row of rows)eligible.set(row.class_id,row.status);
+  return eligible;
+}
+
+export async function readCourseCurrentRoster(database,classId,sources){
+  const portalSource=(sources||await readPortalRosterSources(database,[classId])).get(String(classId));
+  const query=!portalSource?fetchCourseCurrentRosterSql:portalSource==='pilot'?fetchPortalCourseRosterSql:fetchLastVerifiedPortalCourseRosterSql;
+  const data=await database.query(query,[classId]);
+  return {rows:data.rows,rowCount:data.rowCount,...(portalSource?{portalSource}:{})};
+}
+
+export function rosterIsVerified(roster){
+  return (!roster.portalSource||['verified','pilot'].includes(roster.portalSource))
+    &&roster.rows.every(student=>student.membership_verified===true);
 }
 
 export const fetchCourseCurrentRosterSql = `WITH source AS (

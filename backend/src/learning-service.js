@@ -9,7 +9,9 @@ import { lockSubmissionAssignment, readSubmissionWindow, refreshSubmissionDeadli
 import { buildQuestionAnalytics, fetchQuestionAnalyticsSql, fetchQuestionResponsesSql,
   fetchQuestionAnalyticsWithCheckpointsSql, fetchQuestionResponsesWithCheckpointsSql,
   fetchQuestionAnalyticsWithDraftsSql, fetchQuestionResponsesWithDraftsSql } from './learning-question-analytics.js';
-import { buildCourseOverview, fetchCourseOverviewSql, fetchCourseSessionDetailSql, readCourseCurrentRoster, usesProgressLogPortalRoster } from './learning-course-overview.js';
+import {applyPortalSubmissionWindow} from './learning-portal-window.js';
+import {legacyPortalDelivery,pinLegacyPortalDelivery} from './learning-legacy-portal-delivery.js';
+import { buildCourseOverview, fetchCourseOverviewSql, fetchCourseSessionDetailSql, readCourseCurrentRoster, readPortalRosterSources, rosterIsVerified } from './learning-course-overview.js';
 import { assignmentPortalSchedule, occupiedPortalTargetsSql, portalAssignmentTargets, isPortalAssignmentOccupied,
   projectPortalJourney,portalCalendar } from './learning-portal-assignment-schedule.js';
 import { withTransaction } from './db.js';
@@ -258,7 +260,7 @@ function buildStudentCourseJourney(row) {
 
 export function createLearningService({ pool, erpScheduleReader = null, testSourceReader = null,
   testResultReader = null, portalTestReader = null, portalAssignmentReader = null, journeyCommentsEnabled = false, progressLinkCipher = null,
-  portalFirstForClass=()=>false,journeyJitOff = true, publicDefinitionCacheBytes = 16 * 1024 * 1024,
+  portalFirstForClass=()=>false,portalWindowForClass=()=>false,journeyJitOff = true, publicDefinitionCacheBytes = 16 * 1024 * 1024,
   checkpointAnalyticsClassIds = [], draftAnalyticsClassIds = [], logger = null }) {
   if (!pool) throw new Error('Learning service cần database pool riêng.');
   const comments=journeyCommentsEnabled?createJourneyCommentService({pool,ErrorType:LearningError,cipher:progressLinkCipher}):null;
@@ -368,15 +370,45 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       classId?'Lớp không thuộc phạm vi được cấp quyền.':'Không tìm thấy phiếu trong phạm vi được cấp quyền.',classId?403:404);
   }
 
+  async function resolvePortalWindow(database,assignmentId,classId,window,{forDisplay=false}={}){
+    if(!portalAssignmentReader||!await portalWindowForClass(classId))return window;
+    const {rows:[row]}=await database.query(`SELECT a.session_number,p.session_dates,
+      target.portal_session_id::text AS pinned_id,binding.target_session_id::text AS binding_id,binding.review_required
+      FROM learning.form_assignment a
+      LEFT JOIN learning.form_assignment_portal_target target ON target.assignment_id=a.id
+      LEFT JOIN learning.portal_attendance_binding binding ON binding.assignment_id=a.id
+      LEFT JOIN learning.class_journey_plan p ON p.erp_course_class_id=a.erp_course_class_id WHERE a.id=$1::uuid`,[assignmentId]);
+    const portalId=row?.pinned_id||row?.binding_id||normalizeJourneySessionDates(row?.session_dates)
+      .find(item=>item.sessionNumber===Number(row?.session_number))?.erpSessionId;
+    if(!portalId)return window;
+    let schedule;
+    try{
+      const raw=await portalAssignmentReader(classId,{allowEmpty:true,displayOnly:forDisplay,allowStale:forDisplay});
+      schedule=assignmentPortalSchedule(classId,raw,{portalFirst:true});
+    }catch{ /* A read failure keeps the last readable worksheet and blocks new admissions. */ }
+    const conflict=row.review_required||row.pinned_id&&row.binding_id&&row.pinned_id!==row.binding_id;
+    const value=applyPortalSubmissionWindow(window,conflict?{...schedule,sessions:[]}:schedule,portalId);
+    try{logger?.info?.(JSON.stringify({type:'progress_log_read',operation:'portal_submission_window',classId,
+      portalSessionId:portalId,status:value.portalSession.status,scheduleCheckedAt:value.portalSession.checkedAt,
+      effectiveOpensAt:value.effectiveOpensAt,reason:value.reason,forDisplay}));}
+    catch{ /* The response does not depend on diagnostic logging. */ }
+    return value;
+  }
+
   async function requireSubmissionWindow(database, assignmentId) {
-    const window = await readSubmissionWindow(database, assignmentId);
+    const {classId,window:stored}=await readSubmissionWindow(database,assignmentId,{withClass:true});
+    const window=stored.canSubmit?await resolvePortalWindow(database,assignmentId,classId,stored):stored;
     if (!window.canSubmit) {
+      if(window.reason==='schedule_unavailable')throw new LearningError('ERP_SCHEDULE_UNAVAILABLE',
+        'Chưa xác minh được lịch Portal. Nội dung đã lưu vẫn còn; hãy thử lại.',503);
+      if(window.reason==='schedule_needs_review')throw new LearningError('ERP_SESSION_REVIEW_REQUIRED',
+        'Buổi Portal đã nghỉ hoặc chưa xác minh. Nội dung đã lưu vẫn còn.',409);
       throw new LearningError('ASSIGNMENT_CLOSED',
         window.reason === 'three_students_cutoff'
           ? 'Phiếu đã khóa nhận bài từ 22:00 ngày học viên thứ ba nộp đủ.'
           : 'Phiếu chưa mở hoặc đã hết thời gian nhận bài.', 409);
     }
-    await guardAssignmentSchedule(database, assignmentId);
+    if(!window.portalSession)await guardAssignmentSchedule(database, assignmentId);
     return window;
   }
 
@@ -446,6 +478,14 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     catch { throw new LearningError('ERP_SCHEDULE_UNAVAILABLE','Tạm thời chưa đọc được lịch Portal.',503); }
   }
 
+  async function currentPublicWindow(assignment,verifyPortalSchedule){
+    if(await portalWindowForClass(assignment.class.id)){
+      return {...assignment,submissionWindow:await resolvePortalWindow(pool,assignment.assignmentId,
+        assignment.class.id,assignment.submissionWindow,{forDisplay:true})};
+    }
+    return verifyPortalSchedule?verifyPortalOpen(assignment):assignment;
+  }
+
   async function verifyPortalOpen(assignment) {
     if(!await portalFirstForClass(assignment.class.id))return assignment;
     const [saved,plan]=await Promise.all([
@@ -480,7 +520,8 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           pool.query(occupiedPortalTargetsSql,[classId])
         ]);
         return projectPortalJourney(view,schedule,
-          normalizeJourneySessionDates(plan.rows[0]?.session_dates),booked.rows,vietnamDate.format(new Date()));
+          normalizeJourneySessionDates(plan.rows[0]?.session_dates),booked.rows,vietnamDate.format(new Date()),
+          {applyWindow:await portalWindowForClass(classId)});
       } catch { return {...view,scheduleStatus:'temporarily_unavailable',
         portalSchedule:{version:null,checkedAt:null,refreshInMs:30000,stale:true,entries:[]}}; }
     }
@@ -566,7 +607,8 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     // Một snapshot đọc giữ cùng connection; không phải xếp hàng lại sau từng vùng dữ liệu.
     readUsing(database){
       const reader=createLearningService({pool:database,erpScheduleReader,testSourceReader,testResultReader,portalTestReader,
-        journeyCommentsEnabled,progressLinkCipher,checkpointAnalyticsClassIds,draftAnalyticsClassIds,logger});
+        journeyCommentsEnabled,progressLinkCipher,checkpointAnalyticsClassIds,draftAnalyticsClassIds,logger,
+        portalAssignmentReader,portalFirstForClass,portalWindowForClass});
       return {getTeacherDashboard:reader.getTeacherDashboard,getTeacherLiveDrafts:reader.getTeacherLiveDrafts,getQuestionAnalytics:reader.getQuestionAnalytics};
     },
     async getPublicAssignment(publicToken,timing,{verifyPortalSchedule=false}={}) {
@@ -574,7 +616,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       if(pendingPublicAssignments.has(publicToken)){
         if(timing)timing.definitionCache='coalesced';
         const assignment=await pendingPublicAssignments.get(publicToken);
-        return verifyPortalSchedule?verifyPortalOpen(assignment):assignment;
+        return currentPublicWindow(assignment,verifyPortalSchedule);
       }
       const pending=(async()=>{
         const result = await measureJourney(timing,'assignmentSqlMs',()=>pool.query(fetchPublicLearningAssignmentSql,[publicToken]));
@@ -590,7 +632,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       pendingPublicAssignments.set(publicToken,pending);
       try{
         const assignment=await pending;
-        return verifyPortalSchedule?verifyPortalOpen(assignment):assignment;
+        return currentPublicWindow(assignment,verifyPortalSchedule);
       }finally{pendingPublicAssignments.delete(publicToken);}
     },
 
@@ -1068,10 +1110,11 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     async listTeacherOptions({ email, canAccessAllClasses, readClassIds=[] }) {
       const result = await pool.query(listLearningTeacherOptionsSql, [email, canAccessAllClasses, readClassIds]);
       const options = asObject(result.rows[0]?.response || { classes: [], assignments: [] });
-      const classes = await Promise.all(options.classes.map(async row => {
-        if (!usesProgressLogPortalRoster(row.class_id)) return row;
-        const roster = await readCourseCurrentRoster(pool, row.class_id);
-        return {...row, student_count:roster.rows.some(student => !student.membership_verified) ? null : roster.rowCount};
+      const sources=await readPortalRosterSources(pool,options.classes.map(row=>row.class_id));
+      const classes=await Promise.all(options.classes.map(async row=>{
+        if(!sources.has(String(row.class_id)))return row;
+        const roster=await readCourseCurrentRoster(pool,row.class_id,sources);
+        return {...row,student_count:roster.rows.some(student=>!student.membership_verified)?null:roster.rowCount};
       }));
       return {...options,classes};
     },
@@ -1110,10 +1153,13 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         if (libraryResult.rowCount !== requestedIds.length) {
           throw new LearningError('LIBRARY_ITEM_MISMATCH', 'Có câu hỏi thư viện không còn hợp lệ.', 409);
         }
-        const portalRoster = usesProgressLogPortalRoster(classId);
-        const rosterResult = portalRoster ? await readCourseCurrentRoster(client,classId)
-          : await client.query(fetchLearningRosterForClassSql, [classId]);
-        if (portalRoster && rosterResult.rows.some(student => student.membership_verified !== true)) {
+        const portalTarget=await portalWindowForClass(classId)?await legacyPortalDelivery(client,portalAssignmentReader,
+          classId,sessionNumber,(code,message,status)=>new LearningError(code,message,status)):null;
+        const sources=await readPortalRosterSources(client,[classId]);
+        const portalRoster=sources.get(String(classId));
+        const rosterResult=portalRoster?await readCourseCurrentRoster(client,classId,sources)
+          :await client.query(fetchLearningRosterForClassSql,[classId]);
+        if(portalRoster&&!rosterIsVerified(rosterResult)){
           throw new LearningError('DRAFT_ROSTER_UNVERIFIED', 'Danh sách học viên cần được đối chiếu lại.', 409);
         }
         if (!rosterResult.rowCount) {
@@ -1199,6 +1245,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           reviewer.email
         ]);
         const assignment = assertSingleRow(assignmentResult, 'ASSIGNMENT_NOT_CREATED', 'Không gán được phiếu cho lớp.', 500);
+        await pinLegacyPortalDelivery(client,assignment.assignment_id,portalTarget);
         for (const roster of rosterResult.rows) {
           await client.query(insertLearningAssignmentRosterSql, [
             assignment.assignment_id,
@@ -1238,10 +1285,13 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           classId
         ]);
         const targetClass = assertSingleRow(classResult, 'CLASS_ACCESS_DENIED', 'Bạn không có quyền tạo phiếu cho lớp này.', 403);
-        const portalRoster = usesProgressLogPortalRoster(classId);
-        const rosterResult = portalRoster ? await readCourseCurrentRoster(client,classId)
-          : await client.query(fetchLearningRosterForClassSql, [classId]);
-        if (portalRoster && rosterResult.rows.some(student => student.membership_verified !== true)) {
+        const portalTarget=await portalWindowForClass(classId)?await legacyPortalDelivery(client,portalAssignmentReader,
+          classId,sessionNumber,(code,message,status)=>new LearningError(code,message,status)):null;
+        const sources=await readPortalRosterSources(client,[classId]);
+        const portalRoster=sources.get(String(classId));
+        const rosterResult=portalRoster?await readCourseCurrentRoster(client,classId,sources)
+          :await client.query(fetchLearningRosterForClassSql,[classId]);
+        if(portalRoster&&!rosterIsVerified(rosterResult)){
           throw new LearningError('DRAFT_ROSTER_UNVERIFIED', 'Danh sách học viên cần được đối chiếu lại.', 409);
         }
         if (!rosterResult.rowCount) {
@@ -1274,6 +1324,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           reviewer.email
         ]);
         const assignment = assertSingleRow(assignmentResult, 'ASSIGNMENT_NOT_CREATED', 'Không gán được quiz cho lớp.', 500);
+        await pinLegacyPortalDelivery(client,assignment.assignment_id,portalTarget);
         for (const roster of rosterResult.rows) {
           await client.query(insertLearningAssignmentRosterSql, [
             assignment.assignment_id,
@@ -1318,8 +1369,8 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           .filter(row=>row.date>=today&&!isPortalAssignmentOccupied(booked.rows,row,portalFirst))
           .map(row=>({sessionNumber:row.erpSessionNumber,date:row.date,kind:'lesson',status:'available',
             portalTarget:{id:row.erpSessionId,startsAt:row.startsAt}})):[];
-        return {classId:target.class_id,rosterStatus:!roster.rowCount?'empty':roster.rows.some(row=>row.membership_verified!==true)?'unverified':'verified',
-          scheduleStatus:!schedule||schedule.scheduleStale?'unavailable':schedule.ambiguous?'needs_review':schedule.sessions.length?'ready':'empty',
+        return {classId:target.class_id,rosterStatus:!rosterIsVerified(roster)?'unverified':!roster.rowCount?'empty':'verified',
+          ...(roster.portalSource?{rosterSourceStatus:roster.portalSource}:{}),scheduleStatus:!schedule||schedule.scheduleStale?'unavailable':schedule.ambiguous?'needs_review':schedule.sessions.length?'ready':'empty',
           scheduleVersion:schedule?.fingerprint,scheduleCheckedAt:schedule?.scheduleCheckedAt,
           scheduleRefreshInMs:schedule?.scheduleRefreshInMs,scheduleStale:schedule?.scheduleStale===true,sessions,proposals:[]};
       }
@@ -1333,7 +1384,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       let confirmed = normalizeJourneySessionDates(plan?.session_dates);
       const booked = new Set(asArray(target.assignment_session_numbers).map(Number));
       const tests = new Set(asArray(plan?.test_session_numbers).map(Number));
-      const rosterStatus = !roster.rowCount ? 'empty' : roster.rows.some(row => row.membership_verified !== true) ? 'unverified' : 'verified';
+      const rosterStatus=!rosterIsVerified(roster)?'unverified':!roster.rowCount?'empty':'verified';
       let schedule;
       try {
         schedule = decorateSchedule(classId, await readErpSchedule(classId, false, { allowEmpty: true }), confirmed);
@@ -1719,6 +1770,8 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           total: graded.items.filter(item => item.maxScore > 0).length });
         scoresByStudent.set(scoreRow.student_ref, current);
       }
+      const submission=await readSubmissionWindow(pool,row.assignment_id,{withClass:true});
+      const submissionWindow=await resolvePortalWindow(pool,row.assignment_id,submission.classId,submission.window,{forDisplay:true});
       return {
         assignmentId: row.assignment_id,
         title: row.title,
@@ -1727,8 +1780,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         journeyCommentsEnabled,
         className: row.class_name,
         publicToken: row.public_token,
-        status: row.status,
-        submissionWindow: await readSubmissionWindow(pool, row.assignment_id),
+        status: row.status,submissionWindow,
         formVersionId: row.form_version_id,
         definition: parseFormDefinition(asObject(row.public_definition)),
         blockReleases: asArray(row.block_releases),
