@@ -222,3 +222,22 @@ test('Tự bổ sung chỉ xét phiếu giao cả lớp, buổi tương lai và 
     assert.deepEqual(await api.reconcileAutomatic(classId,'apply'),[]);
   }finally{await f.close();}
 });
+
+test('Chỉ làm mới nền lớp đang xem, có buổi trong ngày hoặc có phiếu gần giờ còn nhận',{timeout:60000},async()=>{
+  const f=await postgresFixture({asApplication:true,studentCount:1,clock:{value:'2026-12-02T12:00:00Z'}});
+  try{
+    const {classIdsForRosterRefresh}=await import('../src/learning-intraday-class-roster.js');
+    await f.pool.query(await readFile(new URL('../ops/learning-migrations/202611040001_form_assignment_portal_target.sql',import.meta.url),'utf8'));
+    const {assignmentId}=await f.service.publishReflectionForm({reviewer:{email:'teacher@example.test',canAccessAllClasses:false},
+      classId:'2139',sessionNumber:2,courseCode:'course-67',title:'Phiếu buổi gần giờ',
+      items:[{libraryItemId:'10000000-0000-4000-8000-000000000001',checkpoint:1,required:true}]});
+    await f.pool.query(`INSERT INTO learning.form_assignment_portal_target
+      (assignment_id,portal_session_id,starts_at,attendance_fingerprint) VALUES($1,7123,'2026-12-02 19:30:00','fixture')`,[assignmentId]);
+    await f.pool.query(`INSERT INTO learning.class_journey_plan(erp_course_class_id,total_sessions,session_dates,revision,confirmed_by_email)
+      VALUES(2140,1,'[{"date":"2026-12-02","sessionNumber":1}]',1,'teacher@example.test')`);
+    const approved=['2139','2140','2141','2142'],recent=['2141','9999'];
+    assert.deepEqual((await classIdsForRosterRefresh(f.clockPool,approved,recent)).sort(),['2139','2140','2141']);
+    await f.pool.query("UPDATE learning.form_assignment SET closes_at='2026-12-02T11:55:00Z' WHERE id=$1",[assignmentId]);
+    assert.deepEqual((await classIdsForRosterRefresh(f.clockPool,approved,recent)).sort(),['2140','2141']);
+  }finally{await f.close();}
+});
