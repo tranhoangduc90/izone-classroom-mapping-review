@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import {withTransaction} from './db.js';
 import {authorizeLearningJourneyPlanClassSql} from './learning-sql.js';
-import {fetchCourseCurrentRosterSql} from './learning-course-overview.js';
+import {readCourseCurrentRoster} from './learning-course-overview.js';
 
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const object = value => typeof value === 'string' ? JSON.parse(value) : value;
@@ -50,7 +50,7 @@ export function createJourneyCommentService({pool,ErrorType,cipher}) {
     const result=await database.query(authorizeLearningJourneyPlanClassSql,
       [input.classId,input.reviewer.email,input.reviewer.canAccessAllClasses]);
     if(result.rowCount!==1) fail('CLASS_ACCESS_DENIED','Lớp không thuộc phạm vi được cấp quyền.',403);
-    const roster=await database.query(fetchCourseCurrentRosterSql,[input.classId]);
+    const roster=await readCourseCurrentRoster(database,input.classId);
     let person=roster.rows.find(row=>row.student_ref===input.studentRef);
     if(!person) {
       const historic=await database.query(`SELECT roster.student_ref::text,roster.student_name_snapshot AS student_name

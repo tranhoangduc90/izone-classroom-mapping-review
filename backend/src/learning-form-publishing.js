@@ -3,7 +3,7 @@
 import {withTransaction} from './db.js';
 import {validateAuthoringPayload,FormAuthoringError} from './learning-form-authoring.js';
 import {sha256,stableStringify} from './learning-domain.js';
-import {fetchCourseCurrentRosterSql} from './learning-course-overview.js';
+import {readCourseCurrentRoster,usesProgressLogPortalRoster} from './learning-course-overview.js';
 import {decorateSchedule} from './learning-schedule-plan.js';
 import {createLearningFormPublications} from './learning-form-publications.js';
 import {assertSharedCourse,sharedCourseCapabilities} from './learning-shared-course-policy.js';
@@ -169,10 +169,11 @@ export function createLearningFormPublishingService({pool,authorizeClass,owned,d
         const conflict=await client.query(`SELECT id FROM learning.form_assignment WHERE erp_course_class_id=$1::bigint
           AND session_number=$2 AND status IN ('published','closed') LIMIT 1;`,[row.erp_course_class_id,row.session_number]);
         if(conflict.rowCount) throw fail('ASSIGNMENT_SESSION_CONFLICT','Buổi này đã có phiếu. Không tạo phiếu thứ hai hoặc thay bài đã nộp.');
-        const currentRoster=await client.query(fetchCourseCurrentRosterSql,[row.erp_course_class_id]);
+        const currentRoster=await readCourseCurrentRoster(client,row.erp_course_class_id);
         if(!currentRoster.rowCount||currentRoster.rows.some(student=>student.membership_verified!==true)) throw fail('DRAFT_ROSTER_UNVERIFIED','Cần đọc lại danh sách ERP của lớp trước khi phát hành phiếu.');
         const refs=new Set(currentRoster.rows.map(student=>student.student_ref));
-        const roster=(await client.query(fetchLearningRosterForClassSql,[row.erp_course_class_id])).rows.filter(student=>refs.has(student.student_ref));
+        const roster=usesProgressLogPortalRoster(row.erp_course_class_id)?currentRoster.rows
+          :(await client.query(fetchLearningRosterForClassSql,[row.erp_course_class_id])).rows.filter(student=>refs.has(student.student_ref));
         if(roster.length!==refs.size) throw fail('DRAFT_ROSTER_CHANGED','Danh sách học viên cần được đối chiếu lại.');
         const definition=checked.definition,key=checked.gradingKey;
         const template=await client.query(`INSERT INTO learning.form_template(title,kind,created_by_email) VALUES ($1,$2,$3) RETURNING id;`,[definition.title,definition.kind,row.owner_email]);

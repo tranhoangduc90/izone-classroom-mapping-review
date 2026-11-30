@@ -9,7 +9,7 @@ import { lockSubmissionAssignment, readSubmissionWindow, refreshSubmissionDeadli
 import { buildQuestionAnalytics, fetchQuestionAnalyticsSql, fetchQuestionResponsesSql,
   fetchQuestionAnalyticsWithCheckpointsSql, fetchQuestionResponsesWithCheckpointsSql,
   fetchQuestionAnalyticsWithDraftsSql, fetchQuestionResponsesWithDraftsSql } from './learning-question-analytics.js';
-import { buildCourseOverview, fetchCourseOverviewSql, fetchCourseSessionDetailSql, fetchCourseCurrentRosterSql } from './learning-course-overview.js';
+import { buildCourseOverview, fetchCourseOverviewSql, fetchCourseSessionDetailSql, readCourseCurrentRoster, usesProgressLogPortalRoster } from './learning-course-overview.js';
 import { assignmentPortalSchedule, occupiedPortalTargetsSql, portalAssignmentTargets, isPortalAssignmentOccupied,
   projectPortalJourney,portalCalendar } from './learning-portal-assignment-schedule.js';
 import { withTransaction } from './db.js';
@@ -1067,7 +1067,13 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
 
     async listTeacherOptions({ email, canAccessAllClasses, readClassIds=[] }) {
       const result = await pool.query(listLearningTeacherOptionsSql, [email, canAccessAllClasses, readClassIds]);
-      return asObject(result.rows[0]?.response || { classes: [], assignments: [] });
+      const options = asObject(result.rows[0]?.response || { classes: [], assignments: [] });
+      const classes = await Promise.all(options.classes.map(async row => {
+        if (!usesProgressLogPortalRoster(row.class_id)) return row;
+        const roster = await readCourseCurrentRoster(pool, row.class_id);
+        return {...row, student_count:roster.rows.some(student => !student.membership_verified) ? null : roster.rowCount};
+      }));
+      return {...options,classes};
     },
 
     async listQuestionLibrary() {
@@ -1104,7 +1110,12 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         if (libraryResult.rowCount !== requestedIds.length) {
           throw new LearningError('LIBRARY_ITEM_MISMATCH', 'Có câu hỏi thư viện không còn hợp lệ.', 409);
         }
-        const rosterResult = await client.query(fetchLearningRosterForClassSql, [classId]);
+        const portalRoster = usesProgressLogPortalRoster(classId);
+        const rosterResult = portalRoster ? await readCourseCurrentRoster(client,classId)
+          : await client.query(fetchLearningRosterForClassSql, [classId]);
+        if (portalRoster && rosterResult.rows.some(student => student.membership_verified !== true)) {
+          throw new LearningError('DRAFT_ROSTER_UNVERIFIED', 'Danh sách học viên cần được đối chiếu lại.', 409);
+        }
         if (!rosterResult.rowCount) {
           throw new LearningError('CLASS_ROSTER_EMPTY', 'Lớp chưa có học viên hợp lệ để chốt roster.', 409);
         }
@@ -1227,7 +1238,12 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           classId
         ]);
         const targetClass = assertSingleRow(classResult, 'CLASS_ACCESS_DENIED', 'Bạn không có quyền tạo phiếu cho lớp này.', 403);
-        const rosterResult = await client.query(fetchLearningRosterForClassSql, [classId]);
+        const portalRoster = usesProgressLogPortalRoster(classId);
+        const rosterResult = portalRoster ? await readCourseCurrentRoster(client,classId)
+          : await client.query(fetchLearningRosterForClassSql, [classId]);
+        if (portalRoster && rosterResult.rows.some(student => student.membership_verified !== true)) {
+          throw new LearningError('DRAFT_ROSTER_UNVERIFIED', 'Danh sách học viên cần được đối chiếu lại.', 409);
+        }
         if (!rosterResult.rowCount) {
           throw new LearningError('CLASS_ROSTER_EMPTY', 'Lớp chưa có học viên hợp lệ để chốt roster.', 409);
         }
@@ -1292,7 +1308,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       const portalFirst=await portalFirstForClass(classId);
       if(source==='portal'||portalFirst){
         const [roster,booked,schedule]=await Promise.all([
-          pool.query(fetchCourseCurrentRosterSql,[classId]),
+          readCourseCurrentRoster(pool,classId),
           pool.query(occupiedPortalTargetsSql,[classId]),
           portalAssignmentReader?.(classId,{allowEmpty:true,displayOnly:true,allowStale:true})
             .then(raw=>assignmentPortalSchedule(classId,raw,{portalFirst})).catch(()=>null)
@@ -1309,7 +1325,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       }
       const [planResult, roster, baselineResult] = await Promise.all([
         pool.query(fetchLearningJourneyPlanSql, [classId]),
-        pool.query(fetchCourseCurrentRosterSql, [classId]),
+        readCourseCurrentRoster(pool,classId),
         pool.query('SELECT erp_snapshot FROM learning.journey_plan_change WHERE class_id=$1::bigint ORDER BY id DESC LIMIT 1', [classId])
       ]);
       const plan = planResult.rows[0];
@@ -1606,7 +1622,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       const access=await pool.query(authorizeLearningClassSql,[reviewer.email,reviewer.canAccessAllClasses,classId]);
       const target=assertSingleRow(access,'CLASS_ACCESS_DENIED','Lớp không thuộc phạm vi được cấp quyền.',403);
       const [plan,roster,status]=await Promise.all([
-        pool.query(fetchLearningJourneyPlanSql,[classId]),pool.query(fetchCourseCurrentRosterSql,[classId]),
+        pool.query(fetchLearningJourneyPlanSql,[classId]),readCourseCurrentRoster(pool,classId),
         pool.query(fetchCourseOverviewSql,[classId])]);
       const overview=buildCourseOverview({classId:target.class_id,className:target.class_name,plan:plan.rows[0],
         currentRoster:roster.rows,rows:status.rows});
