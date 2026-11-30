@@ -54,7 +54,10 @@ test('Bổ sung từ Portal vào cùng phiếu và đọc đúng Hành trình, k
       erp_course_class_id bigint,erp_student_contact_id bigint,student_ref uuid UNIQUE,
       PRIMARY KEY(erp_course_class_id,erp_student_contact_id));
       GRANT SELECT,INSERT ON learning.class_student_public_ref TO learning_api;
+      ALTER TABLE mapping.erp_class_membership_snapshot ADD COLUMN source_state text DEFAULT 'active',
+        ADD COLUMN registration_status text DEFAULT 'on_going';
       INSERT INTO mapping.erp_class_membership_snapshot
+        (erp_course_class_id,erp_student_contact_id)
         SELECT erp_course_class_id,erp_student_contact_id FROM mapping.student_mapping_review`);
     const reviewer={email:'teacher@example.test',canAccessAllClasses:false},classId='2139';
     const originalScope=process.env.LEARNING_PORTAL_INTRADAY_CLASS_IDS;
@@ -137,8 +140,13 @@ test('Danh sách trong ngày kiểm phiên bản, dữ liệu thiếu, bảo lư
       erp_course_class_id bigint,erp_student_contact_id bigint,student_ref uuid UNIQUE,
       PRIMARY KEY(erp_course_class_id,erp_student_contact_id));
       GRANT SELECT,INSERT ON learning.class_student_public_ref TO learning_api;
+      ALTER TABLE mapping.erp_class_membership_snapshot ADD COLUMN source_state text DEFAULT 'active',
+        ADD COLUMN registration_status text DEFAULT 'on_going';
       INSERT INTO mapping.erp_class_membership_snapshot
-        SELECT erp_course_class_id,erp_student_contact_id FROM mapping.student_mapping_review`);
+        (erp_course_class_id,erp_student_contact_id)
+        SELECT erp_course_class_id,erp_student_contact_id FROM mapping.student_mapping_review;
+      INSERT INTO mapping.erp_class_membership_snapshot
+        (erp_course_class_id,erp_student_contact_id,registration_status) VALUES(2139,9999,NULL)`);
     const {createIntradayClassRoster}=await import('../src/learning-intraday-class-roster.js');
     const {portalClassRegistrations}=await import('../src/learning-portal-class-roster.js');
     const base=Array.from({length:16},(_,i)=>({student_id:9001+i,full_name:'Người '+i,status:'on_going'}));
