@@ -2,6 +2,7 @@
 // Giữ snapshot có ngày đọc khi ERP tạm lỗi; không đổi điểm trống thành 0 hoặc suy ngày thi.
 import {createHash} from 'node:crypto';
 import {stableStringify} from './learning-domain.js';
+import {readPortalRosterSources} from './learning-course-overview.js';
 const sha=value=>createHash('sha256').update(stableStringify(value)).digest('hex');
 const uuid=/^[0-9a-f-]{36}$/iu;
 export function parsePortalMiniRows(rows,capturedAt){
@@ -57,8 +58,12 @@ export function createLearningPortalTestReader({pool,fetchImpl=fetch,now=()=>Dat
   classId=String(classId);if(!/^\d{1,18}$/u.test(classId)||!Array.isArray(studentRefs)||studentRefs.length>500||new Set(studentRefs).size!==studentRefs.length||studentRefs.some(ref=>!uuid.test(ref)))throw Error('PORTAL_TEST_INPUT_INVALID');
   if(!allowed.has(classId))return {coverage:'not_connected',results:[]};
   const snapshot=await read(classId),rows=parsePortalMiniRows(snapshot.rows,snapshot.capturedAt),source=new Map(rows.map(r=>[r.studentId,r.result]));
-  const identities=(await pool.query(`SELECT public_id::text AS student_ref,erp_student_contact_id::text AS student_id FROM mapping.student_mapping_review
-    WHERE erp_course_class_id=$1::bigint AND public_id=ANY($2::uuid[]) AND status<>'superseded'`,[classId,studentRefs])).rows;
+  const picked=await readPortalRosterSources(pool,[classId]);
+  const registered=picked.has(classId)?`UNION SELECT student_ref::text,erp_student_contact_id::text
+    FROM learning.class_student_public_ref WHERE erp_course_class_id=$1::bigint AND student_ref=ANY($2::uuid[])`:'';
+  const identities=(await pool.query(`SELECT public_id::text AS student_ref,erp_student_contact_id::text AS student_id
+    FROM mapping.student_mapping_review WHERE erp_course_class_id=$1::bigint AND public_id=ANY($2::uuid[]) AND status<>'superseded'
+    ${registered}`,[classId,studentRefs])).rows;
   const seen=new Set(),contacts=new Set(),results=[];
   for(const id of identities){if(seen.has(id.student_ref)||contacts.has(id.student_id))throw Error('PORTAL_TEST_IDENTITY_AMBIGUOUS');seen.add(id.student_ref);contacts.add(id.student_id);
    const result=source.get(id.student_id);if(result)results.push({studentRef:id.student_ref,result:{...result,sourceCoverage:snapshot.coverage}});}
