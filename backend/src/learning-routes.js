@@ -265,6 +265,10 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   const portalClassIds=configuredIds(portalFirstClasses),portalCourseIds=configuredIds(portalFirstCourses);
   const portalFirstForClass=async classId=>portalClassIds.has(String(classId))
     ||Boolean(portalCourseIds.size&&portalCourseIds.has(await classPolicy?.sourceCourseId?.(classId)));
+  const portalWindowIds=configuredIds(process.env.LEARNING_PORTAL_WINDOW_CLASS_IDS||'');
+  const portalWindowCourses=configuredIds(process.env.LEARNING_PORTAL_WINDOW_COURSES||'');
+  const portalWindowForClass=async classId=>portalWindowIds.has(String(classId))
+    ||Boolean(portalWindowCourses.size&&portalWindowCourses.has(await classPolicy?.sourceCourseId?.(classId)));
   const readPortal=portalAssignmentScheduleReader&&(async classId=>{
     const started=performance.now();
     let status='ok';
@@ -278,7 +282,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   });
   const portalAssignmentReader=createScheduleMonitor(readPortal,
     {cacheMs:30000,displayCacheMs:30000,cacheFromStart:true,maxClasses:portalCourseIds.size?512:80+portalClassIds.size});
-  const service = createLearningService({ pool, erpScheduleReader: monitoredReader, portalAssignmentReader, portalFirstForClass, testSourceReader, testResultReader,
+  const service = createLearningService({ pool, erpScheduleReader: monitoredReader, portalAssignmentReader, portalFirstForClass, portalWindowForClass, testSourceReader, testResultReader,
     checkpointAnalyticsClassIds, draftAnalyticsClassIds, logger,
     portalTestReader:portalTestReader||createLearningPortalTestReader({pool}),
     journeyJitOff:process.env.LEARNING_JOURNEY_JIT_OFF!=='false',
@@ -301,7 +305,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     setInterval(warm,60000+Math.floor(Math.random()*10000)).unref();
   }
   const drafts=createLearningFormDraftService({pool,erpScheduleReader:monitoredReader,portalAssignmentReader,
-    portalFirstForClass,sharedRevisionCatalog,sharedEditingEnabled});
+    portalFirstForClass,portalWindowForClass,sharedRevisionCatalog,sharedEditingEnabled});
   const management=createLearningAssignmentManagement({pool});
   const formLibrary=createLearningFormLibrary({pool,drafts,sharedRevisionCatalog,sharedEditingEnabled});
   const liveUpdates=createLearningLiveUpdates({pool,service,revalidate:refreshReviewer,assignmentRead,enabled:realtimeEnabled,streamEnabled:realtimeStreamEnabled,classIds:realtimeClassIds,checkpointAnalyticsClassIds,draftAnalyticsClassIds,logger});

@@ -21,15 +21,16 @@ export async function refreshSubmissionDeadline(database, assignmentId) {
     FROM third WHERE assignment.id = $1::uuid AND assignment.auto_submission_threshold_at IS NULL;`, [assignmentId]);
 }
 
-export async function readSubmissionWindow(database, assignmentId) {
-  const result = await database.query(`SELECT status, opens_at, closes_at, extension_closes_at, management_revision,
+export async function readSubmissionWindow(database, assignmentId, {withClass=false}={}) {
+  const result = await database.query(`SELECT status, opens_at, closes_at, extension_closes_at, management_revision, erp_course_class_id::text AS class_id,
       auto_submission_threshold_at, auto_submission_closes_at, clock_timestamp() AS server_now,
       (SELECT count(DISTINCT student_ref) FROM learning.submission
         WHERE assignment_id = assignment.id AND completeness = 'complete') AS complete_students
     FROM learning.form_assignment AS assignment WHERE id = $1::uuid;`, [assignmentId]);
   const row = result.rows[0];
   if (!row) throw new Error('Không đọc được hạn nhận bài của phiếu.');
-  return submissionWindowFromRow(row);
+  const window=submissionWindowFromRow(row);
+  return withClass?{classId:row.class_id,window}:window;
 }
 
 // Dữ liệu thời gian sai khiến phiếu đóng an toàn; giao diện nhận lý do rõ ràng.
@@ -37,6 +38,7 @@ export function submissionWindowFromRow(row) {
   const iso = value => value == null ? null : new Date(value).toISOString();
   try {
     const serverNow = iso(row.server_now);
+    const manualOpensAt = iso(row.opens_at);
     const manualClosesAt = iso(row.closes_at);
     const autoClosesAt = iso(row.auto_submission_closes_at);
     const thresholdAt = iso(row.auto_submission_threshold_at);
@@ -49,7 +51,7 @@ export function submissionWindowFromRow(row) {
         ? (extensionClosesAt ? 'extension_cutoff' : effectiveClosesAt === autoClosesAt ? 'three_students_cutoff' : 'manual_cutoff') : null;
     if (!serverNow || Boolean(thresholdAt) !== Boolean(autoClosesAt)) throw new Error('Mốc khóa không hợp lệ.');
     return { serverNow, completeStudents: Number(row.complete_students), thresholdAt,
-      autoClosesAt, manualClosesAt, extensionClosesAt, managementRevision:Number(row.management_revision)||0,
+      autoClosesAt, manualOpensAt, manualClosesAt, extensionClosesAt, managementRevision:Number(row.management_revision)||0,
       effectiveClosesAt, canSubmit: reason === null, reason };
   } catch {
     return { canSubmit: false, reason: 'deadline_invalid' };

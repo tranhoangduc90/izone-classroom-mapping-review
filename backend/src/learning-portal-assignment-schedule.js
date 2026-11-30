@@ -1,3 +1,4 @@
+import {applyPortalSubmissionWindow} from './learning-portal-window.js';
 import { readFile } from 'node:fs/promises';
 import { decorateSchedule, isScheduleStart } from './learning-schedule-plan.js';
 
@@ -170,15 +171,21 @@ export function portalCalendar(schedule, planDates = [], booked = []) {
     else if(!occupied.has(key))occupied.set(key,item.portal_session_id);
   }
   for(const [key,id] of occupied)if(id)links.set(key,id);else links.delete(key);
+  const conflicts=new Set(booked.filter(row=>row.portal_target_conflict).map(row=>Number(row.session_number)));
+  const occurrences=new Map();
+  for(const slot of schedule.sessions)occurrences.set(slot.erpSessionId,(occurrences.get(slot.erpSessionId)||0)+1);
+  const distinct=new Map(schedule.sessions.map(slot=>[slot.erpSessionId,slot]));
   return {version:schedule.fingerprint,checkedAt:schedule.scheduleCheckedAt,refreshInMs:schedule.scheduleRefreshInMs,
-    links:[...links].sort(([a],[b])=>a-b).map(([storageSessionNumber,id])=>({storageSessionNumber,id})),
-    stale:schedule.scheduleStale===true,entries:schedule.sessions.map(slot=>({
+    links:[...links].sort(([a],[b])=>a-b).map(([storageSessionNumber,id])=>({storageSessionNumber,id,
+      ...(conflicts.has(storageSessionNumber)?{reviewRequired:true}:{})})),
+    stale:schedule.scheduleStale===true,entries:[...distinct.values()].map(slot=>({
       id:slot.erpSessionId,sessionNumber:slot.proposalEligible?slot.erpSessionNumber:null,startsAt:slot.startsAt,
-      date:slot.date,status:slot.statusCode===2?'cancelled':slot.proposalEligible?'active':'needs_review'
+      date:slot.date,status:occurrences.get(slot.erpSessionId)>1?'needs_review':
+        slot.statusCode===2?'cancelled':slot.proposalEligible?'active':'needs_review'
     }))};
 }
 
-export function projectPortalJourney(view, schedule, planDates, booked, today) {
+export function projectPortalJourney(view, schedule, planDates, booked, today, {applyWindow=false}={}) {
   const byId = new Map(schedule.sessions.map(slot => [slot.erpSessionId,slot]));
   const calendar=portalCalendar(schedule,planDates,booked);
   const byNumber=new Map(calendar.links.map(item=>[item.storageSessionNumber,item.id]));
@@ -187,12 +194,20 @@ export function projectPortalJourney(view, schedule, planDates, booked, today) {
     const id = byNumber.get(session.sessionNumber);
     if (!id) return {...session,portalSessionNumber:null,scheduleStatus:'needs_review'};
     const latest = byId.get(id);
-    const confirmed = latest?.proposalEligible;
-    const cancelled = latest?.statusCode === 2;
+    const binding=booked.find(item=>Number(item.session_number)===session.sessionNumber&&item.portal_session_id===id);
+    const storedDate=binding?.stored_starts_at?.slice(0,10)||session.sessionDate;
+    const storedStart=binding?.stored_starts_at?.slice(11)||session.sessionStartTime;
+    const needsReview=Boolean(binding?.portal_target_conflict);
+    const confirmed=latest?.proposalEligible&&!needsReview;
+    const cancelled=latest?.statusCode===2&&!needsReview;
     // Keep action keys scoped to the stored lesson, including when its current Portal number has changed.
     linked.add(id);
     return { ...session, erpSessionId:id, portalSessionNumber:confirmed?latest.erpSessionNumber:null,
-      sessionDate:latest?.date||session.sessionDate, sessionStartTime:latest?.startsAt.slice(11)||session.sessionStartTime,
+      ...(applyWindow&&session.submissionWindow?{submissionWindow:applyPortalSubmissionWindow(
+        session.submissionWindow,needsReview?{...schedule,sessions:[]}:schedule,id)}:{}),
+      ...(binding?.stored_starts_at?{historicalSessionDate:storedDate,historicalSessionStartTime:storedStart}:{}),
+      sessionDate:confirmed?latest.date:storedDate||latest?.date,
+      sessionStartTime:confirmed?latest.startsAt.slice(11):storedStart||latest?.startsAt.slice(11),
       future:!cancelled&&Boolean(latest?.date && latest.date>today),
       scheduleStatus:cancelled?'cancelled':!confirmed?'needs_review':schedule.scheduleStale?'temporarily_unavailable':'connected' };
   });
@@ -217,7 +232,9 @@ export const reservedPortalStorageNumbersSql = `SELECT session_number,NULL::text
   UNION ALL SELECT session_number,NULL,true FROM learning.teacher_session_comment_draft
     WHERE erp_course_class_id=$1::bigint`;
 
-export const occupiedPortalTargetsSql = `SELECT a.session_number,
+export const occupiedPortalTargetsSql = `SELECT a.session_number,target.starts_at AS stored_starts_at,
+  (COALESCE(binding.review_required,false) OR (target.portal_session_id IS NOT NULL
+    AND binding.target_session_id IS NOT NULL AND target.portal_session_id<>binding.target_session_id)) AS portal_target_conflict,
   COALESCE(target.portal_session_id::text,binding.target_session_id::text,
     (SELECT item->>'erpSessionId' FROM jsonb_array_elements(plan.session_dates) item
      WHERE item->>'sessionNumber'=a.session_number::text LIMIT 1)) AS portal_session_id
