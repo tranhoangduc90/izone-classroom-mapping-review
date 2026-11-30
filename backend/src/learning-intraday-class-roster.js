@@ -68,8 +68,7 @@ export function createIntradayClassRoster({pool,portalRoster,logger=null}){
         throw fail('ROSTER_READ_SUPERSEDED','Đã có lượt đọc danh sách mới hơn. Hãy thử lại.');
       const mirror=(await db.query(`SELECT erp_student_contact_id::text AS student_id
         FROM mapping.erp_class_membership_snapshot m WHERE erp_course_class_id=$1::bigint
-        AND coalesce(to_jsonb(m)->>'source_state','active')='active'
-        AND coalesce(to_jsonb(m)->>'registration_status','on_going')='on_going'`,[classId])).rows;
+        AND m.source_state='active' AND m.registration_status='on_going'`,[classId])).rows;
       const present=new Set(registeredIds);
       const absent=new Set([...(previous?.rows||[]),...mirror]
         .filter(row=>!present.has(row.student_id)).map(row=>row.student_id));
