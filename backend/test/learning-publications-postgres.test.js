@@ -7,6 +7,7 @@ import {createLearningFormDraftService} from '../src/learning-form-drafts.js';
 import {createLearningFormLibrary} from '../src/learning-form-library.js';
 import {previewFormImport} from '../src/learning-form-import.js';
 import {createLearningService} from '../src/learning-service.js';
+import {provisionPortalRosterRefs} from '../src/learning-portal-roster-provision.js';
 
 test('Làm nóng định nghĩa theo giờ mở hoặc đúng giờ đã ghim của buổi',async()=>{
   const clock={value:Date.parse('2026-11-14T11:21:00Z')};
@@ -193,4 +194,86 @@ test('PostgreSQL learning_api: lọc buổi theo ngày Việt Nam, giao và nh�
     assert.notEqual(deliveryAfter.results[0].delivery.storageSessionNumber,2);
     assert.equal((await f.pool.query('SELECT target_session_id::text FROM learning.portal_attendance_binding')).rows[0].target_session_id,'71901');
   }finally{await f.close();}
+});
+
+test('K56: roster Portal chưa ghép Classroom, giao và đọc lại đúng 15 học viên', {timeout:60000}, async t => {
+  const previousPilot = process.env.LEARNING_PORTAL_ROSTER_CLASS_IDS;
+  process.env.LEARNING_PORTAL_ROSTER_CLASS_IDS = '2139';
+  t.after(() => {
+    if (previousPilot === undefined) delete process.env.LEARNING_PORTAL_ROSTER_CLASS_IDS;
+    else process.env.LEARNING_PORTAL_ROSTER_CLASS_IDS = previousPilot;
+  });
+  const fixture = await postgresFixture({asApplication:true,studentCount:0});
+  try {
+    for (const file of ['202609160005_publisher_account_lookup.sql','202610010001_progress_log_form_drafts.sql',
+      '202610070001_student_journey_comments.sql','202610220002_form_library.sql','202610280001_form_publications.sql',
+      '202610300001_worksheet_revisions.sql','202611020001_teacher_comment_drafts.sql',
+      '202611040001_form_assignment_portal_target.sql','202611090001_class_draft_delivery.sql']) {
+      await fixture.pool.query(await readFile(new URL('../ops/learning-migrations/'+file,import.meta.url),'utf8'));
+    }
+    await fixture.pool.query(`ALTER TABLE mapping.reviewer_account ADD COLUMN role text DEFAULT 'teacher';
+      ALTER TABLE mapping.erp_class_membership_snapshot ADD COLUMN IF NOT EXISTS erp_student_name_snapshot text;
+      ALTER TABLE mapping.erp_class_membership_snapshot ADD COLUMN IF NOT EXISTS source_state text;
+      ALTER TABLE mapping.erp_class_membership_snapshot ADD COLUMN IF NOT EXISTS registration_status text;
+      ALTER TABLE mapping.erp_class_membership_snapshot ADD COLUMN IF NOT EXISTS sync_run_id bigint;
+      CREATE TABLE IF NOT EXISTS learning.class_student_public_ref(
+        erp_course_class_id bigint, erp_student_contact_id bigint, student_ref uuid UNIQUE,
+        PRIMARY KEY(erp_course_class_id,erp_student_contact_id));
+      GRANT SELECT, INSERT ON learning.class_student_public_ref TO learning_api;
+      INSERT INTO mapping.erp_class_membership_snapshot
+        (erp_course_class_id,erp_student_contact_id,erp_student_name_snapshot,source_state,registration_status,sync_run_id)
+        SELECT 2139,id,CASE WHEN id IN (9001,9002) THEN 'Trùng tên' ELSE 'Học viên mẫu '||id END,'active',
+          CASE id WHEN 9016 THEN 'on_hold' WHEN 9017 THEN 'transferred' ELSE 'on_going' END,1787
+        FROM generate_series(9001,9017) id;
+      INSERT INTO learning.course_content_authority(reviewer_email,course_code,can_self_approve_scored_forms,grant_reference)
+        VALUES('teacher@example.test','56',true,'Isolated roster fixture');`);
+    const scope={classId:'2139',sourceRunId:'1787',expectedCount:15};
+    const preview=await provisionPortalRosterRefs(fixture.clockPool,scope);
+    assert.equal(preview.planned,15);
+    await assert.rejects(()=>provisionPortalRosterRefs(fixture.clockPool,{...scope,apply:true,expectedFingerprint:'1'.repeat(64)}),
+      {message:'PROGRESS_ROSTER_SOURCE_CHANGED'});
+    const apply={...scope,apply:true,expectedFingerprint:preview.fingerprint};
+    const retries=await Promise.all([provisionPortalRosterRefs(fixture.clockPool,apply),provisionPortalRosterRefs(fixture.clockPool,apply)]);
+    assert.deepEqual(retries.map(row=>row.inserted).sort((a,b)=>a-b),[0,15]);
+    assert.equal(retries.every(row=>row.verified===15),true);
+    t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-30T09:00:00Z')});
+    const startsAt='2026-12-02 19:00:00';
+    const portalAssignmentReader=async()=>({classId:'2139', sessions:[
+      {erpSessionId:'71921',startsAt,endsAt:'2026-12-02 21:30:00',date:'2026-12-02',statusCode:0}
+    ]});
+    const portalFirstForClass=async()=>true;
+    const service=createLearningService({pool:fixture.clockPool,portalAssignmentReader,portalFirstForClass});
+    const reviewer={email:'teacher@example.test',canAccessAllClasses:false};
+    const readAvailability=()=>service.getTeacherAssignmentSessions({classId:'2139',source:'portal',reviewer});
+    const initial = await readAvailability();
+    assert.equal(initial.rosterStatus,'verified');
+    assert.equal((await service.listTeacherOptions(reviewer)).classes[0].student_count,15);
+    assert.equal(initial.sessions[0].portalTarget.id,'71921');
+    const drafts=createLearningFormDraftService({pool:fixture.clockPool,portalAssignmentReader,portalFirstForClass});
+    const payload=previewFormImport('type,prompt,skill\nreflection,Câu kiểm thử roster Portal,reading').payload;
+    payload.definition.courseCode='56';
+    const draft=await drafts.create({classId:'2139',sessionNumber:1,operationId:randomUUID(),...payload,reviewer});
+    const deliveryInput={id:draft.id,expectedRevision:draft.revision,expectedHash:draft.contentHash,
+      confirmedAnswers:true,reviewer,operationId:randomUUID(),targets:[{classId:'2139',sessionNumber:1,portalTarget:{id:'71921',startsAt}}]};
+    const identity=(await fixture.pool.query(`DELETE FROM learning.class_student_public_ref
+      WHERE erp_course_class_id=2139 AND erp_student_contact_id=9015 RETURNING student_ref`)).rows[0].student_ref;
+    assert.equal((await readAvailability()).rosterStatus,'unverified');
+    const rejected=await drafts.assignOwnedDraft(deliveryInput);
+    assert.equal(rejected.results[0].error,'DRAFT_ROSTER_UNVERIFIED');
+    assert.equal((await fixture.pool.query('SELECT count(*)::int AS count FROM learning.form_assignment')).rows[0].count,0);
+    await fixture.pool.query('INSERT INTO learning.class_student_public_ref VALUES (2139,9015,$1)',[identity]);
+    const result=(await drafts.assignOwnedDraft(deliveryInput)).results[0];
+    assert.equal(result.ok,true,JSON.stringify(result));
+    assert.equal(result.delivery.rosterCount,15);
+    const {rows}=await fixture.pool.query(`SELECT r.erp_student_contact_id::int AS id,r.student_ref,p.student_ref AS portal_ref,r.display_discriminator
+      FROM learning.form_assignment_roster r JOIN learning.class_student_public_ref p
+        ON p.erp_course_class_id=2139 AND p.erp_student_contact_id=r.erp_student_contact_id
+      WHERE r.assignment_id=$1 ORDER BY r.erp_student_contact_id`,[result.delivery.assignmentId]);
+    assert.deepEqual(rows.map(row=>row.id),Array.from({length:15},(_,i)=>9001+i));
+    assert.equal(rows.every(row=>row.student_ref===row.portal_ref),true);
+    assert.deepEqual(rows.slice(0,2).map(row=>row.display_discriminator).sort(),['Học viên 1','Học viên 2']);
+    assert.equal((await drafts.assignOwnedDraft(deliveryInput)).results[0].delivery.replayed,true);
+  } finally {
+    await fixture.close();
+  }
 });
