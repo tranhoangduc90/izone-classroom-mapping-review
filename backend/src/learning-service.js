@@ -1,3 +1,4 @@
+import {lockPortalRosterClass} from './learning-portal-roster-provision.js';
 import crypto from 'node:crypto';
 import {effectiveItemKind} from './learning-item-kinds.js';
 import { readCheckpointAttendance, recordCheckpointAttendance } from './learning-checkpoint-attendance.js';
@@ -260,7 +261,7 @@ function buildStudentCourseJourney(row) {
 
 export function createLearningService({ pool, erpScheduleReader = null, testSourceReader = null,
   testResultReader = null, portalTestReader = null, portalAssignmentReader = null, journeyCommentsEnabled = false, progressLinkCipher = null,
-  portalFirstForClass=()=>false,portalWindowForClass=()=>false,journeyJitOff = true, publicDefinitionCacheBytes = 16 * 1024 * 1024,
+  portalFirstForClass=()=>false,portalWindowForClass=()=>false,refreshClassRoster=null,journeyJitOff = true, publicDefinitionCacheBytes = 16 * 1024 * 1024,
   checkpointAnalyticsClassIds = [], draftAnalyticsClassIds = [], logger = null }) {
   if (!pool) throw new Error('Learning service cần database pool riêng.');
   const comments=journeyCommentsEnabled?createJourneyCommentService({pool,ErrorType:LearningError,cipher:progressLinkCipher}):null;
@@ -1155,7 +1156,9 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         }
         const portalTarget=await portalWindowForClass(classId)?await legacyPortalDelivery(client,portalAssignmentReader,
           classId,sessionNumber,(code,message,status)=>new LearningError(code,message,status)):null;
+        await refreshClassRoster?.(classId,{fresh:true});
         const sources=await readPortalRosterSources(client,[classId]);
+        if(sources.get(String(classId))==='intraday')await lockPortalRosterClass(client,classId);
         const portalRoster=sources.get(String(classId));
         const rosterResult=portalRoster?await readCourseCurrentRoster(client,classId,sources)
           :await client.query(fetchLearningRosterForClassSql,[classId]);
@@ -1287,7 +1290,9 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         const targetClass = assertSingleRow(classResult, 'CLASS_ACCESS_DENIED', 'Bạn không có quyền tạo phiếu cho lớp này.', 403);
         const portalTarget=await portalWindowForClass(classId)?await legacyPortalDelivery(client,portalAssignmentReader,
           classId,sessionNumber,(code,message,status)=>new LearningError(code,message,status)):null;
+        await refreshClassRoster?.(classId,{fresh:true});
         const sources=await readPortalRosterSources(client,[classId]);
+        if(sources.get(String(classId))==='intraday')await lockPortalRosterClass(client,classId);
         const portalRoster=sources.get(String(classId));
         const rosterResult=portalRoster?await readCourseCurrentRoster(client,classId,sources)
           :await client.query(fetchLearningRosterForClassSql,[classId]);
@@ -1356,6 +1361,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     async getTeacherAssignmentSessions({ classId, source, reviewer, assertAssignable }) {
       const target = await authorizeJourneyTarget(pool, { classId, reviewer });
       if(assertAssignable)await assertAssignable(target.class_id);
+      const rosterUnavailable=await refreshClassRoster?.(classId).then(()=>false,()=>true);
       const portalFirst=await portalFirstForClass(classId);
       if(source==='portal'||portalFirst){
         const [roster,booked,schedule]=await Promise.all([
@@ -1369,8 +1375,9 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           .filter(row=>row.date>=today&&!isPortalAssignmentOccupied(booked.rows,row,portalFirst))
           .map(row=>({sessionNumber:row.erpSessionNumber,date:row.date,kind:'lesson',status:'available',
             portalTarget:{id:row.erpSessionId,startsAt:row.startsAt}})):[];
-        return {classId:target.class_id,rosterStatus:!rosterIsVerified(roster)?'unverified':!roster.rowCount?'empty':'verified',
-          ...(roster.portalSource?{rosterSourceStatus:roster.portalSource}:{}),scheduleStatus:!schedule||schedule.scheduleStale?'unavailable':schedule.ambiguous?'needs_review':schedule.sessions.length?'ready':'empty',
+        return {classId:target.class_id,rosterStatus:rosterUnavailable||!rosterIsVerified(roster)?'unverified':!roster.rowCount?'empty':'verified',
+          ...(roster.intraday?{rosterRevision:roster.rosterRevision,rosterCheckedAt:roster.rosterCheckedAt,rosterCount:roster.rowCount}:{}),
+          ...(roster.portalSource?{rosterSourceStatus:rosterUnavailable?'stale':roster.portalSource}:{}),scheduleStatus:!schedule||schedule.scheduleStale?'unavailable':schedule.ambiguous?'needs_review':schedule.sessions.length?'ready':'empty',
           scheduleVersion:schedule?.fingerprint,scheduleCheckedAt:schedule?.scheduleCheckedAt,
           scheduleRefreshInMs:schedule?.scheduleRefreshInMs,scheduleStale:schedule?.scheduleStale===true,sessions,proposals:[]};
       }
@@ -1384,7 +1391,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       let confirmed = normalizeJourneySessionDates(plan?.session_dates);
       const booked = new Set(asArray(target.assignment_session_numbers).map(Number));
       const tests = new Set(asArray(plan?.test_session_numbers).map(Number));
-      const rosterStatus=!rosterIsVerified(roster)?'unverified':!roster.rowCount?'empty':'verified';
+      const rosterStatus=rosterUnavailable||!rosterIsVerified(roster)?'unverified':!roster.rowCount?'empty':'verified';
       let schedule;
       try {
         schedule = decorateSchedule(classId, await readErpSchedule(classId, false, { allowEmpty: true }), confirmed);
@@ -1672,6 +1679,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     async getCourseOverview({classId,reviewer}) {
       const access=await pool.query(authorizeLearningClassSql,[reviewer.email,reviewer.canAccessAllClasses,classId]);
       const target=assertSingleRow(access,'CLASS_ACCESS_DENIED','Lớp không thuộc phạm vi được cấp quyền.',403);
+      await refreshClassRoster?.(classId).catch(()=>null);
       const [plan,roster,status]=await Promise.all([
         pool.query(fetchLearningJourneyPlanSql,[classId]),readCourseCurrentRoster(pool,classId),
         pool.query(fetchCourseOverviewSql,[classId])]);

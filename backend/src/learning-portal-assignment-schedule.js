@@ -17,7 +17,7 @@ function logFailure(logger, operation, reason, response, classId) {
     classId, httpStatus: response?.status, requestId, reason }));
 }
 
-function createPortalTokenReader({ credentialsFile, fetchImpl, logger }) {
+export function createPortalTokenReader({ credentialsFile, fetchImpl, logger }) {
   let saved;
   let pending;
   let nextAttemptAt = 0;

@@ -1,3 +1,5 @@
+import {readIntradayRosterClassIds} from './learning-intraday-class-roster.js';
+import {lockPortalRosterClass} from './learning-portal-roster-provision.js';
 // Nhận nháp đã duyệt hoặc bản xuất bản; không tạo bài nộp/điểm danh khi xuất bản hay giao.
 // Mỗi đích giao có transaction và mã retry riêng; lỗi một đích không nhân các đích đã thành công.
 import {withTransaction} from './db.js';
@@ -160,7 +162,10 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
         AND session_number=$2 AND status IN ('published','closed') LIMIT 1`,[target.classId,target.sessionNumber]);
       if(existing.rowCount)throw fail('ASSIGNMENT_SESSION_CONFLICT','Buổi này đã có phiếu; hãy thu hồi hoặc thay phiếu có giữ lịch sử.');
     }
+    if(readIntradayRosterClassIds().has(String(target.classId)))await lockPortalRosterClass(database,target.classId);
     const current=await readCourseCurrentRoster(database,target.classId);
+    if(current.intraday&&target.rosterRevision&&target.rosterRevision!==current.rosterRevision)
+      throw fail('DRAFT_ROSTER_CHANGED','Danh sách học viên vừa đổi. Hãy đọc lại và xác nhận trước khi giao.');
     if(!current.rowCount||!rosterIsVerified(current))throw fail('DRAFT_ROSTER_UNVERIFIED','Đọc lại danh sách ERP trước khi giao bài.');
     const refs=new Set(current.rows.map(s=>s.student_ref)),roster=current.portalSource?current.rows
       :(await database.query(fetchLearningRosterForClassSql,[target.classId])).rows.filter(s=>refs.has(s.student_ref));

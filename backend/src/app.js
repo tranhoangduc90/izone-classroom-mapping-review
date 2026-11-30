@@ -9,6 +9,7 @@ import { createAuthService } from './auth.js';
 import { createLearningRouter } from './learning-routes.js';
 import { createLearningErpScheduleReader, createLearningErpClassDirectoryReader } from './learning-erp-schedule.js';
 import { createLearningClassPolicy } from './learning-class-policy.js';
+import {createPortalClassRosterReader} from './learning-portal-class-roster.js';
 import { createPortalAssignmentScheduleReader } from './learning-portal-assignment-schedule.js';
 import { createLearningTestSourceReader } from './learning-test-sources.js';
 import { createLearningTestResultReader } from './learning-test-results.js';
@@ -1377,6 +1378,8 @@ export function createApp({
       progressLinkKeys:config.learningProgressLinkKeys,progressLinkKeyVersion:config.learningProgressLinkKeyVersion,
       erpScheduleReader: scheduleReader,
       classPolicy,
+      portalClassRosterReader: config.learningPortalScheduleCredentialsFile?createPortalClassRosterReader({
+        credentialsFile:config.learningPortalScheduleCredentialsFile,logger}):null,
       portalAssignmentScheduleReader: createPortalAssignmentScheduleReader({
         credentialsFile: config.learningPortalScheduleCredentialsFile, logger
       }),
