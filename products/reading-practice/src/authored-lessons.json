@@ -756,5 +756,262 @@
     "totalMs": 3600000,
     "book": 21,
     "test": 3
+  },
+  {
+    "code": "67-practice-reading_c21_t4_full_test",
+    "lesson": 20,
+    "book": 21,
+    "test": 4,
+    "title": "Cambridge 21 · Test 4 · Reading",
+    "sourceLabel": "Cambridge 21 · Test 4 · Full Reading",
+    "passages": [
+      {
+        "id": "p1",
+        "title": "The problems and benefits created by the spread of the water hyacinth in Kenya",
+        "label": "Passage 1",
+        "start": 1,
+        "end": 13,
+        "paragraphs": [
+          "p1_1",
+          "p1_2",
+          "p1_3",
+          "p1_4",
+          "p1_5",
+          "p1_6",
+          "p1_7",
+          "p1_8",
+          "p1_9",
+          "p1_10",
+          "p1_11"
+        ],
+        "labels": {
+          "p1_1": "1",
+          "p1_2": "2",
+          "p1_3": "3",
+          "p1_4": "4",
+          "p1_5": "5",
+          "p1_6": "6",
+          "p1_7": "7",
+          "p1_8": "8",
+          "p1_9": "9",
+          "p1_10": "10",
+          "p1_11": "11"
+        }
+      },
+      {
+        "id": "p2",
+        "title": "How could multilingualism benefit India's poorest schoolchildren?",
+        "label": "Passage 2",
+        "start": 14,
+        "end": 26,
+        "paragraphs": [
+          "p2_1",
+          "p2_2",
+          "p2_3",
+          "p2_4",
+          "p2_5",
+          "p2_6",
+          "p2_7",
+          "p2_8",
+          "p2_9",
+          "p2_10",
+          "p2_footnote1"
+        ],
+        "labels": {
+          "p2_1": "1",
+          "p2_2": "2",
+          "p2_3": "3",
+          "p2_4": "4",
+          "p2_5": "5",
+          "p2_6": "6",
+          "p2_7": "7",
+          "p2_8": "8",
+          "p2_9": "9",
+          "p2_10": "10",
+          "p2_footnote1": "*"
+        }
+      },
+      {
+        "id": "p3",
+        "title": "The Globemakers: The Curious Story of an Ancient Craft",
+        "label": "Passage 3",
+        "start": 27,
+        "end": 40,
+        "paragraphs": [
+          "p3_intro",
+          "p3_1",
+          "p3_2",
+          "p3_3",
+          "p3_4",
+          "p3_5",
+          "p3_6",
+          "p3_7",
+          "p3_8",
+          "p3_footnote1",
+          "p3_footnote2"
+        ],
+        "labels": {
+          "p3_intro": "Giới thiệu",
+          "p3_1": "1",
+          "p3_2": "2",
+          "p3_3": "3",
+          "p3_4": "4",
+          "p3_5": "5",
+          "p3_6": "6",
+          "p3_7": "7",
+          "p3_8": "8",
+          "p3_footnote1": "*",
+          "p3_footnote2": "**"
+        }
+      }
+    ],
+    "totalMs": 3600000,
+    "paragraphs": [
+      "p1_1",
+      "p1_2",
+      "p1_3",
+      "p1_4",
+      "p1_5",
+      "p1_6",
+      "p1_7",
+      "p1_8",
+      "p1_9",
+      "p1_10",
+      "p1_11",
+      "p2_1",
+      "p2_2",
+      "p2_3",
+      "p2_4",
+      "p2_5",
+      "p2_6",
+      "p2_7",
+      "p2_8",
+      "p2_9",
+      "p2_10",
+      "p2_footnote1",
+      "p3_intro",
+      "p3_1",
+      "p3_2",
+      "p3_3",
+      "p3_4",
+      "p3_5",
+      "p3_6",
+      "p3_7",
+      "p3_8",
+      "p3_footnote1",
+      "p3_footnote2"
+    ],
+    "groups": [
+      {
+        "id": "p1_g1",
+        "kind": "tfng",
+        "label": "True / False / Not Given",
+        "start": 1,
+        "end": 7
+      },
+      {
+        "id": "p1_g2",
+        "kind": "flowchart",
+        "label": "Flow-chart completion",
+        "start": 8,
+        "end": 10
+      },
+      {
+        "id": "p1_g3",
+        "kind": "completion",
+        "label": "Note completion",
+        "start": 11,
+        "end": 13
+      },
+      {
+        "id": "p2_g1",
+        "kind": "summary",
+        "label": "Summary completion",
+        "start": 14,
+        "end": 19
+      },
+      {
+        "id": "p2_g2",
+        "kind": "ynng",
+        "label": "Yes / No / Not Given",
+        "start": 20,
+        "end": 23
+      },
+      {
+        "id": "p2_g3",
+        "kind": "mcq",
+        "label": "Multiple choice",
+        "start": 24,
+        "end": 26
+      },
+      {
+        "id": "p3_g1",
+        "kind": "summary",
+        "label": "Summary completion",
+        "start": 27,
+        "end": 32
+      },
+      {
+        "id": "p3_g2",
+        "kind": "ynng",
+        "label": "Yes / No / Not Given",
+        "start": 33,
+        "end": 36
+      },
+      {
+        "id": "p3_g3",
+        "kind": "mcq",
+        "label": "Multiple choice",
+        "start": 37,
+        "end": 40
+      }
+    ],
+    "preparationMethods": {
+      "p1_g1": [
+        "Đọc nhận định, chú ý từ khóa và từ giới hạn.",
+        "Tìm đủ thông tin tương ứng; thiếu thông tin thì NOT GIVEN.",
+        "Cùng nghĩa chọn TRUE; trái nghĩa chọn FALSE."
+      ],
+      "p1_g2": [
+        "Đọc chiều mũi tên và quan hệ giữa các bước.",
+        "Định vị thông tin cho từng bước, dự đoán loại từ.",
+        "Điền đúng giới hạn và kiểm lại toàn bộ trình tự."
+      ],
+      "p1_g3": [
+        "Khoanh giới hạn từ hoặc số được phép điền.",
+        "Đọc ngữ cảnh và dự đoán loại từ cho mỗi ô trống.",
+        "Định vị thông tin, điền theo đề rồi kiểm nghĩa và ngữ pháp."
+      ],
+      "p2_g1": [
+        "Đọc summary và xác định loại từ, quan hệ ý cần điền.",
+        "Định vị thông tin trong bài rồi đối chiếu nghĩa với bank.",
+        "Chọn chữ cái của từ phù hợp và kiểm lại cả câu."
+      ],
+      "p2_g2": [
+        "Đọc nhận định và chú ý từ giới hạn.",
+        "Đối chiếu quan điểm tác giả; thiếu ý tương ứng thì NOT GIVEN.",
+        "Đồng ý chọn YES; trái quan điểm chọn NO."
+      ],
+      "p2_g3": [
+        "Đọc câu hỏi, định vị; chưa nhìn lựa chọn.",
+        "Tự nén ý cần tìm rồi mới đối chiếu từng phương án.",
+        "Loại ý sai đối tượng, sai quan hệ hoặc thiếu căn cứ."
+      ],
+      "p3_g1": [
+        "Đọc summary và xác định loại từ, quan hệ ý cần điền.",
+        "Định vị thông tin trong bài rồi đối chiếu nghĩa với bank.",
+        "Chọn chữ cái của từ phù hợp và kiểm lại cả câu."
+      ],
+      "p3_g2": [
+        "Đọc nhận định và chú ý từ giới hạn.",
+        "Đối chiếu quan điểm tác giả; thiếu ý tương ứng thì NOT GIVEN.",
+        "Đồng ý chọn YES; trái quan điểm chọn NO."
+      ],
+      "p3_g3": [
+        "Đọc câu hỏi, định vị; chưa nhìn lựa chọn.",
+        "Tự nén ý cần tìm rồi mới đối chiếu từng phương án.",
+        "Loại ý sai đối tượng, sai quan hệ hoặc thiếu căn cứ."
+      ]
+    }
   }
 ]
