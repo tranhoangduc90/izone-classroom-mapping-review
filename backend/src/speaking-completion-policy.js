@@ -102,7 +102,7 @@ export async function analyzeChatbotCompletion(messages, target, call = fetch) {
       'CÁC LỜI ỨNG VIÊN (vẫn phải phân biệt ví dụ và kết thúc bước nhỏ):', JSON.stringify(context.candidates),
       'NGỮ CẢNH HỘI THOẠI:', context.transcript
     ].join('\n\n') })
-  },{call,anchored:false,totalMs:40_000,validate:result=>{
+  },{call,anchored:false,totalMs:40_000,branch:'completion',validate:result=>{
     if(result.completed===false){validateCompletion(messages,result);return;}
     const chosen=context.candidates.find(c=>c.id===result.candidateId);
     if(!chosen)throw new Error('COMPLETION_CANDIDATE_INVALID');

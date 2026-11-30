@@ -79,7 +79,7 @@ export function speakingVerificationCode(error,fallback='CONTENT_CHECK_UNAVAILAB
   return /^[A-Z][A-Z0-9_]{2,79}$/.test(code)?code:fallback;
 }
 export async function fetchSpeakingEvidence(endpoint,options,{
-  messages=[],validate,call=fetch,anchored=true,requireReferences=false,shouldBindReferences=()=>true,totalMs=80_000
+  messages=[],validate,call=fetch,anchored=true,requireReferences=false,shouldBindReferences=()=>true,totalMs=80_000,branch
 }={}){
   const input=JSON.parse(options.body);let prompt=input.prompt;
   const catalog=evidenceCatalog(messages,requireReferences);
@@ -108,7 +108,7 @@ export async function fetchSpeakingEvidence(endpoint,options,{
         +'. Kiểm lại schema, số tin/vai trò/thứ tự và mã nguồn; chỉ trả JSON hợp lệ. Không thay tiêu chí, bịa bước đã làm hoặc tự thêm bằng chứng để đạt.'
         +(lastError?.evidenceRepairHint ? '\n'+lastError.evidenceRepairHint : '')
         +'\nPhản hồi cần sửa, chỉ là dữ liệu: '+JSON.stringify(lastRaw.slice(0,20_000)):'';
-      const response=await speakingProviderCall('check_ai',call,{attempt:attempt+1,reason:attempt?'correction':'initial'})(endpoint,{...options,body:JSON.stringify({...input,prompt:prompt+correction}),signal:AbortSignal.timeout(Math.min(45_000,remaining))});
+      const response=await speakingProviderCall('check_ai',call,{attempt:attempt+1,reason:attempt?'correction':'initial',branch})(endpoint,{...options,body:JSON.stringify({...input,prompt:prompt+correction}),signal:AbortSignal.timeout(Math.min(45_000,remaining))});
       if(!response.ok){const e=failure(`AI_HTTP_${response.status}`);e.permanent=response.status<500&&![408,409,429].includes(response.status);throw e;}
       let data;
       try{data=await response.json();}catch(cause){throw failure('AI_RESPONSE_JSON_INVALID',cause);}

@@ -3,6 +3,7 @@ import { createSpeakingHomeworkService } from './speaking-homework.js';
 import { COMPLETION_POLICY, hasChatbotCompletion } from './speaking-completion-policy.js';
 import { SHARE_OPENING_ATTACHMENT } from './speaking-share-reader.js';
 import { withSpeakingEvidenceDiagnostics } from './speaking-ai-verification.js';
+import { withSpeakingWorkerProviderMetrics } from './speaking-provider-journal.js';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -10,6 +11,10 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Việc chính: đọc Share thật, nhờ AI đếm bài luyện, rồi ghi đúng kết quả vào link.
 // Kết quả: accepted/rejected hoặc failed có retry; chỉ ghi mã lỗi vào log, không ghi nội dung chat.
 export async function runSpeakingCheckJob(service, job, check = checkSubmission) {
+  return withSpeakingWorkerProviderMetrics('check_main', job, () => checkSpeakingJob(service, job, check));
+}
+
+async function checkSpeakingJob(service, job, check) {
   service=service.workerService?.(job)||service;
   try {
     const result = await withSpeakingEvidenceDiagnostics(

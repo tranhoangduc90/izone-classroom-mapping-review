@@ -1,3 +1,4 @@
+import { withSpeakingWorkerProviderMetrics } from './speaking-provider-journal.js';
 import { createHash } from 'node:crypto';
 import { conversationSnapshot, assertSpeakingConversationLength } from './speaking-conversation-snapshot.js';
 import { createSpeakingHomeworkService } from './speaking-homework.js';
@@ -118,7 +119,11 @@ function validatePracticeAnalysis(messages,result){
 // Dữ liệu vào: một link bổ trợ vừa được gửi, đã khóa trong hàng việc.
 // Việc chính: đọc Share thật, kiểm nội dung và ghi kết luận theo đúng ID.
 // Kết quả: accepted/rejected hoặc failed có retry; không ghi payload riêng tư vào log.
-export async function runPracticeCheckJob(service, job, {
+export async function runPracticeCheckJob(service, job, options) {
+  return withSpeakingWorkerProviderMetrics('check_practice', job, () => checkPracticeJob(service, job, options));
+}
+
+async function checkPracticeJob(service, job, {
   readShare = readSpeakingShare, analyze = analyzePracticeConversation, analyzeCompletion
 } = {}) {
   service=service.workerService?.(job)||service;
@@ -173,7 +178,11 @@ export async function runPracticeCheckJob(service, job, {
 // Dữ liệu vào: bài bổ trợ đã đạt và danh mục Bác sĩ AI đúng khóa.
 // Việc chính: đọc lại cùng hội thoại, ghép lỗi có dẫn chứng, tăng số lần đề xuất một lần.
 // Kết quả: danh sách cá nhân đổi thứ tự/thành phần; lỗi được giữ để thử lại.
-export async function runPracticeAnalysisJob(service, job, {
+export async function runPracticeAnalysisJob(service, job, options) {
+  return withSpeakingWorkerProviderMetrics('analyze_practice', job, () => analyzePracticeJob(service, job, options));
+}
+
+async function analyzePracticeJob(service, job, {
   readShare = readSpeakingShare, analyze = analyzeDoctorConversation
 } = {}) {
   let stage = 'catalog';
