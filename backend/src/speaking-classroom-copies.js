@@ -105,7 +105,7 @@ export function speakingCopyUrl({ documentId, classCode, assignmentCode }) {
     ? '/izone-ai-team-pages/speaking-homework/lesson-10.html'
     : assignmentCode === '67-speaking-freestyle_on_tap' || assignmentCode === '67-speaking-freestyle_on_tap-clone'
     ? '/izone-ai-team-pages/speaking-homework/lesson-9.html'
-    : assignmentCode === '67-speaking-so_sanh'
+    : assignmentCode === '67-speaking-so_sanh' || assignmentCode === '67-speaking-so_sanh-clone'
     ? '/izone-ai-team-pages/speaking-homework/lesson-8.html'
     : assignmentCode === '67-speaking-cach_lam_mot_viec' || assignmentCode === '67-speaking-cach_lam_mot_viec-clone'
     ? '/izone-ai-team-pages/speaking-homework/lesson-7.html'

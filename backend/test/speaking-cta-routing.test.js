@@ -16,6 +16,7 @@ const cases = [
   ['67-speaking-cach_lam_mot_viec', 'lesson-7.html'],
   ['67-speaking-cach_lam_mot_viec-clone', 'lesson-7.html'],
   ['67-speaking-so_sanh', 'lesson-8.html'],
+  ['67-speaking-so_sanh-clone', 'lesson-8.html'],
   ['67-speaking-freestyle_on_tap', 'lesson-9.html'],
   ['67-speaking-freestyle_on_tap-clone', 'lesson-9.html'],
   ['67-speaking-ke_chuyen_boi_canh_truoc_trong_sau', 'lesson-10.html'],
