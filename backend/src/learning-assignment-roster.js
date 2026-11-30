@@ -27,12 +27,12 @@ export function createLearningAssignmentRoster({pool,portalRoster,portalSchedule
     return row;
   }
 
-  async function load(row){
+  async function load(row,automatic=false){
     if(row.status!=='published'||!row.portal_id||row.review_required||row.binding_id&&row.binding_id!==row.portal_id)
       throw fail('ROSTER_ASSIGNMENT_UNVERIFIED','Chỉ cập nhật phiếu đang giao và gắn đúng buổi Portal.');
     let snapshot,schedule;
     try{
-      [snapshot,schedule]=await Promise.all([portalRoster(row.class_id,{fresh:true}),
+      [snapshot,schedule]=await Promise.all([portalRoster(row.class_id,{fresh:true,background:automatic}),
         portalSchedule(row.class_id,{allowEmpty:true,fresh:true})]);
     }catch{
       throw fail('ROSTER_SOURCE_UNAVAILABLE','Chưa xác minh danh sách hoặc lịch trên Portal. Hãy thử lại.',503);
@@ -79,7 +79,7 @@ export function createLearningAssignmentRoster({pool,portalRoster,portalSchedule
   const actions={
     async preview({assignmentId,reviewer,automatic=false}){
       const row=await authorized(pool,assignmentId,reviewer);
-      const input=await load(row);
+      const input=await load(row,automatic);
       const {existing,additions,revision}=await prepare(pool,row,input,automatic);
       return {assignmentId,classId:row.class_id,title:row.title,sessionNumber:row.session_number,
         portalSessionId:row.portal_id,startsAt:input.session.startsAt,revision,checkedAt:input.snapshot.checkedAt,
@@ -89,7 +89,7 @@ export function createLearningAssignmentRoster({pool,portalRoster,portalSchedule
       const initial=await authorized(pool,assignmentId,reviewer);
       const previous=await receipt(pool,operationId,assignmentId,revision,reviewer.email);
       if(previous)return previous;
-      const input=await load(initial);
+      const input=await load(initial,automatic);
       const result=await withTransaction(pool,async db=>{
         await lockPortalRosterClass(db,initial.class_id);
         const row=await authorized(db,assignmentId,reviewer,true);

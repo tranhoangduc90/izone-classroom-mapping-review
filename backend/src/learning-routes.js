@@ -1,5 +1,5 @@
 import {createLearningAssignmentRoster} from './learning-assignment-roster.js';
-import {createIntradayClassRoster,readIntradayRoster,readIntradayRosterClassIds} from './learning-intraday-class-roster.js';
+import {classIdsForRosterRefresh,createIntradayClassRoster,readIntradayRoster,readIntradayRosterClassIds} from './learning-intraday-class-roster.js';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import express from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
@@ -287,10 +287,16 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   const intradayIds=readIntradayRosterClassIds();
   const intradayEnabled=classId=>Boolean(portalClassRosterReader&&intradayIds.has(String(classId)));
   const classRoster=portalClassRosterReader?createIntradayClassRoster({pool,portalRoster:portalClassRosterReader,logger}):null;
-  const refreshClassRoster=(classId,options)=>intradayEnabled(classId)?classRoster(String(classId),options):Promise.resolve(null);
+  const rosterActivity=new Map();
+  const refreshClassRoster=(classId,options={})=>{
+    const id=String(classId);
+    if(!intradayEnabled(id))return Promise.resolve(null);
+    if(!options.background)rosterActivity.set(id,Date.now());
+    return classRoster(id,options);
+  };
   const verifyAssignmentRoster=async (classId,options)=>{
     const observed=await portalClassRosterReader(classId,options);
-    await refreshClassRoster(classId,{observed});
+    await refreshClassRoster(classId,{observed,background:options.background});
     return observed;
   };
   const assignmentRoster=createLearningAssignmentRoster({pool,portalRoster:verifyAssignmentRoster,
@@ -306,11 +312,13 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
       if(updating)return;
       updating=true;
       try{
-        const gate=classPolicy?.deliveryCheck();
-        for(const id of intradayIds){
+        const gate=classPolicy?.deliveryCheck(),recent=[],cutoff=Date.now()-5400000;
+        for(const [id,openedAt] of rosterActivity)if(openedAt>=cutoff)recent.push(id);else rosterActivity.delete(id);
+        const watching=await classIdsForRosterRefresh(pool,[...intradayIds],recent);
+        for(const id of watching){
           try{
             await gate?.(id);
-            await refreshClassRoster(id);
+            await refreshClassRoster(id,{background:true});
             const autoMode=process.env.LEARNING_PORTAL_AUTO_ROSTER_MODE||'';
             if(automaticRosterIds.has(id))await assignmentRoster.reconcileAutomatic(id,autoMode);
           }catch(error){
@@ -318,6 +326,9 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
               classId:id,status:'failed',error:error.code||'ROSTER_REFRESH_FAILED'}));}catch{}
           }
         }
+      }catch(error){
+        try{logger?.warn?.(JSON.stringify({type:'progress_log_operation',operation:'class_roster_watch',
+          status:'failed',error:error.code||'ROSTER_WATCH_FAILED'}));}catch{}
       }finally{updating=false;}
     };
     setInterval(updateRosters,120000).unref();

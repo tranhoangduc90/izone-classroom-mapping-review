@@ -8,6 +8,29 @@ export function readIntradayRosterClassIds(value=process.env.LEARNING_PORTAL_INT
   return new Set(value.split(',').map(id=>id.trim()).filter(id=>/^[1-9]\d{0,17}$/u.test(id)));
 }
 
+// Ưu tiên lớp đang có người xem hoặc trong ngày có buổi đã chốt/phiếu còn hiệu lực.
+export async function classIdsForRosterRefresh(db,approved,recent){
+  if(!approved.length)return [];
+  const {rows}=await db.query(`WITH frame AS (
+    SELECT clock_timestamp() AS utc_now,clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh' AS local_now)
+    SELECT i.id::text AS class_id FROM unnest($1::bigint[]) i(id) CROSS JOIN frame
+    WHERE i.id=ANY($2::bigint[]) OR EXISTS(
+      SELECT 1 FROM learning.form_assignment a JOIN learning.form_assignment_portal_target t ON t.assignment_id=a.id
+      WHERE a.erp_course_class_id=i.id AND a.status='published'
+        AND t.starts_at BETWEEN (frame.local_now-interval '5 hours')::text
+                            AND (frame.local_now+interval '2 hours')::text
+        AND (coalesce(a.extension_closes_at,least(a.closes_at,a.auto_submission_closes_at)) IS NULL
+          OR frame.utc_now<coalesce(a.extension_closes_at,least(a.closes_at,a.auto_submission_closes_at))))
+    OR EXISTS(
+      SELECT 1 FROM learning.class_journey_plan p
+      CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(p.session_dates)='array'
+        THEN p.session_dates ELSE '[]'::jsonb END) slot
+      WHERE p.erp_course_class_id=i.id AND slot->>'date'=frame.local_now::date::text
+        AND (slot->>'startsAt' IS NULL OR replace(slot->>'startsAt','T',' ') BETWEEN
+          (frame.local_now-interval '5 hours')::text AND (frame.local_now+interval '2 hours')::text))`,[approved,recent]);
+  return rows.map(row=>row.class_id);
+}
+
 export async function readIntradayRoster(database,classId){
   const {rows:[record]}=await database.query(`SELECT revision,members,checked_at,started_at,
     checked_at>=clock_timestamp()-interval '2 minutes' AS fresh
