@@ -61,17 +61,20 @@ export function createLearningFormDraftService({pool,erpScheduleReader=null,port
     return row;
   }
   async function create({scope='class',classId=null,sessionNumber=null,definition,gradingKey,operationId,sourceAssignmentId=null,reviewer}) {
+    if(!['class','personal','izone'].includes(scope)||scope==='class'&&(classId===null||sessionNumber===null)
+      ||scope!=='class'&&(classId!==null||sessionNumber!==null||sourceAssignmentId!==null))
+      throw error('DRAFT_SCOPE_MISMATCH','Lớp và buổi chỉ được lưu với nháp theo lớp.',400);
     const checked=validateAuthoringPayload({definition,gradingKey,allowIncomplete:true});
     return withTransaction(pool,async client=>{
       if(scope==='izone')await assertSharedCourse(client,reviewer.email,checked.definition.courseCode);
-      else await authorizeClass(client,classId,reviewer);
-      const id=crypto.randomUUID();
-      const shared=scope==='izone';
+      else if(scope==='class')await authorizeClass(client,classId,reviewer);
+      const id=crypto.randomUUID(),scoped=scope!=='class';
       await client.query(`INSERT INTO learning.form_draft (id,create_operation_id,owner_email,erp_course_class_id,
-        session_number,public_definition,private_definition,content_hash,source_assignment_id${shared?',draft_scope':''})
-        VALUES ($1::uuid,$2::uuid,$3,$4::bigint,$5,$6::jsonb,$7::jsonb,$8,$9::uuid${shared?",'izone'":''})
+        session_number,public_definition,private_definition,content_hash,source_assignment_id${scoped?',draft_scope':''})
+        VALUES ($1::uuid,$2::uuid,$3,$4::bigint,$5,$6::jsonb,$7::jsonb,$8,$9::uuid${scoped?',$10':''})
         ON CONFLICT (create_operation_id) DO NOTHING;`,[id,operationId,reviewer.email,classId,sessionNumber,
-        JSON.stringify(checked.definition),JSON.stringify(checked.gradingKey),checked.contentHash,sourceAssignmentId]);
+        JSON.stringify(checked.definition),JSON.stringify(checked.gradingKey),checked.contentHash,sourceAssignmentId,
+        ...(scoped?[scope]:[])]);
       const saved=await client.query('SELECT * FROM learning.form_draft WHERE create_operation_id=$1::uuid;',[operationId]);
       const row=saved.rows[0];
       if(!row||row.owner_email.toLowerCase()!==reviewer.email.toLowerCase()||(row.draft_scope||'class')!==scope||String(row.erp_course_class_id)!==String(classId)
@@ -156,6 +159,28 @@ export function createLearningFormDraftService({pool,erpScheduleReader=null,port
       return result.rows.map(row=>({id:row.id,classId:String(row.erp_course_class_id),sessionNumber:Number(row.session_number),
         revision:Number(row.revision),status:row.status,title:row.title,updatedAt:row.updated_at,...(worksheetHeads?{worksheetId:row.worksheet_id}:{})}));
     },
+    async listPersonal({reviewer,afterUpdatedAt=null,afterId=null}){
+      const limit=100;
+      const {rows}=await pool.query(`SELECT d.id,d.revision,d.status,d.content_hash,d.updated_at,
+        d.public_definition->>'title' AS title,COALESCE(r.worksheet_id,d.id) AS worksheet_id,
+        to_char(d.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,
+        p.id AS publication_id,p.form_version_id AS publication_version,p.source_library_id
+        FROM learning.form_draft d
+        LEFT JOIN learning.form_worksheet_revision r ON r.draft_id=d.id
+        LEFT JOIN learning.form_worksheet w ON w.id=r.worksheet_id
+        LEFT JOIN learning.form_publication p ON p.form_version_id::text=d.public_definition->>'formVersionId'
+          AND p.content_hash=d.content_hash AND lower(p.owner_email)=lower(d.owner_email)
+        WHERE d.draft_scope='personal' AND lower(d.owner_email)=lower($1)
+          AND ${catalogVisible('d.id','d.owner_email')} AND (w.id IS NULL OR w.current_draft_id=d.id)
+          AND ($2::timestamptz IS NULL OR (d.updated_at,d.id)<($2::timestamptz,$3::uuid))
+        ORDER BY d.updated_at DESC,d.id DESC LIMIT $4`,[reviewer.email,afterUpdatedAt,afterId,limit+1]);
+      const page=rows.slice(0,limit),last=page.at(-1);
+      return {drafts:page.map(row=>({id:row.id,scope:'personal',classId:null,sessionNumber:null,revision:Number(row.revision),
+        status:row.publication_id?'published':row.status,contentHash:row.content_hash,title:row.title,updatedAt:row.updated_at,worksheetId:row.worksheet_id,
+        ...(row.publication_id?{publication:{id:row.publication_id,draftId:row.id,revision:Number(row.revision),
+          contentHash:row.content_hash,formVersionId:row.publication_version,libraryEntryId:row.source_library_id}}:{})})),
+        next:rows.length>limit?{afterUpdatedAt:last.cursor_time,afterId:last.id}:null};
+    },
     async get({id,reviewer}) {
       const row=await owned(pool,id,reviewer),value=dto(row);
       if(sharedRevisionCatalog&&row.draft_scope==='izone'){
@@ -179,9 +204,14 @@ export function createLearningFormDraftService({pool,erpScheduleReader=null,port
           if(checked.definition.courseCode!==revision.item.course_code)
             throw error('SHARED_COURSE_MISMATCH','Bản sửa phải giữ khóa của bài trong Kho chung.',409);
         }
-        if((shared||row.draft_scope==='personal')!==(sessionNumber===null))throw error('DRAFT_SCOPE_MISMATCH','Đích lưu nháp không khớp.',400);
+        if(row.draft_scope==='personal'&&sessionNumber!==null)
+          throw error('DRAFT_STALE','Nháp đã chuyển về Kho cá nhân. Hãy đối chiếu nội dung với bản mới trên máy chủ.');
+        if(shared!==(sessionNumber===null)&&row.draft_scope!=='personal')
+          throw error('DRAFT_SCOPE_MISMATCH','Đích lưu nháp không khớp.',400);
         if(shared)await assertSharedCourse(client,reviewer.email,checked.definition.courseCode);
-        if(shared&&(await client.query('SELECT 1 FROM learning.form_publication WHERE source_draft_id=$1',[id])).rowCount)
+        if((shared||row.draft_scope==='personal')&&(await client.query(
+          'SELECT 1 FROM learning.form_publication WHERE source_draft_id=$1 OR form_version_id::text=$2 LIMIT 1',
+          [id,row.public_definition.formVersionId])).rowCount)
           throw error('DRAFT_ALREADY_PUBLISHED','Bài đã xuất bản.',409);
         const storedSession=value=>value==null?null:Number(value);
         if(row.status==='published') throw error('DRAFT_ALREADY_PUBLISHED','Phiếu đã phát hành; hãy sao chép thành nháp mới.');

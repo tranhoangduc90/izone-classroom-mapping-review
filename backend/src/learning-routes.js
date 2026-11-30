@@ -869,9 +869,16 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     return res.json({ok:true,grant:createLearningDraftDemoGrant({draft,reviewer:req.reviewer,secret:demoSourceSecret})});
   }));
   router.get('/teacher/form-drafts',authenticate,asyncRoute(async(req,res)=>{
-    const input=parseOrReply(z.union([z.object({classId:z.string().regex(/^\d{1,18}$/u)}).strict(),z.object({scope:z.literal('izone')}).strict()]),req.query,res,'INVALID_DRAFT_QUERY');
+    const input=parseOrReply(z.union([
+      z.object({classId:z.string().regex(/^\d{1,18}$/u)}).strict(),
+      z.object({scope:z.literal('izone')}).strict(),
+      z.object({scope:z.literal('personal')}).strict(),
+      z.object({scope:z.literal('personal'),afterUpdatedAt:z.string().datetime({precision:6}),afterId:uuidSchema}).strict()
+    ]),req.query,res,'INVALID_DRAFT_QUERY');
     if(!input) return;
-    res.set('Cache-Control','no-store');return res.json({ok:true,drafts:await drafts.list({...input,reviewer:req.reviewer,worksheetHeads:true})});
+    res.set('Cache-Control','no-store');
+    if(input.scope==='personal')return res.json({ok:true,...await drafts.listPersonal({...input,reviewer:req.reviewer})});
+    return res.json({ok:true,drafts:await drafts.list({...input,reviewer:req.reviewer,worksheetHeads:true})});
   }));
   router.get('/teacher/form-drafts/:id',authenticate,asyncRoute(async(req,res)=>{
     const input=parseOrReply(z.object({id:uuidSchema}).strict(),req.params,res,'INVALID_DRAFT_ID');if(!input) return;
@@ -880,7 +887,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   router.post('/teacher/form-drafts',authenticate,asyncRoute(async(req,res)=>{
     const payload={definition:z.record(z.string(),z.unknown()),gradingKey:z.record(z.string(),z.unknown()),operationId:uuidSchema};
     const input=parseOrReply(z.union([z.object({...payload,classId:z.string().regex(/^\d{1,18}$/u),sessionNumber:z.number().int().min(1).max(100)}).strict(),
-      z.object({...payload,scope:z.literal('izone')}).strict()]),req.body,res,'INVALID_FORM_DRAFT');
+      z.object({...payload,scope:z.enum(['izone','personal'])}).strict()]),req.body,res,'INVALID_FORM_DRAFT');
     if(!input) return;
     if(input.scope==='izone')res.locals.sharedDraft={scope:'izone',operationId:input.operationId};
     const draft=await drafts.create({...input,reviewer:req.reviewer});

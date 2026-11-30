@@ -7,6 +7,7 @@ import {createLearningFormDraftService} from '../src/learning-form-drafts.js';
 import {createLearningFormLibrary} from '../src/learning-form-library.js';
 import {previewFormImport} from '../src/learning-form-import.js';
 import {createLearningService} from '../src/learning-service.js';
+import {importReviewContent} from '../src/learning-form-authoring.js';
 import {provisionPortalRosterRefs} from '../src/learning-portal-roster-provision.js';
 
 test('Làm nóng định nghĩa theo giờ mở hoặc đúng giờ đã ghim của buổi',async()=>{
@@ -276,4 +277,76 @@ test('K56: roster Portal chưa ghép Classroom, giao và đọc lại đúng 15 
   } finally {
     await fixture.close();
   }
+});
+
+test('Kho cá nhân PostgreSQL: lưu theo chủ, phân trang và giữ đúng bản sau xuất bản',{timeout:60000},async()=>{
+  const fixture=await postgresFixture({asApplication:true,studentCount:1});
+  try{
+    const migrations=['202609160005_publisher_account_lookup.sql','202610010001_progress_log_form_drafts.sql',
+      '202610220002_form_library.sql','202610280001_form_publications.sql','202610300001_worksheet_revisions.sql',
+      '202611050002_form_catalog_archive.sql','202611090002_shared_course_drafts.sql','202611090001_class_draft_delivery.sql',
+      '202611140001_personal_library_drafts.sql'];
+    for(const name of migrations)await fixture.pool.query(await readFile(new URL('../ops/learning-migrations/'+name,import.meta.url),'utf8'));
+    await fixture.pool.query(`ALTER TABLE mapping.reviewer_account ADD COLUMN role text DEFAULT 'teacher';
+      INSERT INTO learning.course_content_authority(reviewer_email,course_code,can_self_approve_scored_forms,grant_reference)
+        VALUES('teacher@example.test','56',true,'Isolated draft fixture');`);
+    const drafts=createLearningFormDraftService({pool:fixture.clockPool});
+    const reviewer={email:'teacher@example.test',canAccessAllClasses:false},other={email:'other@example.test',canAccessAllClasses:false};
+    const payload=previewFormImport('type,prompt,skill\nreflection,Câu mẫu từ bản nhập,reading').payload;
+    const {definition,gradingKey}=payload;
+    Object.assign(definition,{title:'Lesson 20 · fixture',courseCode:'56'});
+    const itemVersionId=definition.blocks[0].items[0].itemVersionId;
+    gradingKey.importReviews={[itemVersionId]:{sourceLabel:'Câu đã nhập',sourceQuote:'Câu gốc',sourceKey:'',
+      sourceHash:'c'.repeat(64),keyStatus:'missing',candidates:[],messages:[]}};
+    const input={scope:'personal',operationId:randomUUID(),reviewer,...payload};
+    const created=await drafts.create(input);
+    assert.equal(created.scope,'personal');
+    assert.equal(created.classId,null);
+    assert.equal(created.sessionNumber,null);
+    assert.equal((await drafts.create(input)).id,created.id);
+    await assert.rejects(()=>drafts.create({...input,classId:'2139',sessionNumber:1}),{code:'DRAFT_SCOPE_MISMATCH'});
+    await assert.rejects(()=>drafts.create({...input,reviewer:other}),{code:'DRAFT_OPERATION_CONFLICT'});
+    assert.deepEqual((await drafts.listPersonal({reviewer:other})).drafts,[]);
+    await assert.rejects(()=>drafts.get({id:created.id,reviewer:other}),{code:'DRAFT_NOT_FOUND'});
+    assert.deepEqual(await drafts.list({classId:'2139',reviewer,worksheetHeads:true}),[]);
+    const readyToSave={id:created.id,expectedRevision:1,reviewer,definition,gradingKey};
+    const saved=await drafts.save(readyToSave);
+    assert.equal(saved.revision,2);
+    await assert.rejects(()=>drafts.save({...readyToSave,definition:{...definition,title:'Sửa từ tab cũ'}}),{code:'DRAFT_STALE'});
+    await assert.rejects(()=>drafts.save({...readyToSave,expectedRevision:2,sessionNumber:1}),{code:'DRAFT_STALE'});
+    const blockedApprove={id:saved.id,expectedRevision:2,expectedHash:saved.contentHash,libraryOnly:true,reviewer};
+    await assert.rejects(()=>drafts.approve(blockedApprove),error=>error.code==='DRAFT_IMPORT_REVIEW_REQUIRED'
+      &&error.issues[0].itemVersionId===itemVersionId&&error.issues[0].field==='importReview');
+    const blocked=await drafts.assignOwnedDraft({...blockedApprove,operationId:randomUUID(),confirmedAnswers:true,
+      targets:[{classId:'2139',sessionNumber:1,portalTarget:{id:'71925',startsAt:'2026-12-02 19:00:00'}}]});
+    assert.equal(blocked.results[0].issues[0].itemVersionId,itemVersionId);
+    assert.equal((await fixture.pool.query('SELECT count(*)::int AS n FROM learning.form_assignment')).rows[0].n,0);
+    await fixture.pool.query(`INSERT INTO learning.form_draft(id,create_operation_id,owner_email,draft_scope,
+      public_definition,private_definition,content_hash,updated_at)
+      SELECT gen_random_uuid(),gen_random_uuid(),owner_email,draft_scope,public_definition,private_definition,content_hash,updated_at
+      FROM learning.form_draft,generate_series(1,100) WHERE id=$1`,[created.id]);
+    const first=await drafts.listPersonal({reviewer});
+    const second=await drafts.listPersonal({reviewer,...first.next});
+    assert.equal(first.drafts.length,100);
+    assert.equal(second.drafts.length,1);
+    assert.equal(new Set([...first.drafts,...second.drafts].map(row=>row.id)).size,101);
+    assert.equal(second.next,null);
+    const cleared=structuredClone(gradingKey);
+    cleared.importReviews[itemVersionId].reviewedContent=importReviewContent(definition.blocks[0].items[0],cleared);
+    const final=await drafts.save({...readyToSave,expectedRevision:2,gradingKey:cleared});
+    await drafts.approve({...blockedApprove,expectedRevision:final.revision,expectedHash:final.contentHash});
+    const publication=await drafts.publishLibrary({id:created.id,
+      expectedRevision:final.revision,operationId:randomUUID(),reviewer});
+    const current=(await drafts.listPersonal({reviewer})).drafts.find(row=>row.id===created.id);
+    assert.equal(current.publication.id,publication.id);
+    assert.equal(current.status,'published');
+    await assert.rejects(()=>drafts.save({...readyToSave,expectedRevision:final.revision}),{code:'DRAFT_ALREADY_PUBLISHED'});
+    const edit=await drafts.editWorksheet({id:created.id,operationId:randomUUID(),reviewer});
+    assert.notEqual(edit.id,created.id);
+    assert.equal(edit.worksheetId,created.id);
+    assert.equal(edit.classId,null);
+    const editable=(await drafts.listPersonal({reviewer})).drafts.filter(row=>row.worksheetId===created.id);
+    assert.deepEqual(editable.map(row=>[row.id,row.status]),[[edit.id,'draft']]);
+    assert.equal((await drafts.listPublications({reviewer}))[0].id,publication.id);
+  }finally{await fixture.close();}
 });
