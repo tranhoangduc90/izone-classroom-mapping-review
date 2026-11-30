@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {setTimeout as delay} from 'node:timers/promises';
-import {withSpeakingProviderJournal,withSpeakingProviderPart,beginSpeakingProviderRequest,speakingProviderCall} from '../src/speaking-provider-journal.js';
+import {withSpeakingProviderJournal,withSpeakingProviderPart,beginSpeakingProviderRequest,speakingProviderCall,withSpeakingWorkerProviderMetrics} from '../src/speaking-provider-journal.js';
 
 test('provider calls preserve real HTTP response and error, expose only safe request metadata',async t=>{
  const server=createServer((req,res)=>{res.writeHead(429,{'Content-Type':'application/json'});res.end('{"private":"not in log"}');});
@@ -69,4 +69,43 @@ test('parallel Doctor parts share the job counter without leaking part or changi
  assert.deepEqual(rows.filter(e=>e.data.phase==='started').map(e=>[e.data.part,e.data.requestOrdinal]),[['part_1',1],['part_2',2]]);
  assert.ok(rows.filter(e=>e.data.phase!=='started').every(e=>e.data.phase==='outcome_unknown'));
  assert.equal(await speakingProviderCall('doctor_ai',async()=>response)(),response);
+});
+
+test('worker metrics keep AI branches and concurrent claims separate without changing journal records',async()=>{
+ const originals=console.info;
+ const summaries=[],journal=[];
+ const left={job_id:'00000000-0000-4000-8000-000000000001',attempts:3};
+ const right={job_id:'00000000-0000-4000-8000-000000000002'};
+ const failure=new Error('private body');
+ console.info=value=>summaries.push(JSON.parse(value));
+ try{
+  await Promise.all([
+   withSpeakingProviderJournal(event=>journal.push(event.data),()=>withSpeakingWorkerProviderMetrics('check_practice',left,async()=>{
+    await speakingProviderCall('check_ai',async()=>({status:200}))('private url');
+    await delay(1);
+    await speakingProviderCall('check_ai',async()=>({status:200}),{branch:'completion'})();
+    await speakingProviderCall('check_ai',async()=>({status:503}),{branch:'completion',reason:'correction',attempt:2})();
+   })),
+   assert.rejects(withSpeakingWorkerProviderMetrics('analyze_homework',right,()=>
+    speakingProviderCall('doctor_ai',async()=>{throw failure;})()),error=>error===failure),
+  ]);
+  console.info=()=>{throw Error('log sink failed');};
+  assert.equal(await withSpeakingWorkerProviderMetrics('check_main',left,()=>42),42);
+ }finally{console.info=originals;}
+ const leftSummary=summaries.find(event=>event.jobId===left.job_id);
+ const rightSummary=summaries.find(event=>event.jobId===right.job_id);
+ assert.equal(summaries.length,2);
+ assert.equal(leftSummary.jobAttempt,3);
+ assert.equal(leftSummary.jobKind,'check_practice');
+ assert.equal(leftSummary.branches.evidence.started,1);
+ assert.equal(leftSummary.branches.completion.started,2);
+ assert.equal(leftSummary.branches.completion.corrections,1);
+ assert.equal(leftSummary.branches.completion.headers,2);
+ assert.equal(leftSummary.branches.analysis.started,0);
+ assert.equal(rightSummary.branches.evidence.started,0);
+ assert.equal(rightSummary.branches.analysis.started,1);
+ assert.equal(rightSummary.branches.analysis.failed,1);
+ assert.deepEqual(journal.map(event=>event.requestOrdinal),[1,1,2,2,3,3]);
+ assert.ok(journal.every(event=>!Object.hasOwn(event,'branch')));
+ assert.doesNotMatch(JSON.stringify(summaries),/private/);
 });

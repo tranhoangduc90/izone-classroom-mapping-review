@@ -14,19 +14,55 @@ export function withSpeakingProviderJournal(observe,action){
  return requests.run({observe,counter:{next:0}},action);
 }
 
+const workerKinds=new Set(['check_main','check_practice','analyze_homework','analyze_practice']);
+const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+const emptyBranch=()=>({started:0,corrections:0,headers:0,failed:0,outcomeUnknown:0,headerDurationMs:0});
+
+export async function withSpeakingWorkerProviderMetrics(jobKind,job,action){
+ const context=requests.getStore();
+ if(context?.observeMetrics||!workerKinds.has(jobKind)||typeof job?.job_id!=='string'||!uuid.test(job.job_id))return action();
+ const jobId=job.job_id,jobAttempt=job.attempts;
+ const started=performance.now();
+ const branches={evidence:emptyBranch(),completion:emptyBranch(),analysis:emptyBranch()};
+ function observeMetrics(branch,event){
+  const metrics=branches[branch];
+  if(event.phase==='started'){
+   metrics.started++;
+   if(event.reason==='correction')metrics.corrections++;
+  }else if(event.phase==='headers'){
+   metrics.headers++;
+   metrics.headerDurationMs+=event.durationMs;
+  }else if(event.phase==='failed')metrics.failed++;
+  else metrics.outcomeUnknown++;
+ }
+ try{
+  return await requests.run({...context,counter:context?.counter??{next:0},observeMetrics},action);
+ }finally{
+  try{
+   console.info(JSON.stringify({event:'speaking_ai_worker_metrics',version:1,jobKind,jobId,
+    ...(Number.isSafeInteger(jobAttempt)&&jobAttempt>=1?{jobAttempt}:{}),
+    workerDurationMs:Math.max(0,Math.round(performance.now()-started)),branches}));
+  }catch{}
+ }
+}
+
 export function withSpeakingProviderPart(part,action){
  const context=requests.getStore();
  if(!context||typeof part!=='string'||!/^[a-z0-9_]{1,40}$/.test(part))return action();
  return requests.run({...context,part},action);
 }
 
-export function beginSpeakingProviderRequest(route,{attempt=1,reason='initial'}={}){
+export function beginSpeakingProviderRequest(route,{attempt=1,reason='initial',branch}={}){
  const context=requests.getStore();
  if(!context||!routes.has(route)||!Number.isSafeInteger(attempt)||attempt<1||attempt>1000||!reasons.has(reason))return noop;
  const requestOrdinal=++context.counter.next,started=performance.now();let settled=false;
+ const metricBranch=route==='doctor_ai'?'analysis':route==='check_ai'?(branch==='completion'?'completion':'evidence'):null;
  const emit=data=>{
   try{
-   const result=context.observe({at:new Date().toISOString(),data:{route,requestOrdinal,attempt,reason,
+   if(metricBranch)context.observeMetrics?.(metricBranch,{...data,reason});
+  }catch{}
+  try{
+   const result=context.observe?.({at:new Date().toISOString(),data:{route,requestOrdinal,attempt,reason,
     ...(context.part?{part:context.part}:{}),...data}});
    if(result&&typeof result.catch==='function')result.catch(()=>{});
   }catch{}

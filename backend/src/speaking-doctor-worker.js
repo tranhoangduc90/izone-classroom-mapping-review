@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { speakingProviderCall, withSpeakingProviderPart } from './speaking-provider-journal.js';
+import { speakingProviderCall, withSpeakingProviderPart, withSpeakingWorkerProviderMetrics } from './speaking-provider-journal.js';
 import { MAX_SPEAKING_CONVERSATION_CHARS } from './speaking-conversation-snapshot.js';
 import { createSpeakingHomeworkService } from './speaking-homework.js';
 import { readSpeakingShare } from './speaking-share-reader.js';
@@ -99,7 +99,11 @@ export async function analyzeDoctorConversation(part, conversation, catalog,
 // Dữ liệu vào: hàng việc của biên nhận có bốn link đã đạt.
 // Việc chính: đọc bốn hội thoại song song, ghép lỗi vào danh mục rồi chốt DB một lần.
 // Kết quả: danh sách Bác sĩ AI được cập nhật; lỗi để job failed và thử lại, không báo giả done.
-export async function runSpeakingDoctorJob(service, job, {
+export async function runSpeakingDoctorJob(service, job, options) {
+  return withSpeakingWorkerProviderMetrics('analyze_homework', job, () => analyzeSpeakingJob(service, job, options));
+}
+
+async function analyzeSpeakingJob(service, job, {
   readShare = readSpeakingShare, analyze = analyzeDoctorConversation,
 } = {}) {
   let stage = 'catalog';
