@@ -9,6 +9,7 @@ import {mountTeacherProgress} from './teacher-progress.js';
 import {matchingReview} from './review.js';
 import {lessonFor} from './lessons.js';
 import {sendPublicAudioMetadata} from './public-audio.js';
+import {listeningPracticeRecovery} from './journal-cloud-recovery.mjs';
 
 // API của Reading: kiểm đầu vào và quyền trước khi gọi dịch vụ. Lỗi chỉ trả mã và thông điệp an toàn.
 export function createApp({service,pool,origins,googleClientId,verifyGoogle,adminKey,registerCta,staticRoot,audioFile,audioHash,review=null,mediaCatalog={},teacherCookiePath='/listening-practice-api/api',journal=null}){
@@ -25,6 +26,8 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
  app.use(express.json({limit:'512kb'}));
  app.use('/api',rateLimit({windowMs:60000,limit:3000,standardHeaders:'draft-8',legacyHeaders:false}));
  const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res)).catch(next);
+ const recoverJournal=listeningPracticeRecovery({journal,
+  report:errorCode=>console.error(JSON.stringify({type:'learning_journal_health',status:'degraded',errorCode}))});
  const withJournal=value=>{
   if(!journal)return value;
   try{
@@ -85,9 +88,19 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   res.set('Cache-Control','no-store');res.json(await service.entryContext({...input,code:input.code===CODE?CODE:lessonFor(input.code).code}));
  }));
  app.use('/api',(req,res,next)=>{
-  if(!req.headers['x-izone-document']||!/^\/(?:open|login|state|result(?:\/|$)|begin|resume|activate|pulse|pause|reset|submit|audio(?:\/|$))/.test(req.path))return next();
+  if(!req.headers['x-izone-document']||!/^\/(?:open|login|state|result(?:\/|$)|begin|resume|activate|pulse|pause|reset|submit|journal-context|audio(?:\/|$))/.test(req.path))return next();
   Promise.resolve().then(()=>service.guardEntry({...documentContext(req),token:token(req),entryToken:req.body?.entryToken})).then(()=>next(),next);
  });
+ if(recoverJournal)app.post('/api/journal-context',wrap(async(req,res)=>{
+  const value=token(req);
+  if(!value)throw new ListeningError('UNAUTHORIZED','Phiên học viên không còn hợp lệ.',401);
+  const input=z.object({bindingIds:z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(16),
+   lane:z.enum(['preferred','collector','cloud']).optional(),
+   previousCloudGrants:z.array(z.object({ticket:z.string().min(1).max(8192),
+    ticketId:z.uuid(),issuedAt:z.number().int().positive()}).strict()).max(16).optional()}).strict().parse(req.body);
+  res.set('Cache-Control','no-store');
+  res.json({contexts:await recoverJournal({...input,loadScopes:()=>service.journalScopes({token:value})})});
+ }));
  for(const action of Object.keys(schemas))app.post(`/api/${action}`,wrap(async(req,res)=>{
   const input=schemas[action].parse(req.body);res.set('Cache-Control','no-store');
   const value=await service[action]({...input,token:token(req)});

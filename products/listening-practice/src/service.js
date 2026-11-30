@@ -309,6 +309,14 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
   if(input.method==='timeout'&&a.usedMs<timingFor(b.code).totalMs)fail('TIME_NOT_EXHAUSTED','Máy chủ chưa xác nhận dùng hết giờ.');
   submitted(a,b,state,a.usedMs>=timingFor(b.code).totalMs?'timeout':'manual');await enqueue(db,b,state,a,record);return view(db,b,state);
  });
+ async function journalScopes({token}){
+  if(!token)fail('UNAUTHORIZED','Phiên học viên không còn hợp lệ.',401);
+  const b=await binding(pool,{token});
+  const {rows}=await pool.query(`SELECT a.id,a.no FROM listening_practice.work w
+   CROSS JOIN LATERAL jsonb_to_recordset(COALESCE(w.state->'attempts','[]'::jsonb)) AS a(id text,no integer)
+   WHERE w.binding_id=$1`,[b.id]);
+  return rows.map(a=>({code:b.code,classCode:b.class_code,studentRef:b.student_ref,attemptId:a.id,attemptNo:a.no}));
+ }
  async function result({token,attemptId}){
   const b=await binding(pool,{token}),state=(await pool.query('SELECT state FROM listening_practice.work WHERE binding_id=$1',[b.id])).rows[0]?.state;
   const a=state?.attempts.find(x=>x.id===attemptId&&x.status==='submitted');
@@ -349,6 +357,6 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
   const row=(await pool.query("UPDATE listening_practice.doc_job SET status='pending',available_at=now(),attempts=0,lease_id=null,lease_until=null,error_code=null WHERE id=$1 AND status='blocked' RETURNING id",[jobId])).rows[0];
   if(!row)fail('JOB_NOT_BLOCKED','Chỉ gửi lại công việc đã bị chặn.',409);return{jobId,status:'pending'};
  }
- return{entryContext:entryContext.resolve,guardEntry,audioAccess,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,lessonCatalog,lessonRoster,sharedLogin,
+ return{entryContext:entryContext.resolve,guardEntry,journalScopes,audioAccess,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,lessonCatalog,lessonRoster,sharedLogin,
   teacherProgress:createTeacherProgress({pool,context})};
 }
