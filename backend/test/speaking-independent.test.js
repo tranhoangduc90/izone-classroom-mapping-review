@@ -790,11 +790,21 @@ test('Doctor serves the new prompt only for the matching published Docs delivery
   const f=await fixture({recommendations:[{exercise_id:exercise(1),recommendation_count:3,practice_count:2,waiting:true}]});
   try {
     await f.db.exec(await readFile(new URL('../ops/migrations/202611300801_speaking_doctor_prompt_delivery.sql',import.meta.url),'utf8'));
-    const app=createIndependentApp({service:f.service});
+    await f.db.exec(await readFile(new URL('../ops/migrations/202611301420_speaking_independent_doctor_prompt_delivery_read.sql',import.meta.url),'utf8'));
     const list=async()=>{
-      const response=await request(app).post('/api/speaking-homework-independent/doctor/list').send(f.identity);
-      assert.equal(response.status,200,response.body.error);
-      return response.body;
+      const client=await f.pool.connect();
+      try {
+        await client.query('BEGIN READ ONLY');
+        await client.query('SET LOCAL ROLE speaking_independent_api');
+        const service=createIndependentSpeaking({pool:client,source:f.source,accessSecret:'fixture-secret-32-characters-long-only'});
+        const app=createIndependentApp({service});
+        const response=await request(app).post('/api/speaking-homework-independent/doctor/list').send(f.identity);
+        assert.equal(response.status,200,response.body.error);
+        return response.body;
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
     };
     const newLink='https://chatgpt.com/share/00000000-0000-4000-8000-000000000909';
     const original=await list();
