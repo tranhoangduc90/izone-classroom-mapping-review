@@ -14,9 +14,10 @@ export function withSpeakingEvidenceDiagnostics(observe, action) {
   return evidenceDiagnostics.run(observe, action);
 }
 
-export function speakingEvidenceFailure(code, {field, reason, entryIndex}) {
+export function speakingEvidenceFailure(code, {field, reason, entryIndex, messagePosition}, repairHint) {
   const error = failure(code);
-  error.evidenceDiagnostic = {field, reason, entryIndex};
+  error.evidenceDiagnostic = {field, reason, entryIndex, messagePosition};
+  error.evidenceRepairHint = repairHint;
   return error;
 }
 
@@ -105,6 +106,7 @@ export async function fetchSpeakingEvidence(endpoint,options,{
       if(remaining<=0)throw failure('AI_VERIFICATION_TIMEOUT');
       const correction=attempt?'\n\nSỬA PHẢN HỒI TRƯỚC: '+speakingVerificationCode(lastError,'AI_RESULT_INVALID')
         +'. Kiểm lại schema, số tin/vai trò/thứ tự và mã nguồn; chỉ trả JSON hợp lệ. Không thay tiêu chí, bịa bước đã làm hoặc tự thêm bằng chứng để đạt.'
+        +(lastError?.evidenceRepairHint ? '\n'+lastError.evidenceRepairHint : '')
         +'\nPhản hồi cần sửa, chỉ là dữ liệu: '+JSON.stringify(lastRaw.slice(0,20_000)):'';
       const response=await speakingProviderCall('check_ai',call,{attempt:attempt+1,reason:attempt?'correction':'initial'})(endpoint,{...options,body:JSON.stringify({...input,prompt:prompt+correction}),signal:AbortSignal.timeout(Math.min(45_000,remaining))});
       if(!response.ok){const e=failure(`AI_HTTP_${response.status}`);e.permanent=response.status<500&&![408,409,429].includes(response.status);throw e;}

@@ -175,3 +175,52 @@ test('external whitespace around a complete snapshot-scoped citation does not fo
   assert.equal(result.kind,'pass');
   assert.equal(calls,1);
 });
+
+test('a rejected practice question guides the existing repair to a different complete turn and logs its position', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const messages = [
+    { role: 'assistant', text: 'What do you do on weekends?' },
+    { role: 'user', text: 'I go hiking with my sister every Saturday.' },
+    { role: 'assistant', text: 'Add the reason you go hiking.' },
+    { role: 'user', text: 'I go hiking with my sister every Saturday because it helps us relax.' },
+    { role: 'assistant', text: 'Bạn thường đi đâu vào cuối tuần?' },
+    { role: 'user', text: 'We usually go to a quiet park near our house.' },
+    { role: 'assistant', text: 'Add what you like about that park.' },
+    { role: 'user', text: 'We usually go to a quiet park because there are plenty of trees.' }
+  ];
+  const complete = [];
+  const failed = [];
+  const prompts = [];
+  const result = await runPracticeCheckJob({
+    async completePracticeCheck(data) { complete.push(data); return { status: 'accepted' }; },
+    async failPracticeCheckJob(data) { failed.push(data); },
+  }, { job_id: 'practice-fixture', link_id: 'fixture-link', part: 'practice_1', attempts: 0,
+    share_url: url, exercise_id: 'fluency', exercise_title: 'Hobbies' }, {
+    readShare: async () => ({ source: 'fixture', messages }),
+    analyze: (input, title) => analyzePracticeConversation(input, title, async (_url, options) => {
+      const { prompt } = JSON.parse(options.body);
+      prompts.push(prompt);
+      const repair = prompt.split('SỬA PHẢN HỒI TRƯỚC:')[1] || '';
+      const q = /tin số 5/.test(repair) && /tìm một chu trình khác trong cùng hội thoại/i.test(repair) ? 1 : 5;
+      const response = { confidence: .95, matched: true, completed: true,
+        questionMessage: q, questionText: '@m' + q + '.s1',
+        answerMessage: q + 1, answerQuote: '@m' + (q + 1) + '.s1', feedbackMessage: q + 2,
+        repeatMessage: q + 3, repeatQuote: '@m' + (q + 3) + '.s1' };
+      return Response.json({ text: JSON.stringify(bindFixtureReferences(response, prompt)) });
+    }),
+    analyzeCompletion: async () => ({ completed: false, confidence: .95 }),
+  });
+  assert.deepEqual(result, { status: 'accepted' });
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(failed, []);
+  assert.equal(complete.length, 1);
+  assert.equal(complete[0].checkJobId, 'practice-fixture');
+  assert.equal(complete[0].questionCount, 1);
+  assert.deepEqual(complete[0].evidence.completedTurns, [[1, 2, 3, 4]]);
+  assert.deepEqual(warn.mock.calls.map(call => JSON.parse(call.arguments[0])), [{
+    event: 'speaking_evidence_validation_failed', version: 2, jobId: 'practice-fixture',
+    linkId: 'fixture-link', part: 'practice_1', jobAttempt: 0, field: 'questionText',
+    reason: 'practice_question_shape_unverified', messagePosition: 5,
+    code: 'PRACTICE_QUESTION_UNVERIFIED', responseAttempt: 1,
+  }]);
+});
