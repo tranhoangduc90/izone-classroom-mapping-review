@@ -1215,3 +1215,57 @@ test('worker bài bổ trợ kiểm hội thoại và giữ lỗi AI để thử
   assert.equal(retried.status, 'retry');
   assert.equal(calls[1].errorCode, 'SHARE_DOWN');
 });
+
+test('legacy Doctor list preserves previous grants and only overrides the exact direct delivery',async()=>{
+  const {db,pool}=await fixture();
+  try {
+    await db.exec(await readFile(new URL('../ops/migrations/202611300801_speaking_doctor_prompt_delivery.sql',import.meta.url),'utf8'));
+    const app=createApp({config:{nodeEnv:'test',authMode:'legacy',legacyReviewToken:'a-valid-test-token',
+      allowedOrigins:new Set(),trustProxyHops:0,speakingHomeworkEnabled:true,
+      speakingHomeworkWorkerSecret:workerSecret,speakingHomeworkAccessSecret:'test-student-access-secret-32-characters'},
+      pool,speakingHomeworkPool:pool});
+    const list=async(identity)=>{
+      const response=await request(app).post('/api/speaking-homework/doctor/list').send(identity);
+      assert.equal(response.status,200,response.body.error);
+      return response.body;
+    };
+    await pool.query("UPDATE speaking_homework.assignment SET delivery_mode='direct',required_practice_count=2 WHERE course_work_id='lesson-3'");
+    await pool.query("UPDATE speaking_homework.assignment_document SET classroom_submission_id='new-submission' WHERE document_id='doc-B'");
+    await pool.query("DELETE FROM speaking_homework.access_grant WHERE document_id='doc-B'");
+    const started=await request(app).post('/api/speaking-homework/session/direct-start').send({
+      classCode:'IC2304',assignmentCode:'67-speaking-lam_ro',studentRef:secondStudentRef,identityConfirmed:true});
+    assert.equal(started.status,200,started.body.error);
+    const previous={accessToken,studentRef};
+    const next={accessToken:started.body.session.accessToken,studentRef:secondStudentRef};
+    const originalLink='https://example.invalid/original';
+    const newLink='https://chatgpt.com/share/00000000-0000-4000-8000-000000000909';
+    const {rows:[exercise]}=await pool.query(`INSERT INTO speaking_homework.doctor_exercise
+      (course_key,source_record_id,title,exercise_url) VALUES('67','delivery-test','Luyện thử',$1) RETURNING id`,[originalLink]);
+    for (const ref of [studentRef,secondStudentRef]) await pool.query(`INSERT INTO speaking_homework.doctor_recommendation
+      (class_id,student_ref,exercise_id,recommendation_count,practice_count,waiting)
+      VALUES(2304,$1,$2,2,3,true)`,[ref,exercise.id]);
+    const old=await list(previous);
+    const before=await list(next);
+    assert.equal(before.needed[0].exercise_url,originalLink);
+    await pool.query(`INSERT INTO speaking_homework.doctor_prompt_delivery
+      (engine,course_id,course_work_id,class_id,assignment_code,content_version,legacy_assignment_id,
+       prompt_version,published_at,eligible_from,publication_proof_sha256,urls)
+      SELECT 'legacy',course_id,course_work_id,class_id,assignment_code,content_version,id,
+        'v2','2026-11-30T11:00:00Z','2026-11-30T10:00:00Z',$1,$2
+      FROM speaking_homework.doctor_legacy_assignment_version WHERE course_work_id='lesson-3'`,
+    ['d'.repeat(64),JSON.stringify({[exercise.id]:newLink})]);
+    const revised=await list(next);
+    assert.equal(revised.needed[0].exercise_url,newLink);
+    assert.equal(revised.needed[0].prompt_version,'v2');
+    assert.equal(revised.needed[0].exercise_id,exercise.id);
+    assert.equal(revised.needed[0].practice_count,3);
+    assert.deepEqual(await list(previous),old);
+    assert.deepEqual(await list(next),revised);
+    await pool.query(`UPDATE speaking_homework.assignment_part SET min_questions=min_questions+1 WHERE assignment_id=(
+      SELECT id FROM speaking_homework.assignment WHERE course_work_id='lesson-3')`);
+    assert.deepEqual(await list(next),before);
+    assert.equal((await pool.query('SELECT count(*)::int n FROM speaking_homework.receipt')).rows[0].n,0);
+  } finally {
+    await db.close();
+  }
+});

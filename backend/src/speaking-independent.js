@@ -7,6 +7,7 @@ import { enqueueSpeakingProgress as enqueueProgress,restoreSpeakingDocsProgress 
 import {existingSpeakingDocsProgress,enqueueExistingSpeakingProgress} from './speaking-progress-docs.js';
 import { saveConversationSnapshot,readConversationSnapshot } from './speaking-conversation-snapshot.js';
 import { canRetrySpeakingCheck, speakingCheckView } from './speaking-check-retry.js';
+import {applyDoctorPromptDelivery,readIndependentDoctorPromptDelivery} from './speaking-doctor-prompt-delivery.js';
 
 const hash = s => createHash('sha256').update(s).digest('hex');
 const fail = (code,message,status=409) => { throw new SpeakingHomeworkError(code,message,status); };
@@ -218,13 +219,15 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,pr
   async function listDoctor(identity) {
     const u=await grant(identity);
     const c=await catalog(u);
+    const delivery=await readIndependentDoctorPromptDelivery(pool,u);
+    const exercises=c.exercises.map(exercise=>applyDoctorPromptDelivery(exercise,delivery));
     const doctorId=(await pool.query('SELECT coalesce(linked_profile_id,id) AS id FROM speaking_independent.profile WHERE id=$1',[u.profile_id])).rows[0].id;
     const {rows}=await pool.query('SELECT * FROM speaking_independent.doctor_recommendation WHERE profile_id=$1',[doctorId]);
-    const personal=rows.flatMap(r=>{const e=c.exercises.find(e=>e.id===r.exercise_id);return e?[{...r,title:e.title,exercise_url:e.exercise_url}]:[];});
+    const personal=rows.flatMap(r=>{const e=exercises.find(e=>e.id===r.exercise_id);return e?[{...r,title:e.title,exercise_url:e.exercise_url,...(e.prompt_version?{prompt_version:e.prompt_version}:{})}]:[];});
     personal.sort((a,b)=>Number(b.waiting)-Number(a.waiting)||b.recommendation_count-a.recommendation_count||a.title.localeCompare(b.title));
     const needed=personal.filter(r=>r.waiting);
     return {needed:needed.slice(0,5),allNeeded:needed,neededCount:needed.length,practiced:personal.filter(r=>!r.waiting),personalCount:personal.length,
-      sharedCatalog:c.exercises.filter(e=>!personal.some(r=>r.exercise_id===e.id)).map(e=>({...e,exercise_id:e.id}))};
+      sharedCatalog:exercises.filter(e=>!personal.some(r=>r.exercise_id===e.id)).map(e=>({...e,exercise_id:e.id}))};
   }
   async function claimJob() {
     return withTransaction(pool,async db=>{
