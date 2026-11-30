@@ -398,6 +398,11 @@ for (const [lesson, originalCode, parts] of [
   [5, '67-speaking-on_tap_lam_ro_diem_giua', [{ part_key: 'review_clarify_middle', min_questions: 3 }, { part_key: 'freestyle', min_questions: 1 }]],
   [6, code, template.parts],
   [7, '67-speaking-cach_lam_mot_viec', [{ part_key: 'how_to_do', min_questions: 4 }]],
+  [8, '67-speaking-so_sanh', [
+    { part_key: 'comparison_direct', min_questions: 6 },
+    { part_key: 'comparison_extended', min_questions: 6 },
+    { part_key: 'freestyle', min_questions: 1 }
+  ]],
   [9, '67-speaking-freestyle_on_tap', [{ part_key: 'freestyle', min_questions: 1 }]]
 ]) {
 test(`Lesson ${lesson} kỳ 2 đi từ mã trong Docs tới biên nhận riêng và dùng tiếp hồ sơ Doctor`, async () => {
