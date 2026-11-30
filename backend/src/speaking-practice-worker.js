@@ -5,7 +5,7 @@ import { readSpeakingShare, SHARE_OPENING_ATTACHMENT } from './speaking-share-re
 import { analyzeDoctorConversation } from './speaking-doctor-worker.js';
 import { doctorDiagnostic } from './speaking-doctor-text.js';
 import { completionFallback, COMPLETION_POLICY } from './speaking-completion-policy.js';
-import {fetchSpeakingEvidence,speakingVerificationCode} from './speaking-ai-verification.js';
+import {fetchSpeakingEvidence,speakingVerificationCode,speakingEvidenceFailure,withSpeakingEvidenceDiagnostics} from './speaking-ai-verification.js';
 
 const AI_ENDPOINT = process.env.SPEAKING_CHECK_AI_ENDPOINT
   || 'https://ducizone.ddns.net/dispatcher/webhook/phan_phoi_31_flash_lite';
@@ -33,6 +33,7 @@ export async function analyzePracticeConversation(messages, exerciseTitle, call 
     `Bài tập được học viên chọn: ${exerciseTitle}. Chỉ đánh dấu matched=true nếu hội thoại thực sự luyện đúng kỹ năng này; không dựa riêng vào câu giới thiệu hoặc nhắc tên bài.`,
     'Để đạt, phải thấy học viên thực hiện bài tập, sau đó áp dụng vào một câu hỏi IELTS Speaking thực tế: có câu hỏi, câu trả lời, ChatGPT góp ý, rồi học viên nói/viết lại TRỌN câu trả lời cho CHÍNH câu hỏi đó. Không lấy bài dịch câu/nhận diện/sửa lỗi ngắn làm câu hỏi IELTS. Chỉ sửa một từ như “Help.” hoặc “is” chưa phải nói lại trọn câu trả lời. Không đếm lời hứa sẽ nói lại.',
     'Trả JSON object {"confidence":0.9,"matched":true,"completed":true,"questionMessage":2,"questionText":"@m2.s1","answerMessage":3,"answerQuote":"@m3.s1","feedbackMessage":4,"repeatMessage":5,"repeatQuote":"@m5.s1"}. Chọn mã đoạn chứa câu hỏi IELTS, câu trả lời và lượt nói lại từ đúng tin gốc. Chỉ số từ 1. Không đánh giá cách nhập bằng giọng nói hay bàn phím.',
+    'Rà toàn bộ hội thoại và chọn một chu trình đầy đủ bắt đầu bằng câu hỏi IELTS Speaking bằng tiếng Anh. Có thể chọn chu trình ở trước nếu chu trình cuối không đáp ứng tiêu chí.',
     'Nếu chưa đủ chu trình, đặt completed=false, chỉ trả confidence, matched và completed. Bỏ các trường vị trí và dẫn chứng.',
     transcript
   ].join('\n\n');
@@ -71,7 +72,13 @@ function validatePracticeAnalysis(messages,result){
   if (!completed || quotes.some(([quote, position]) => typeof quote !== 'string' || quote.length < 5
     || quote.length > 500 || !messages[position - 1]?.text.includes(quote))) throw new Error('PRACTICE_AI_EVIDENCE_INVALID');
   if (!/\b(?:what|why|how|where|when|who|which|do|does|did|is|are|was|were|have|has|can|could|would|should|will)\b[^?]*\?/iu.test(result.questionText)) {
-    throw new Error('PRACTICE_QUESTION_UNVERIFIED');
+    throw speakingEvidenceFailure('PRACTICE_QUESTION_UNVERIFIED', {
+      field: 'questionText',
+      reason: 'practice_question_shape_unverified',
+      messagePosition: result.questionMessage,
+    }, 'Dẫn chứng câu hỏi ở tin số '+result.questionMessage
+      +' không qua kiểm. Hãy tìm một chu trình khác trong cùng hội thoại, gồm câu hỏi IELTS Speaking bằng tiếng Anh, câu trả lời, góp ý và trả lời lại đầy đủ cho cùng câu hỏi. '
+      +'Chọn lại cả bốn vị trí và các mã dẫn chứng đầy đủ rồi mới kết luận. Nếu đã rà hết và không có chu trình phù hợp, trả completed=false.');
   }
   const studentText = messages.filter(message => message.role === 'user')
     .map(message => message.text).join('\n').toLocaleLowerCase();
@@ -92,7 +99,16 @@ export async function runPracticeCheckJob(service, job, {
     if (!messages.length) throw new Error('PRACTICE_SHARE_EMPTY');
     let result;
     let standardError;
-    try { result = await analyze(messages, job.exercise_title); }
+    try {
+      result = await withSpeakingEvidenceDiagnostics(
+        diagnostic => console.warn(JSON.stringify({
+          event: 'speaking_evidence_validation_failed', version: 2,
+          jobId: job.job_id, linkId: job.link_id, part: job.part, jobAttempt: job.attempts,
+          ...diagnostic,
+        })),
+        () => analyze(messages, job.exercise_title),
+      );
+    }
     catch (error) {
       if (error?.message === 'PRACTICE_SHARE_TOO_LONG') throw error;
       standardError = error;
