@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {withSpeakingEvidenceDiagnostics} from '../src/speaking-ai-verification.js';
 import {checkSubmission} from '../src/speaking-checker.js';
 import {analyzePracticeConversation,runPracticeCheckJob} from '../src/speaking-practice-worker.js';
+import {progressPayload, planProgressWrite, verifyProgressWrite} from '../src/speaking-progress-docs.js';
 import {analyzeChatbotCompletion} from '../src/speaking-completion-policy.js';
 import {bindFixtureReferences} from '../test-support/speaking-reference-fixture.js';
 
@@ -217,10 +219,105 @@ test('a rejected practice question guides the existing repair to a different com
   assert.equal(complete[0].checkJobId, 'practice-fixture');
   assert.equal(complete[0].questionCount, 1);
   assert.deepEqual(complete[0].evidence.completedTurns, [[1, 2, 3, 4]]);
+  for (const independent of [true, false]) {
+    const documentId = independent ? 'independent-fixture-doc' : 'legacy-fixture-doc';
+    const assignmentCode = '67-speaking-fixture';
+    const tabId = 't.0';
+    const payload = progressPayload({
+      parts: [{ part_key: 'freestyle' }], requiredPracticeCount: 1, assignmentCode, documentId, independent,
+      links: [{ kind: 'practice', slot: 1, status: 'accepted', question_count: complete[0].questionCount }],
+    });
+    const row = { document_id: documentId, tab_id: tabId, assignment_code: assignmentCode, payload, last_text: '', last_link: '' };
+    const cell = elements => ({ content: [{ paragraph: { elements } }] });
+    const heading = cell([{ textRun: { content: 'TÌNH TRẠNG NỘP BÀI SPEAKING\n' } }]);
+    const document = elements => ({
+      documentId, revisionId: 'fixture-revision', tabs: [{ tabProperties: { tabId },
+        documentTab: { body: { content: [
+          { paragraph: { elements: [{ textRun: { content: assignmentCode + '\n' } }] } },
+          { table: { tableRows: [{ tableCells: [heading] }, { tableCells: [cell(elements)] }] } },
+        ] } },
+      }],
+    });
+    const before = document([{ startIndex: 100, endIndex: 101, textRun: { content: '\n' } }]);
+    const plan = planProgressWrite(before, row);
+    assert.equal(plan.revisionId, 'fixture-revision');
+    assert.equal(plan.requests.filter(r => r.insertText).length, 1);
+    const inserted = plan.requests.find(r => r.insertText).insertText;
+    const hyperlink = plan.requests.find(r => r.updateTextStyle?.textStyle?.link).updateTextStyle;
+    assert.equal(inserted.location.tabId, tabId);
+    assert.equal(hyperlink.range.tabId, tabId);
+    assert.equal(hyperlink.textStyle.link.url, payload.link);
+    assert.equal(new URL(payload.link).searchParams.get('documentId'), documentId);
+    assert.match(inserted.text, /Bổ trợ 1: đã xác nhận/);
+    const linkStart = hyperlink.range.startIndex - inserted.location.index;
+    const linkEnd = hyperlink.range.endIndex - inserted.location.index;
+    const run = (from, to, textStyle) => ({ startIndex: 100 + from, endIndex: 100 + to,
+      textRun: { content: (inserted.text + '\n').slice(from, to), textStyle } });
+    const readBack = document([
+      run(0, linkStart), run(linkStart, linkEnd, { link: hyperlink.textStyle.link }), run(linkEnd, inserted.text.length + 1),
+    ]);
+    assert.equal(verifyProgressWrite(readBack, row), true);
+    assert.equal(planProgressWrite(readBack, row).requests.length, 0);
+    assert.throws(() => planProgressWrite({ ...before, documentId: 'wrong-doc' }, row), /DOC_IDENTITY_MISMATCH/);
+  }
   assert.deepEqual(warn.mock.calls.map(call => JSON.parse(call.arguments[0])), [{
     event: 'speaking_evidence_validation_failed', version: 2, jobId: 'practice-fixture',
     linkId: 'fixture-link', part: 'practice_1', jobAttempt: 0, field: 'questionText',
     reason: 'practice_question_shape_unverified', messagePosition: 5,
     code: 'PRACTICE_QUESTION_UNVERIFIED', responseAttempt: 1,
   }]);
+});
+
+
+test('general checks request a bounded correction for the wrong speaker position', async t => {
+  const chat = [
+    {role:'assistant',text:'What do you do on weekends?'},
+    {role:'user',text:'I try to stay active on weekends.'},
+    {role:'assistant',text:'Please mention which activity.'},
+    {role:'user',text:'I go hiking on Saturdays to stay active.'},
+  ];
+  const calls = [];
+  const observed = [];
+  const valid = {questionMessage:1, questionText:'@m1.s1',answerMessage:2,answerQuote:'@m2.s1',
+    feedbackMessage:3,repeatMessage:4,repeatQuote:'@m4.s1'};
+  t.mock.method(globalThis,'fetch',async (_url, options) => {
+    const {prompt}=JSON.parse(options.body);
+    calls.push(prompt);
+    const value=calls.length===1 ? {...valid,feedbackMessage:4} : valid;
+    return Response.json({text:JSON.stringify(bindFixtureReferences({confidence:.95,completed:[value]},prompt))});
+  });
+  const outcome=await withSpeakingEvidenceDiagnostics(d=>observed.push(d),()=>checkSubmission({
+    section:'freestyle',url,minimum:1,
+  },{readShare:async()=>({messages:chat})}));
+  assert.equal(outcome.kind,'pass');
+  assert.equal(calls.length,2);
+  assert.match(calls[1],/feedbackMessage/);
+  assert.equal(observed[0].field,'feedbackMessage');
+  assert.equal(observed[0].messagePosition,4);
+});
+
+
+test('a supported IELTS instruction starts a turn but a response to the next numbered question does not finish it', async t => {
+  for (const switchQuestion of [false,true]) {
+    await t.test(switchQuestion?'another question':'same question', async () => {
+      const chat = [
+        {role:'assistant',text:switchQuestion?'What is your hometown like?':'Tell me about your hometown.'},
+        {role:'user',text:'I live near the river.'},
+        {role:'assistant',text:switchQuestion?'Good. Add a reason.\n### Question 2 – Travel\nWhere do you go on holiday?':'Please explain why you like living there.'},
+        {role:'user',text:switchQuestion?'I usually go to the coast in July.':'I live near the river and like the quiet walking paths.'},
+      ];
+      const prompts=[];
+      const full={confidence:.95,matched:true,completed:true,questionMessage:1,questionText:'@m1.s1',
+        answerMessage:2,answerQuote:'@m2.s1',feedbackMessage:3,repeatMessage:4,repeatQuote:'@m4.s1'};
+      const outcome=await analyzePracticeConversation(chat,'Mô tả nơi ở',async (_url, options)=>{
+        const {prompt}=JSON.parse(options.body);
+        prompts.push(prompt);
+        const reply=prompts.length===1?full:{confidence:.95,matched:true,completed:false};
+        return Response.json({text:JSON.stringify(bindFixtureReferences(reply,prompt))});
+      });
+      assert.equal(outcome.completed,!switchQuestion);
+      assert.equal(prompts.length,switchQuestion?2:1);
+      if(switchQuestion)assert.match(prompts[1],/PRACTICE_QUESTION_CHANGED/);
+    });
+  }
 });
