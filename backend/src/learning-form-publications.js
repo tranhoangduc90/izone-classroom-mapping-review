@@ -191,8 +191,10 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
       try{results.push({...target,ok:true,delivery:await deliver(target)});}
       catch(error){
         const known=error instanceof FormAuthoringError||['CLASS_STATUS_UNAVAILABLE','CLASS_NOT_ONGOING'].includes(error.code);
+        const answerIssues=known&&['DRAFT_ANSWER_REQUIRED','DRAFT_IMPORT_REVIEW_REQUIRED'].includes(error.code)?error.issues:null;
         results.push({...target,ok:false,error:known?error.code:'DELIVERY_FAILED',
-          message:known?error.message:'Chưa giao được đích này. Thử lại sẽ đối chiếu mã thao tác cũ.',status:known?error.httpStatus:500});
+          message:known?error.message:'Chưa giao được đích này. Thử lại sẽ đối chiếu mã thao tác cũ.',status:known?error.httpStatus:500,
+          ...(answerIssues?.length?{issues:answerIssues}:{})});
       }
     }
     return {status:results.every(r=>r.ok)?'success':results.some(r=>r.ok)?'partial':'failure',results};
@@ -220,7 +222,10 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
         }
         if(draft.revision!==expectedRevision||draft.content_hash!==expectedHash)
           throw fail('DRAFT_STALE','Bài đã thay đổi. Mở lại Giao bài để kiểm đáp án bản mới.');
-        if(draft.status==='published')throw fail('DRAFT_ALREADY_PUBLISHED','Bài đã xuất bản. Mở lại Giao bài để dùng bản đã xuất bản.');
+        const frozen=draft.draft_scope==='personal'&&(await database.query(
+          'SELECT 1 FROM learning.form_publication WHERE source_draft_id=$1 OR form_version_id::text=$2 LIMIT 1',
+          [draft.id,draft.public_definition.formVersionId])).rowCount;
+        if(draft.status==='published'||frozen)throw fail('DRAFT_ALREADY_PUBLISHED','Bài đã xuất bản. Mở lại Giao bài để dùng bản đã xuất bản.');
         validateAuthoringPayload({definition:draft.public_definition,gradingKey:draft.private_definition,requireAnswers:true});
         const definition=structuredClone(draft.public_definition),gradingKey=structuredClone(draft.private_definition);
         if(sha256(stableStringify({definition,gradingKey}))!==draft.content_hash)
