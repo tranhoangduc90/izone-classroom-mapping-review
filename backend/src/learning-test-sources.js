@@ -1,3 +1,4 @@
+import { learningTestSlugPattern, learningTestSlugSqlPattern } from './learning-test-slugs.js';
 // Dữ liệu nhận vào: ID lớp đã qua kiểm quyền từ API Progress Log.
 // Việc chính: liệt kê bài Test có thể ghép trước khi có điểm, kèm dấu hiệu đã có roster/kết quả trong lớp.
 // Kết quả: giảng viên xác nhận đúng bài Test cho từng buổi; không đọc điểm hay bài làm.
@@ -32,7 +33,7 @@ SELECT definition.slug AS test_slug, definition.title, definition.version,
 FROM assessment.test_definition AS definition
 LEFT JOIN counted ON counted.test_slug = definition.slug
 LEFT JOIN rostered ON rostered.test_slug = definition.slug
-WHERE (definition.slug LIKE 'term-test-%' OR definition.slug LIKE 'mini-test-%')
+WHERE definition.slug ~ '${learningTestSlugSqlPattern}'
   AND (definition.is_active = true OR counted.test_slug IS NOT NULL OR rostered.test_slug IS NOT NULL)
 ORDER BY CASE WHEN counted.test_slug IS NOT NULL THEN 0
     WHEN rostered.test_slug IS NOT NULL THEN 1 ELSE 2 END,
@@ -52,7 +53,7 @@ export function createLearningTestSourceReader({ pool }) {
       const count = Number(row.students_with_result);
       const version = Number(row.version);
       const latest = row.latest_result_at == null ? null : new Date(row.latest_result_at);
-      if (!/^(?:term-test-[1-9]\d*|mini-test-[a-z0-9-]+)$/u.test(String(row.test_slug))
+      if (!learningTestSlugPattern.test(String(row.test_slug))
         || !Number.isInteger(count) || count < 0
         || !Number.isInteger(version) || version < 1
         || !['result', 'roster', 'definition_only'].includes(row.class_evidence)
