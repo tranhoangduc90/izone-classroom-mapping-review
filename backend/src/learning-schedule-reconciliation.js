@@ -1,3 +1,5 @@
+import { isNonTeachingScheduleStatus } from './learning-schedule-plan.js';
+
 // Nhận bản chốt, lịch ERP và đích điểm danh đã giữ. Giữ số buổi theo ID,
 // cập nhật giờ/ngày hiện hành theo cùng ID, giữ bài làm và lịch sử Portal.
 export function reconcileJourneySchedule(view, schedule, confirmedDates = [], bindings = [], previousSchedule = null) {
@@ -18,7 +20,7 @@ export function reconcileJourneySchedule(view, schedule, confirmedDates = [], bi
       if (schedule.ambiguous) reason = 'ambiguous';
       else if (!current) reason = 'session_missing';
       else if (binding?.review_required) reason = 'attendance_review';
-      else if (current.statusCode === 2) reason = 'cancelled';
+      else if (isNonTeachingScheduleStatus(current.statusCode)) reason = 'cancelled';
       else if (prior?.erpSessionId && prior.erpSessionId !== id) reason = 'binding_conflict';
       status = reason ? 'needs_review' : 'connected';
       if (reason) changes.push({ sessionNumber: session.sessionNumber, reason,

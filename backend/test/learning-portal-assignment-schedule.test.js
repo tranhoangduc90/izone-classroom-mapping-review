@@ -3,6 +3,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { applyPortalSubmissionWindow } from '../src/learning-portal-window.js';
+import { canRefreshBoundSchedule } from '../src/learning-schedule-identity.js';
 import { createPortalAssignmentScheduleReader, assignmentPortalSchedule, portalAssignmentTargets } from '../src/learning-portal-assignment-schedule.js';
 
 const tokenUrl = 'https://accounts.izone.edu.vn/realms/izone/protocol/openid-connect/token';
@@ -110,9 +112,33 @@ test('a reader without credentials sends no request', async () => {
 test('Portal-first only offers ordinals before an unknown status that could change the ordering',()=>{
   const slot=(id,date,statusCode)=>({erpSessionId:id,date,statusCode,startsAt:date+' 18:30:00',endsAt:date+' 21:00:00'});
   const raw={classId:'1001',sessions:[
-    slot('201','2026-11-26',0),slot('202','2026-11-27',4),slot('203','2026-11-29',0)]};
+    slot('201','2026-11-26',0),slot('202','2026-11-27',99),slot('203','2026-11-29',0)]};
   assert.deepEqual(portalAssignmentTargets(assignmentPortalSchedule('1001',raw)),[]);
   const newSchedule=assignmentPortalSchedule('1001',raw,{portalFirst:true});
   assert.equal(newSchedule.ambiguous,true);
   assert.deepEqual(portalAssignmentTargets(newSchedule).map(item=>[item.erpSessionId,item.erpSessionNumber]),[['201',1]]);
+});
+
+
+test('Portal holiday has no ordinal and keeps the next teaching session writable', () => {
+  const slot = (id, date, statusCode) => ({ erpSessionId: id, date, statusCode,
+    startsAt: date + ' 18:30:00', endsAt: date + ' 21:00:00' });
+  const before = [slot('201','2026-11-26',1), slot('203','2026-11-29',0)];
+  const raw = { classId: '1001', sessions: [before[0], slot('202','2026-11-27',4), before[1]] };
+  const schedule = assignmentPortalSchedule('1001', raw, { portalFirst: true });
+  assert.equal(schedule.ambiguous, false);
+  assert.deepEqual(portalAssignmentTargets(schedule).map(slot => [slot.erpSessionId, slot.erpSessionNumber]),
+    [['201', 1], ['203', 2]]);
+  assert.equal(schedule.sessions[1].erpSessionNumber, null);
+  assert.equal(JSON.parse(schedule.attendanceFingerprint)[1][1][3], 4);
+  const window = { serverNow: '2026-11-29T12:00:00Z', reason: null };
+  assert.equal(applyPortalSubmissionWindow(window, schedule, '203').canSubmit, true);
+  const holiday = applyPortalSubmissionWindow(window, schedule, '202');
+  assert.equal(holiday.canSubmit, false);
+  assert.equal(holiday.portalSession.status, 'cancelled');
+  const old = assignmentPortalSchedule('1001', { classId: '1001', sessions: before });
+  assert.equal(canRefreshBoundSchedule({ targetSessionId: '203', scheduleFingerprint: old.attendanceFingerprint },
+    { targetSessionId: '203', scheduleFingerprint: schedule.attendanceFingerprint }), true);
+  assert.equal(canRefreshBoundSchedule({ targetSessionId: '202', scheduleFingerprint: schedule.attendanceFingerprint },
+    { targetSessionId: '202', scheduleFingerprint: schedule.attendanceFingerprint }), false);
 });

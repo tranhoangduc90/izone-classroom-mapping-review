@@ -13,6 +13,15 @@ export function isScheduleStart(value) {
   return Number.isFinite(timestamp)&&new Date(timestamp).toISOString().slice(0,19)===utc;
 }
 
+// Portal labels 4 as HOLIDAY. Keep it in the source fingerprint, without a lesson ordinal.
+export function isNonTeachingScheduleStatus(status) {
+  return status === 2 || status === 4;
+}
+
+export function isKnownScheduleStatus(status) {
+  return status === 0 || status === 1 || isNonTeachingScheduleStatus(status);
+}
+
 export function decorateSchedule(classId, schedule, confirmedDates = []) {
   const ids = new Set(), starts = new Set();
   const confirmed = new Map(confirmedDates.filter(s => s.erpSessionId).map(s => [s.erpSessionId, s.sessionNumber]));
@@ -20,7 +29,7 @@ export function decorateSchedule(classId, schedule, confirmedDates = []) {
   for (const s of schedule.sessions) {
     const validTime = isScheduleStart(s.startsAt);
     if (ids.has(s.erpSessionId) || ([0, 1].includes(s.statusCode) && starts.has(s.startsAt))
-      || !/^[1-9]\d*$/.test(s.erpSessionId) || ![0, 1, 2].includes(s.statusCode) || !validTime) ambiguous = true;
+      || !/^[1-9]\d*$/.test(s.erpSessionId) || !isKnownScheduleStatus(s.statusCode) || !validTime) ambiguous = true;
     ids.add(s.erpSessionId);
     if ([0, 1].includes(s.statusCode)) starts.add(s.startsAt);
   }
