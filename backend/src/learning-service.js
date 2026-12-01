@@ -9,7 +9,7 @@ import {canRefreshBoundSchedule,currentConfirmedDates} from './learning-schedule
 import { lockSubmissionAssignment, readSubmissionWindow, refreshSubmissionDeadline, submissionWindowFromRow } from './learning-submission-deadline.js';
 import { buildQuestionAnalytics, fetchQuestionAnalyticsSql, fetchQuestionResponsesSql,
   fetchQuestionAnalyticsWithCheckpointsSql, fetchQuestionResponsesWithCheckpointsSql,
-  fetchQuestionAnalyticsWithDraftsSql, fetchQuestionResponsesWithDraftsSql } from './learning-question-analytics.js';
+  fetchQuestionAnalyticsWithDraftsSql, fetchQuestionResponsesWithDraftsSql, fetchQuestionResponsesWithDisplayRevisionSql } from './learning-question-analytics.js';
 import {applyPortalSubmissionWindow} from './learning-portal-window.js';
 import {legacyPortalDelivery,pinLegacyPortalDelivery} from './learning-legacy-portal-delivery.js';
 import { buildCourseOverview, fetchCourseOverviewSql, fetchCourseSessionDetailSql, readCourseCurrentRoster, readPortalRosterSources, rosterIsVerified } from './learning-course-overview.js';
@@ -703,7 +703,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       });
     },
 
-    async saveDraft({ attemptToken, revision, definitionHash, responses: inputResponses, includeTelemetry = false }) {
+    async saveDraft({ attemptToken, revision, definitionHash, responses: inputResponses, includeTelemetry = false, displayTimingClassIds = [] }) {
       const responses = parseResponses(inputResponses);
       const responseHash = sha256(stableStringify(responses));
       return withTransaction(pool, async client => {
@@ -727,11 +727,25 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         if (saved.rowCount !== 1) {
           throw new LearningError('STALE_DRAFT', 'Một bản mới hơn đã được lưu; trang sẽ tải lại draft mới.', 409);
         }
+        let analyticsRevision;
+        if (includeTelemetry && displayTimingClassIds.includes(context.class_id) &&
+            Number(context.draft_revision) !== Number(saved.rows[0].draft_revision)) {
+          await client.query('SAVEPOINT draft_display_timing');
+          try {
+            // The trigger owns this assignment revision until commit. Match the same transaction.
+            const {rows} = await client.query(`SELECT revision::text FROM learning.assignment_live_revision
+              WHERE assignment_id=$1::uuid AND transaction_id=txid_current()`, [context.assignment_id]);
+            analyticsRevision = rows[0]?.revision;
+          } catch {
+            await client.query('ROLLBACK TO SAVEPOINT draft_display_timing');
+          }
+        }
         return {
           revision: Number(saved.rows[0].draft_revision),
           hash: saved.rows[0].draft_hash,
           savedAt: saved.rows[0].draft_updated_at,
-          ...(includeTelemetry ? { telemetry:{ assignmentId:context.assignment_id, attemptId:context.attempt_id } } : {})
+          ...(includeTelemetry ? { telemetry:{ assignmentId:context.assignment_id, attemptId:context.attempt_id,
+            ...(analyticsRevision ? {analyticsRevision} : {}) } } : {})
         };
       });
     },
@@ -1720,7 +1734,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         sessionComment:cell.sessionComment||null};
     },
 
-    async getQuestionAnalytics({assignmentId, reviewer, summaryOnly = false, itemVersionId = null, submittedParts = false, draftAnalytics = false}) {
+    async getQuestionAnalytics({assignmentId, reviewer, summaryOnly = false, itemVersionId = null, submittedParts = false, draftAnalytics = false, displayTimingClassIds = []}) {
       const access = await pool.query(authorizeLearningJourneyPlanAssignmentSql,
         [assignmentId,reviewer.email,reviewer.canAccessAllClasses]);
       assertSingleRow(access,'ASSIGNMENT_ACCESS_DENIED','Không tìm thấy phiếu trong phạm vi được cấp quyền.',404);
@@ -1733,7 +1747,9 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       const version = asObject(definition.rows[0].public_definition);
       const item = itemVersionId && version.blocks.flatMap(block => block.items).find(question => question.itemVersionId === itemVersionId);
       if (itemVersionId && !item) throw new LearningError('QUESTION_NOT_FOUND','Câu hỏi không thuộc phiên bản phiếu này.',404);
-      const detailSql = includeDrafts ? fetchQuestionResponsesWithDraftsSql
+      const includeDisplayRevision = includeDrafts && displayTimingClassIds.includes(classId);
+      const detailSql = includeDisplayRevision ? fetchQuestionResponsesWithDisplayRevisionSql
+        : includeDrafts ? fetchQuestionResponsesWithDraftsSql
         : includeCheckpoints ? fetchQuestionResponsesWithCheckpointsSql : fetchQuestionResponsesSql;
       const summarySql = includeDrafts ? fetchQuestionAnalyticsWithDraftsSql
         : includeCheckpoints ? fetchQuestionAnalyticsWithCheckpointsSql : fetchQuestionAnalyticsSql;
@@ -1750,7 +1766,9 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       }
       if (!item) return analytics;
       return {assignmentId, classId:String(access.rows[0].class_id), sessionNumber:Number(definition.rows[0].session_number),
-        formVersionId:analytics.formVersionId, capturedAt:analytics.capturedAt, ...analytics.items[0]};
+        formVersionId:analytics.formVersionId, capturedAt:analytics.capturedAt,
+        ...(includeDisplayRevision && students.rows[0]?.displayRevision ? {displayRevision:students.rows[0].displayRevision} : {}),
+        ...analytics.items[0]};
     },
 
     async getTeacherDashboard({ assignmentId, reviewer }) {

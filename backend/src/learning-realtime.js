@@ -18,7 +18,7 @@ export function createLearningLiveUpdates({pool,service,revalidate,assignmentRea
     if(access.rowCount!==1) throw new LearningError('ASSIGNMENT_ACCESS_DENIED','Phiếu không thuộc phạm vi được cấp quyền.',404);
     if(rollout&&!rollout.has(String(access.rows[0].class_id)))throw new LearningError('LIVE_UPDATES_UNAVAILABLE','Lớp đang dùng nhịp cập nhật hiện hành.',503);
     const classId=String(access.rows[0].class_id);
-    return {reviewer:actor,checkpointAnalytics:checkpointAnalyticsClassIds.includes(classId),
+    return {reviewer:actor,classId,checkpointAnalytics:checkpointAnalyticsClassIds.includes(classId),
       draftAnalytics:draftAnalyticsClassIds.includes(classId)};
   }
   async function revisions(ids) {
@@ -28,7 +28,7 @@ export function createLearningLiveUpdates({pool,service,revalidate,assignmentRea
       WHERE assignment.id=ANY($1::uuid[])`,[ids]);
     return new Map(rows.rows.map(row=>[row.assignment_id,row.revision]));
   }
-  async function read({assignmentId,reviewer,after='0',force=false,view='full',submittedParts=false,draftAnalytics=false}) {
+  async function read({assignmentId,reviewer,after='0',force=false,view='full',submittedParts=false,draftAnalytics=false,displayTimingClassIds=[]}) {
     const database=await pool.connect();
     try{
     await database.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='8s'");
@@ -58,6 +58,7 @@ export function createLearningLiveUpdates({pool,service,revalidate,assignmentRea
     const allStudents=full||refs.includes(ZERO);
     const payload={assignmentId,revision,generatedAt:new Date().toISOString(),full,changes:visibleChanges};
     const jobs=[];
+    if(includeDrafts && displayTimingClassIds.includes(access.classId))payload.displayTimingEnabled=true;
     if(scopes.has('dashboard'))jobs.push(()=>reader.getTeacherDashboard({assignmentId,reviewer}).then(value=>{payload.dashboard=value;}));
     if(scopes.has('drafts'))jobs.push(()=>reader.getTeacherLiveDrafts({assignmentId,reviewer,studentRefs:allStudents?null:[...new Set(refs)]})
       .then(value=>{payload.live={...value,partial:!allStudents};}));
