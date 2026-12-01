@@ -1,6 +1,6 @@
 import {applyPortalSubmissionWindow} from './learning-portal-window.js';
 import { readFile } from 'node:fs/promises';
-import { decorateSchedule, isScheduleStart } from './learning-schedule-plan.js';
+import { decorateSchedule, isKnownScheduleStatus, isNonTeachingScheduleStatus, isScheduleStart } from './learning-schedule-plan.js';
 
 const normalizeTime = value => typeof value === 'string' ? value.replace('T', ' ') : '';
 const portalBase = 'https://gateway.izone.edu.vn/portal/v1/course-classes/';
@@ -129,7 +129,7 @@ export function assignmentPortalSchedule(classId, raw, {portalFirst=false} = {})
     let unsafe=unordered;
     schedule.sessions=schedule.sessions.map(slot=>{
       if(countsById.get(slot.erpSessionId)>1||!(/^[1-9]\d*$/u.test(slot.erpSessionId))
-        ||[0,1].includes(slot.statusCode)&&countsByStart.get(slot.startsAt)>1||![0,1,2].includes(slot.statusCode))
+        ||[0,1].includes(slot.statusCode)&&countsByStart.get(slot.startsAt)>1||!isKnownScheduleStatus(slot.statusCode))
         unsafe=true;
       return {...slot,proposalEligible:!unsafe&&[0,1].includes(slot.statusCode)};
     });
@@ -181,7 +181,7 @@ export function portalCalendar(schedule, planDates = [], booked = []) {
     stale:schedule.scheduleStale===true,entries:[...distinct.values()].map(slot=>({
       id:slot.erpSessionId,sessionNumber:slot.proposalEligible?slot.erpSessionNumber:null,startsAt:slot.startsAt,
       date:slot.date,status:occurrences.get(slot.erpSessionId)>1?'needs_review':
-        slot.statusCode===2?'cancelled':slot.proposalEligible?'active':'needs_review'
+        isNonTeachingScheduleStatus(slot.statusCode)?'cancelled':slot.proposalEligible?'active':'needs_review'
     }))};
 }
 
@@ -199,7 +199,7 @@ export function projectPortalJourney(view, schedule, planDates, booked, today, {
     const storedStart=binding?.stored_starts_at?.slice(11)||session.sessionStartTime;
     const needsReview=Boolean(binding?.portal_target_conflict);
     const confirmed=latest?.proposalEligible&&!needsReview;
-    const cancelled=latest?.statusCode===2&&!needsReview;
+    const cancelled=isNonTeachingScheduleStatus(latest?.statusCode)&&!needsReview;
     // Keep action keys scoped to the stored lesson, including when its current Portal number has changed.
     linked.add(id);
     return { ...session, erpSessionId:id, portalSessionNumber:confirmed?latest.erpSessionNumber:null,
