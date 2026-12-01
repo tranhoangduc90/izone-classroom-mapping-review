@@ -232,6 +232,9 @@ test('bản thử tự tạo từ ba kiểu phiếu, cô lập giảng viên và
     assert.equal(expired.body.error, 'DEMO_RUN_EXPIRED');
     await request(app).post('/api/learning/student/course-journey').set(demoHeaders)
       .send({ accessToken }).expect(404);
+    await request(app).post('/api/learning/student/course-journey').set(demoHeaders)
+      .send({ publicToken: first.body.run.publicToken, studentRef, identityConfirmed: true,
+        includeSkills: true }).expect(404);
 
     await request(app).post('/api/demo/runs/draft').set(demoHeaders)
       .send({ source: catalog.get(sourceTokenA) }).expect(404);

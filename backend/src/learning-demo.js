@@ -339,12 +339,20 @@ export function createLearningDemoApp({ pool, fetchSource, allowedOrigin, grantS
   });
   app.post('/api/learning/student/course-journey', async (req, res, next) => {
     const accessToken = String(req.body?.accessToken || '');
-    if (!/^[A-Za-z0-9_-]{32,200}$/.test(accessToken)) return next();
+    const publicToken = String(req.body?.publicToken || '');
+    const hasAccessToken = /^[A-Za-z0-9_-]{32,200}$/.test(accessToken);
+    const hasPublicToken = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(publicToken);
+    if (hasAccessToken === hasPublicToken) return next();
     try {
-      const active = await pool.query(`SELECT 1 FROM learning.student_progress_access AS access
-        JOIN learning_demo.run AS run ON run.class_id = access.erp_course_class_id
-        WHERE access.token_hash = $1 AND run.reset_at IS NULL AND run.expires_at > now()`,
-      [sha256(accessToken)]);
+      const active = hasAccessToken
+        ? await pool.query(`SELECT 1 FROM learning.student_progress_access AS access
+            JOIN learning_demo.run AS run ON run.class_id = access.erp_course_class_id
+            WHERE access.token_hash = $1 AND run.reset_at IS NULL AND run.expires_at > now()`,
+          [sha256(accessToken)])
+        : await pool.query(`SELECT 1 FROM learning.form_assignment AS assignment
+            JOIN learning_demo.run AS run ON run.assignment_id = assignment.id
+            WHERE assignment.public_token = $1::uuid AND run.reset_at IS NULL AND run.expires_at > now()`,
+          [publicToken]);
       if (active.rowCount !== 1) return res.status(404).json({ ok: false, error: 'DEMO_RUN_EXPIRED',
         message: 'Lượt thử đã được đặt lại hoặc hết hạn.' });
       return next();
