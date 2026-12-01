@@ -1,3 +1,4 @@
+import { learningTestSlugPattern } from './learning-test-slugs.js';
 import {createLearningAssignmentRoster} from './learning-assignment-roster.js';
 import {classIdsForRosterRefresh,createIntradayClassRoster,readIntradayRoster,readIntradayRosterClassIds} from './learning-intraday-class-roster.js';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -117,7 +118,7 @@ const teacherJourneyPlanSchema = z.object({
   testSessionNumbers: z.array(z.number().int().min(1).max(100)).max(100),
   testSources: z.array(z.object({
     sessionNumber: z.number().int().min(1).max(100),
-    testSlug: z.string().regex(/^(?:term-test-[1-9]\d*|mini-test-[a-z0-9-]+)$/)
+    testSlug: z.string().regex(learningTestSlugPattern)
   }).strict()).max(100).optional(),
   sessionDates: z.array(z.object({
     sessionNumber: z.number().int().min(1).max(100),

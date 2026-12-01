@@ -1,7 +1,8 @@
+import { learningTermSlugPattern } from './learning-test-slugs.js';
 // Phiên giảng viên chỉ đọc kết quả đúng lớp/người/bản đang được cấp quyền.
 import {z} from 'zod';
 import {LearningError} from './learning-service.js';
-const schema=z.object({classId:z.string().regex(/^[1-9]\d{0,18}$/u),studentRef:z.string().uuid(),testSlug:z.string().regex(/^term-test-[1-9]\d*$/u),resultRef:z.string().regex(/^[0-9a-f]{64}$/u)}).strict();
+const schema=z.object({classId:z.string().regex(/^[1-9]\d{0,18}$/u),studentRef:z.string().uuid(),testSlug:z.string().regex(learningTermSlugPattern),resultRef:z.string().regex(/^[0-9a-f]{64}$/u)}).strict();
 export function registerTeacherWritingResultRoutes(router,{authenticate,service,testResultReader,classRead=actor=>actor}){
  router.post('/teacher/writing-test-result',authenticate,(req,res,next)=>Promise.resolve().then(async()=>{
   const parsed=schema.safeParse(req.body);if(!parsed.success)throw new LearningError('INVALID_WRITING_RESULT','Thông tin kết quả chưa hợp lệ.',400);

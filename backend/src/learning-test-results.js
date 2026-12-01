@@ -1,3 +1,4 @@
+import { learningTermSlugPattern, learningTestSlugPattern, learningTestSlugSqlPattern } from './learning-test-slugs.js';
 // Dữ liệu nhận vào: lớp, học viên và các mã bài Test đã được giảng viên ghép vào buổi.
 // Việc chính: nối định danh học viên với kho bài thi và lấy bản hoàn tất mới nhất.
 // Kết quả: chỉ điểm tóm tắt Listening/Reading; Writing chỉ hiện khi bản chấm cuối đã sẵn sàng.
@@ -6,7 +7,7 @@ import {createHash} from 'node:crypto';
 const identitySql = `WITH requested AS (
   SELECT DISTINCT slug AS test_slug FROM assessment.test_definition
   WHERE ($3::text[] IS NULL OR slug = ANY($3::text[]))
-    AND slug ~ '^(term-test-[1-9][0-9]*|mini-test-[a-z0-9-]+)$'
+    AND slug ~ '${learningTestSlugSqlPattern}'
 ), candidate_identity AS (
   SELECT requested.test_slug, roster.erp_student_contact_id
   FROM requested
@@ -151,7 +152,7 @@ export function createLearningTestResultReader({ pool }) {
     if (!/^\d{1,19}$/u.test(classId)
       || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(studentRef)
       || testSlugs!==null&&(!Array.isArray(testSlugs) || testSlugs.length > 100
-      || testSlugs.some(slug => !/^(?:term-test-[1-9]\d*|mini-test-[a-z0-9-]+)$/u.test(slug)))) {
+      || testSlugs.some(slug => !learningTestSlugPattern.test(slug)))) {
       throw new Error('TEST_RESULT_INPUT_INVALID');
     }
     if (testSlugs?.length===0) return [];
@@ -159,14 +160,14 @@ export function createLearningTestResultReader({ pool }) {
     if (!Array.isArray(result.rows) || result.rows.length > (testSlugs?.length??100)) {
       throw new Error('TEST_RESULT_RESPONSE_INVALID');
     }
-    const allowed = new Set(testSlugs||result.rows.map(row=>row.test_slug).filter(slug=>/^(?:term-test-[1-9]\d*|mini-test-[a-z0-9-]+)$/u.test(slug)));
+    const allowed = new Set(testSlugs||result.rows.map(row=>row.test_slug).filter(slug=>learningTestSlugPattern.test(slug)));
     return result.rows.map(row => decodeTestResult(row, allowed));
   };
   reader.readStudent=({classId,studentRef})=>reader({classId,studentRef});
   // Chỉ được gọi sau khi service đã xác minh Journey. Không trả token attempt và không tạo/chấm lại bài.
   reader.readWriting=async({classId,studentRef,testSlug,resultRef:expected})=>{
     if(!/^\d{1,19}$/u.test(String(classId))||!isUuid(studentRef)
-      ||!/^term-test-[1-9]\d*$/u.test(testSlug)||!/^[0-9a-f]{64}$/u.test(expected||''))throw Error('TEST_RESULT_INPUT_INVALID');
+      ||!learningTermSlugPattern.test(testSlug)||!/^[0-9a-f]{64}$/u.test(expected||''))throw Error('TEST_RESULT_INPUT_INVALID');
     const query=identitySql+`, selected AS (
       SELECT attempt.* FROM unique_identity AS identity
       JOIN assessment.term_test_attempt AS attempt ON attempt.test_slug=identity.test_slug
@@ -208,7 +209,7 @@ export function createLearningTestResultReader({ pool }) {
       || new Set(studentRefs).size !== studentRefs.length
       || studentRefs.some(ref => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(ref))
       || testSlugs!==null&&(!Array.isArray(testSlugs) || testSlugs.length > 100
-      || testSlugs.some(slug => !/^(?:term-test-[1-9]\d*|mini-test-[a-z0-9-]+)$/u.test(slug)))) {
+      || testSlugs.some(slug => !learningTestSlugPattern.test(slug)))) {
       throw new Error('TEST_RESULT_INPUT_INVALID');
     }
     if (!studentRefs.length || testSlugs?.length===0) return [];
@@ -226,7 +227,7 @@ export function createLearningTestResultReader({ pool }) {
       const identity = `${row.student_ref}:${row.test_slug}`;
       if (!allowed.has(row.student_ref) || seen.has(identity)) throw new Error('TEST_RESULT_ROW_INVALID');
       seen.add(identity);
-      const slugs=testSlugs||response.rows.map(r=>r.test_slug).filter(slug=>/^(?:term-test-[1-9]\d*|mini-test-[a-z0-9-]+)$/u.test(slug));
+      const slugs=testSlugs||response.rows.map(r=>r.test_slug).filter(slug=>learningTestSlugPattern.test(slug));
       results.push({ studentRef: row.student_ref, result: decodeTestResult(row, new Set(slugs)) });
     }
     return results;

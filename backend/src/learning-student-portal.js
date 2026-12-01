@@ -1,10 +1,11 @@
+import { learningTermSlugPattern } from './learning-test-slugs.js';
 // Cổng học viên tự chọn lớp/tên đã được giao phiếu. Mọi tuyến chỉ đọc, không tạo attempt hoặc cấp token làm bài thi.
 import {z} from 'zod';
 import {LearningError} from './learning-service.js';
 const uuid=z.string().uuid();
 const identity=[z.object({accessToken:z.string().regex(/^[A-Za-z0-9_-]{32,200}$/u)}),
   z.object({publicToken:uuid,studentRef:uuid,identityConfirmed:z.literal(true)})];
-const writingSchema=z.union(identity.map(schema=>schema.extend({testSlug:z.string().regex(/^term-test-[1-9]\d*$/u),
+const writingSchema=z.union(identity.map(schema=>schema.extend({testSlug:z.string().regex(learningTermSlugPattern),
   resultRef:z.string().regex(/^[0-9a-f]{64}$/u)}).strict()));
 const contextSchema=z.object({classId:z.string().regex(/^[1-9]\d{0,18}$/u)}).strict();
 const eligible=`assignment.status IN ('published','closed') AND assignment.erp_course_class_id>0
