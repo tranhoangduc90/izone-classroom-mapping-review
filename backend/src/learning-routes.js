@@ -20,6 +20,7 @@ import {createFrontendReleaseReader} from './learning-frontend-release.js';
 import {withAssignmentOrigins} from './learning-assignment-origin.js';
 import {createLearningPortalTestReader} from './learning-portal-tests.js';
 import {createLearningLiveUpdates} from './learning-realtime.js';
+import {registerDraftDisplayTimings, draftDisplayReadTiming} from './learning-draft-display-timings.js';
 import {registerTeacherWritingResultRoutes} from './learning-teacher-writing.js';
 import {registerStudentPortalRoutes} from './learning-student-portal.js';
 
@@ -231,10 +232,11 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   portalFirstCourses=process.env.LEARNING_PORTAL_FIRST_COURSES||'',
   testSourceReader = null, testResultReader = null, portalTestReader = null, demoSourceSecret = '', logger = null,
   journeyCommentsEnabled=false,progressLinkKeys={},progressLinkKeyVersion='v1',
-  realtimeEnabled=false,realtimeStreamEnabled=true,realtimeClassIds=null,revalidate=null,checkpointAnalyticsClassIds=[],draftAnalyticsClassIds=[],
+  realtimeEnabled=false,realtimeStreamEnabled=true,realtimeClassIds=null,revalidate=null,checkpointAnalyticsClassIds=[],draftAnalyticsClassIds=[],draftDisplayTimingClassIds=[],
   sharedRevisionCatalog=process.env.LEARNING_SHARED_REVISION_CATALOG==='true',
   sharedEditingEnabled=sharedRevisionCatalog&&process.env.LEARNING_SHARED_EDITING!=='false' }) {
   const router = express.Router();
+  const displayTimingClassIds = logger?.info ? draftDisplayTimingClassIds.filter(id=>draftAnalyticsClassIds.includes(id)) : [];
   const authenticate=classPolicy?((req,res,next)=>sharedAuthenticate(req,res,error=>{
     if(error)return next(error);
     Promise.resolve(classPolicy.reviewer(req.reviewer)).then(actor=>{req.reviewer=actor;next();},next);
@@ -525,10 +527,12 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     res.set('Cache-Control','no-store');return res.json({ok:true,attempt:await service.startAttempt({...input,resumeOnly:true})});
   }));
 
+  registerDraftDisplayTimings({router,pool,authenticate,assignmentRead,displayTimingClassIds,logger});
+
   router.patch('/attempts/draft', draftLimiter, asyncRoute(async (req, res) => {
     const input = parseOrReply(draftSchema, req.body, res, 'INVALID_DRAFT');
     if (!input) return;
-    const {telemetry,...draft} = await service.saveDraft({...input,includeTelemetry:!!logger?.info});
+    const {telemetry,...draft} = await service.saveDraft({...input,includeTelemetry:!!logger?.info,displayTimingClassIds});
     if(telemetry)res.on('finish',()=>{
       try {logger.info(JSON.stringify({type:'progress_log_draft_ack',schemaVersion:1,status:res.statusCode,
         ...telemetry,draftRevision:draft.revision,serverOccurredAt:new Date().toISOString()}));}
@@ -670,16 +674,20 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   }));
 
   router.get('/teacher/assignments/:assignmentId/live-updates',authenticate,asyncRoute(async(req,res)=>{
+    const requestAtMs = Date.now();
     const path=parseOrReply(z.object({assignmentId:uuidSchema}).strict(),req.params,res,'INVALID_ASSIGNMENT');if(!path)return;
     const input=parseOrReply(z.object({after:z.string().regex(/^\d{1,18}$/).default('0'),force:z.enum(['0','1']).default('0'),
       view:z.enum(['full','overview','roster']).default('full'),submittedParts:z.literal('1').optional(),draftAnalytics:z.literal('1').optional()}).strict(),req.query,res,'INVALID_LIVE_REVISION');if(!input)return;
     res.set('Cache-Control','no-store');
     const update=await liveUpdates.read({...path,reviewer:req.reviewer,after:input.after,force:input.force==='1',
-      view:input.view,submittedParts:input.submittedParts==='1',draftAnalytics:input.draftAnalytics==='1'});
+      view:input.view,submittedParts:input.submittedParts==='1',draftAnalytics:input.draftAnalytics==='1',displayTimingClassIds});
     if(update.analytics?.parts)res.locals.submittedPartRead={assignmentId:path.assignmentId,
       analyticsRevision:update.revision,analyticsAfter:input.after,analyticsSubmitted:update.analytics.submittedCount,
       ...(update.analytics.draftAnalytics?{analyticsDrafts:true,analyticsDraftAnswers:update.analytics.items.reduce((total,item)=>total+item.counts.draftAnswered,0)}:{})};
-    return res.json({ok:true,update});
+    const {displayTimingEnabled,...payload} = update;
+    const displayTiming = displayTimingEnabled && payload.analytics
+      ? draftDisplayReadTiming(logger,{assignmentId:path.assignmentId,revision:payload.revision,screen:'overview',requestAtMs}) : undefined;
+    return res.json({ok:true,update:{...payload,...(displayTiming ? {displayTiming} : {})}});
   }));
   router.get('/teacher/assignments/:assignmentId/events',authenticate,asyncRoute(async(req,res)=>{
     const path=parseOrReply(z.object({assignmentId:uuidSchema}).strict(),req.params,res,'INVALID_ASSIGNMENT');if(!path)return;
@@ -1027,12 +1035,15 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   }));
 
   router.get('/teacher/assignments/:assignmentId/question-analytics/:itemVersionId/responses', authenticate, asyncRoute(async (req,res) => {
+    const requestAtMs = Date.now();
     res.set('Cache-Control','no-store');
     const input=parseOrReply(z.object({assignmentId:uuidSchema,itemVersionId:uuidSchema}).strict(),req.params,res,'INVALID_QUESTION');
     if (!input) return;
     const reviewer=await assignmentRead(req.reviewer,input.assignmentId);
-    const detail=await service.getQuestionAnalytics({...input,reviewer,submittedParts:req.query.submittedParts==='1',draftAnalytics:req.query.draftAnalytics==='1'});
-    const body=JSON.stringify({ok:true,detail});
+    const {displayRevision,...detail}=await service.getQuestionAnalytics({...input,reviewer,
+      submittedParts:req.query.submittedParts==='1',draftAnalytics:req.query.draftAnalytics==='1',displayTimingClassIds});
+    const displayTiming = displayRevision ? draftDisplayReadTiming(logger,{...input,revision:displayRevision,screen:'question',requestAtMs}) : undefined;
+    const body=JSON.stringify({ok:true,detail,...(displayTiming ? {displayTiming} : {})});
     res.locals.questionResponses={rowCount:detail.students.length,responseBytes:Buffer.byteLength(body)};
     return res.type('json').send(body);
   }));

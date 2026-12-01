@@ -127,7 +127,7 @@ function itemsInSubmittedBlocks(definition, checkpoints) {
   return definition.blocks.filter(block => checkpoints.has(block.blockId)).flatMap(block => block.items);
 }
 
-function questionAnalyticsSql(singleItem, includeCheckpoints = false, includeDrafts = false) {
+function questionAnalyticsSql(singleItem, includeCheckpoints = false, includeDrafts = false, includeDisplayRevision = false) {
   const target = singleItem ? ' AND response.item_version_id = $2::uuid' : '';
   const gradeTarget = singleItem ? ' AND result.item_version_id = $2::uuid' : '';
   const responses = singleItem ? 'jsonb_build_object($2::uuid::text, submission.response_payload -> $2::uuid::text, COALESCE($3::text, $2::uuid::text), submission.response_payload -> COALESCE($3::text, $2::uuid::text))' : 'submission.response_payload';
@@ -148,6 +148,8 @@ LEFT JOIN learning.attempt AS draft ON draft.id = status.attempt_id
   AND draft.form_version_id = assignment.form_version_id
   AND draft.status = 'active' AND draft.draft_revision > 0
   AND submission.id IS NULL` : '';
+  const revision = includeDisplayRevision ? `,
+  (SELECT live.revision::text FROM learning.assignment_live_revision live WHERE live.assignment_id = $1::uuid) AS "displayRevision"` : '';
   return `SELECT
   status.student_ref::text AS "studentRef", status.student_name_snapshot AS name,
   status.display_discriminator AS discriminator,
@@ -158,7 +160,7 @@ LEFT JOIN learning.attempt AS draft ON draft.id = status.attempt_id
     WHERE response.submission_id = submission.id${target}), '[]'::jsonb) AS "responseItems",
   COALESCE((SELECT jsonb_agg(jsonb_build_object('itemVersionId', result.item_version_id::text,
     'verdict', result.verdict)) FROM learning.grading_result_item AS result
-    WHERE result.grading_run_id = grading.id${gradeTarget}), '[]'::jsonb) AS "gradingItems"${checkpoints}${draftColumn}
+    WHERE result.grading_run_id = grading.id${gradeTarget}), '[]'::jsonb) AS "gradingItems"${checkpoints}${draftColumn}${revision}
 FROM learning.assignment_student_status AS status
 JOIN learning.form_assignment AS assignment ON assignment.id = status.assignment_id
 LEFT JOIN learning.submission AS submission ON submission.id = status.submission_id
@@ -181,3 +183,4 @@ export const fetchQuestionAnalyticsWithCheckpointsSql = questionAnalyticsSql(fal
 export const fetchQuestionResponsesWithCheckpointsSql = questionAnalyticsSql(true, true);
 export const fetchQuestionAnalyticsWithDraftsSql = questionAnalyticsSql(false, true, true);
 export const fetchQuestionResponsesWithDraftsSql = questionAnalyticsSql(true, true, true);
+export const fetchQuestionResponsesWithDisplayRevisionSql = questionAnalyticsSql(true, true, true, true);

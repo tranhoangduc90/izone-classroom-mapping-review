@@ -1373,6 +1373,7 @@ export function createApp({
       realtimeClassIds:config.learningRealtimeClassIds,
       checkpointAnalyticsClassIds:config.learningCheckpointAnalyticsClassIds,
       draftAnalyticsClassIds:config.learningDraftAnalyticsClassIds,
+      draftDisplayTimingClassIds:config.learningDraftDisplayTimingClassIds,
       revalidate:auth.revalidate,
       journeyCommentsEnabled:config.learningJourneyCommentsEnabled,
       progressLinkKeys:config.learningProgressLinkKeys,progressLinkKeyVersion:config.learningProgressLinkKeyVersion,
