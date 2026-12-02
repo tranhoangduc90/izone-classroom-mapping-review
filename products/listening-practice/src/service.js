@@ -25,12 +25,13 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
  }
  const teacherUrl=id=>`${pageBase}teacher.html#submission=${id}`;
  async function binding(db,{token,entryToken,bindingId,history=false}){
-  const params=[token?hash(token):entryToken?hash(entryToken):bindingId];
+  const params=[token?hash(token):entryToken?hash(entryToken):bindingId,CODE];
   const where=token?'b.id=(SELECT binding_id FROM listening_practice.student_session WHERE token_hash=$1 AND expires_at>now())'
    :entryToken?'b.entry_hash=$1':'b.id=$1';
-  const rows=(await db.query(`SELECT b.*,a.class_id,a.class_code,a.status AS assignment_status,a.content_id,
+  const rows=(await db.query(`SELECT b.*,a.class_id,a.class_code,CASE WHEN shared.status='closed' THEN 'closed' ELSE a.status END AS assignment_status,a.content_id,
    c.code,c.version,c.definition,c.answer_key,c.explanations FROM listening_practice.binding b
    JOIN listening_practice.assignment a ON a.id=b.assignment_id JOIN listening_practice.content c ON c.id=a.content_id
+   LEFT JOIN listening_practice.shared_lesson shared ON shared.code=$2 AND shared.content_id=c.id
    WHERE ${where}`,params)).rows;
   if(rows.length!==1)fail('UNAUTHORIZED','Link hoặc phiên bài Reading không còn hợp lệ.',401);
   const b=rows[0];b.member=await context.student(b.class_id,b.student_ref);
@@ -197,7 +198,10 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
    const content=await sharedContent(db,input.code,{lock:true});
    const assignment=(await db.query(`INSERT INTO listening_practice.assignment(id,class_id,class_code,content_id,status)
     VALUES($1,$2,$3,$4,'open') ON CONFLICT(class_id,content_id) DO UPDATE SET class_code=EXCLUDED.class_code
-    WHERE listening_practice.assignment.source_course_id IS NULL AND listening_practice.assignment.status='open' RETURNING id`,[uuid(),input.classId,input.classCode,content.id])).rows[0];
+    WHERE listening_practice.assignment.status='open' AND (
+      listening_practice.assignment.source_course_id IS NULL OR ($5
+       AND listening_practice.assignment.source_course_id=$6 AND listening_practice.assignment.source_work_id=$7))
+    RETURNING id`,[uuid(),input.classId,input.classCode,content.id,input.code===CODE,input.courseId,input.courseWorkId])).rows[0];
    if(!assignment)fail('ASSIGNMENT_CONFLICT','Bài đang dùng đường Homework riêng hoặc đã đóng.');
    const bound=(await db.query(`INSERT INTO listening_practice.binding(id,assignment_id,student_ref,document_id,tab_id,entry_hash,owner_proof)
     VALUES($1,$2,$3,NULL,NULL,$4,$5) ON CONFLICT(assignment_id,student_ref) DO UPDATE SET student_ref=EXCLUDED.student_ref

@@ -20,7 +20,11 @@ const body=d=>d.tabs[0].childTabs[0].documentTab.body.content;
 test('Legacy MCQ CTA: eligibility checks class, pinned content and exact Classroom copy without creating work',async()=>{
  let verified=0,writes=0;
  const make=(classes,content=[{id:'content-fixture'}],verify=async()=>{verified++;})=>createCtaRegistrar({
-  pool:{query:async(sql,args)=>{assert.deepEqual(args,[CODE,'fixture-v1']);return {rows:content};}},
+  pool:{query:async(sql,args)=>{
+   if(sql.includes('WHERE b.document_id=$1')){assert.deepEqual(args,[event.doc_id]);return {rows:[]};}
+   if(sql.includes('FROM listening_practice.shared_lesson')){assert.deepEqual(args,[CODE]);return {rows:[]};}
+   assert.deepEqual(args,[CODE,'fixture-v1']);return {rows:content};
+  }},
   context:{classes:async()=>classes},service:{},docs:{read:async()=>document(),write:async()=>{writes++;}},
   verifyClassroomCopy:verify,contentVersion:'fixture-v1',resolveOwner:async()=>{throw Error('must not resolve owner during check');}
  });

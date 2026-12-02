@@ -54,9 +54,16 @@ export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publi
   // Mã hiển thị trong Docs quyết định bài; hyperlink cũ không được dùng để chọn buổi.
   const authoredCodes=documentParagraphs(document).filter(p=>authoredLesson(p.text)).map(p=>p.text);
   if(authoredCodes.length>1)fail('CTA_SCOPE_AMBIGUOUS','Có nhiều mã Listening mới trong tài liệu.');
-  const selectedCode=authoredCodes[0]||code,shared=Boolean(authoredLesson(selectedCode));
+  const selectedCode=authoredCodes[0]||code;
   const target=findListeningCta(document,selectedCode);
   if(!target)return{documentId:event.doc_id,status:'not_applicable',code};
+  // Keep published personal links on replay. Unbound Buổi 8 copies use the shared catalog.
+  const authored=Boolean(authoredLesson(selectedCode));
+  const old=authored?[]:(await pool.query(`SELECT b.entry_hash,j.payload FROM listening_practice.binding b
+   JOIN listening_practice.doc_job j ON j.binding_id=b.id AND j.kind='cta' AND j.sequence=0 WHERE b.document_id=$1`,[event.doc_id])).rows;
+  if(old.length>1)fail('CTA_BINDING_AMBIGUOUS','Có nhiều link cho cùng tài liệu.');
+  const shared=authored||(selectedCode===CODE&&!old.length&&Boolean((await pool.query(
+   'SELECT 1 FROM listening_practice.shared_lesson WHERE code=$1',[selectedCode])).rows.length));
   const checkOpen=async()=>{
    if(!shared){
     const classes=await context.classes();
@@ -105,9 +112,6 @@ export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publi
    }while(true);
    fail('CTA_PENDING','CTA chung đang chờ ghi; thử lại cùng sự kiện để kiểm kết quả.',503);
   }
-  const old=(await pool.query(`SELECT b.entry_hash,j.payload FROM listening_practice.binding b
-   JOIN listening_practice.doc_job j ON j.binding_id=b.id AND j.kind='cta' AND j.sequence=0 WHERE b.document_id=$1`,[event.doc_id])).rows;
-  if(old.length>1)fail('CTA_BINDING_AMBIGUOUS','Có nhiều link cho cùng tài liệu.');
   let entryToken=createHmac('sha256',entryKey).update(JSON.stringify([code,event.doc_id,event.classroom_course_id,event.coursework_id,event.submission_id,event.student_id])).digest('base64url');
   if(old.length){
    const previous=new URL(old[0].payload.url);
