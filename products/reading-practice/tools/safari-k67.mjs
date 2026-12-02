@@ -103,9 +103,10 @@ try {
   const opened=await webdriver('/session',{capabilities:{alwaysMatch:{browserName:'safari'}}});
   sessionId=opened.sessionId;
   const {browserName,browserVersion,platformName}=opened.capabilities;
-  assert.equal(browserName,'safari');
+  assert.equal(browserName.toLowerCase(),'safari');
   assert.match(platformName,/mac/i);
   assert.ok(browserVersion);
+  console.log(`Safari WebDriver is ready: ${browserName} ${browserVersion} on ${platformName}`);
   await session('/window/rect',{width:1250,height:840});
   await session('/url',{url:fixture.entryUrl});
   await choose('#class-select',fixture.classes[0].id);
