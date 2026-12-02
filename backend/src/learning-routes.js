@@ -12,6 +12,7 @@ import { createLearningDemoGrant,createLearningDraftDemoGrant,createLearningLibr
 import {createLearningFormDraftService} from './learning-form-drafts.js';
 import {sharedCourseCapabilities} from './learning-shared-course-policy.js';
 import {AUTHORING_TYPES,FormAuthoringError} from './learning-form-authoring.js';
+import {createLearningPeerLibrary} from './learning-peer-library.js';
 import {createProgressLinkCipher} from './learning-journey-comments.js';
 import {createLearningAssignmentManagement} from './learning-assignment-management.js';
 import {createLearningFormLibrary} from './learning-form-library.js';
@@ -250,13 +251,13 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   }:revalidate;
   // Quan sát đường đọc/ghi mới bằng metadata; không ghi email, query, body, key hoặc token.
   router.use((req,res,next)=>{
-    if(logger?.info&&/^\/teacher\/(erp-schedule|assignment-sessions|journey-plan|form-drafts|form-library|form-publications|form-catalog|classes\/|assignments\/|session-comments|student-progress-links)/u.test(req.path)) {
+    if(logger?.info&&/^\/teacher\/(erp-schedule|assignment-sessions|journey-plan|form-drafts|form-library|peer-library|form-publications|form-catalog|classes\/|assignments\/|session-comments|student-progress-links)/u.test(req.path)) {
       const started=performance.now(),correlation=randomUUID();
       res.on('finish',()=>{
         try {logger.info(JSON.stringify({type:'progress_log_operation',correlation,
           operation:typeof req.route?.path==='string'?req.route.path:'teacher_request',method:req.method,
           status:res.statusCode,...res.locals.classDraftDelivery,...res.locals.sharedDraft,...res.locals.questionResponses,
-          ...res.locals.submittedPartRead,durationMs:Math.round(performance.now()-started),serverOccurredAt:new Date().toISOString()}));}
+          ...res.locals.submittedPartRead,...res.locals.peerLibrary,durationMs:Math.round(performance.now()-started),serverOccurredAt:new Date().toISOString()}));}
         catch { /* Lỗi logger không được làm hỏng nộp bài hoặc mutation đã commit. */ }
       });
     }
@@ -366,6 +367,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     portalFirstForClass,portalWindowForClass,sharedRevisionCatalog,sharedEditingEnabled});
   const management=createLearningAssignmentManagement({pool});
   const formLibrary=createLearningFormLibrary({pool,drafts,sharedRevisionCatalog,sharedEditingEnabled});
+  const peerLibrary=createLearningPeerLibrary({pool});
   const liveUpdates=createLearningLiveUpdates({pool,service,revalidate:refreshReviewer,assignmentRead,enabled:realtimeEnabled,streamEnabled:realtimeStreamEnabled,classIds:realtimeClassIds,checkpointAnalyticsClassIds,draftAnalyticsClassIds,logger});
   router.liveUpdates=liveUpdates;
   const coarseLimiter = rateLimit({
@@ -800,6 +802,36 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
       closesAt:z.string().datetime({offset:true}).optional(),expectedRevision:z.number().int().nonnegative(),operationId:uuidSchema}).strict(),req.body,res,'INVALID_MANAGEMENT');if(!input)return;
     res.set('Cache-Control','no-store');return res.json({ok:true,management:await management.change({...path,...input,reviewer:req.reviewer})});
   }));
+  router.use('/teacher/peer-library',(_req,res,next)=>{res.set('Cache-Control','no-store');next();});
+  const peerLibraryPath=z.object({source:z.string().transform(value=>value.split(':'))
+    .pipe(z.tuple([z.enum(['draft','entry']),uuidSchema]))}).strict();
+  router.get('/teacher/peer-library',authenticate,asyncRoute(async(req,res)=>{
+    const input=parseOrReply(z.object({courseCode:z.enum(['56','67']).optional(),
+      ownerId:z.string().regex(/^[a-f0-9]{32}$/u).optional(),query:z.string().trim().max(120).optional(),
+      offset:z.coerce.number().int().min(0).max(100000).optional()}).strict(),req.query,res,'INVALID_PEER_LIBRARY_QUERY');
+    if(!input)return;
+    res.locals.peerLibrary={courseCode:input.courseCode||'all'};
+    return res.json({ok:true,...await peerLibrary.list({...input,reviewer:req.reviewer})});
+  }));
+  router.get('/teacher/peer-library/:source',authenticate,asyncRoute(async(req,res)=>{
+    const path=parseOrReply(peerLibraryPath,req.params,res,'INVALID_PEER_LIBRARY_SOURCE');
+    if(!path)return;
+    const [kind,id]=path.source;
+    const entry=await peerLibrary.detail({kind,id,reviewer:req.reviewer});
+    res.locals.peerLibrary={courseCode:entry.courseCode};
+    return res.json({ok:true,entry});
+  }));
+  router.post('/teacher/peer-library/:source/copy',authenticate,asyncRoute(async(req,res)=>{
+    const path=parseOrReply(peerLibraryPath,req.params,res,'INVALID_PEER_LIBRARY_SOURCE');
+    const input=path&&parseOrReply(z.object({operationId:uuidSchema,
+      expectedVersion:z.string().regex(/^[a-f0-9]{64}$/u),title:z.string().trim().min(1).max(120)
+    }).strict(),req.body,res,'INVALID_PEER_LIBRARY_COPY');
+    if(!input)return;
+    const [kind,id]=path.source;
+    const {courseCode,...result}=await peerLibrary.copy({kind,id,...input,reviewer:req.reviewer});
+    res.locals.peerLibrary={courseCode,replayed:result.replayed};
+    return res.status(result.replayed?200:201).json({ok:true,...result});
+  }));
   router.get('/teacher/form-library',authenticate,asyncRoute(async(req,res)=>{
     const input=parseOrReply(z.object({scope:z.enum(['personal','izone']).default('personal'),skill:z.enum(['','listening','reading','speaking','writing']).default('')}).strict(),req.query,res,'INVALID_LIBRARY_QUERY');if(!input)return;
     const shared=input.scope==='izone'?await sharedCourseCapabilities(pool,req.reviewer.email):undefined;
@@ -810,7 +842,8 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
       shared.configuredReviewCourses=rows.map(row=>row.course_code);
     }
     const canManageShared=await isCatalogAdmin(pool,req.reviewer.email);
-    res.set('Cache-Control','no-store');return res.json({ok:true,shared,canManageShared,entries:await formLibrary.list({...input,reviewer:req.reviewer,worksheetHeads:true,canManageShared})});
+    const canBrowsePeerLibrary=input.scope==='izone'&&await peerLibrary.canAccess(req.reviewer);
+    res.set('Cache-Control','no-store');return res.json({ok:true,shared,canManageShared,canBrowsePeerLibrary,entries:await formLibrary.list({...input,reviewer:req.reviewer,worksheetHeads:true,canManageShared})});
   }));
   router.get('/teacher/form-library/:id',authenticate,asyncRoute(async(req,res)=>{
     const input=parseOrReply(z.object({id:uuidSchema}).strict(),req.params,res,'INVALID_LIBRARY_ID');if(!input)return;
