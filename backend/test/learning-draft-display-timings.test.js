@@ -20,6 +20,9 @@ test('draft timing uses exact revision and preserves uncertainty, discarded samp
     read('a','overview','2'),read('b','overview','3'),read('c','question','3'),read('d','question','4'),read('e','question','2'),read('f','overview','1'),
     sample('a','rendered',700,805),sample('a','rendered',700,805),sample('b','rendered',1980,2050),
     sample('c','manual',850,910),sample('d','rendered',600,701),sample('e','rendered',-10,-2),sample('f','rendered',200,300)];
+  const otherAssignment=randomUUID();
+  events.push(...[ack('2'),read('a','overview','2'),sample('a','rendered',700,4000)]
+    .map(event=>({...event,assignmentId:otherAssignment})));
   const result=measureDraftDisplay(events,{assignmentId,sinceMs,untilMs});
   assert.equal(result.distinctDraftAcks,2);
   assert.equal(result.ambiguousAcks,1);
@@ -33,6 +36,17 @@ test('draft timing uses exact revision and preserves uncertainty, discarded samp
   assert.equal(result.surfaces.question.renderedWithoutMatchingAck,1);
   assert.deepEqual(parseEvent('timestamp '+JSON.stringify(events[1])),events[1]);
   assert.equal(parseEvent('truncated log {'),null);
+});
+
+test('lỗi ghi log không chặn phản hồi đọc thống kê nháp',()=>{
+  const assignmentId=randomUUID();
+  const requestAtMs=Date.now()-1;
+  const result=draftDisplayReadTiming({info(){throw new Error('Fixture logger unavailable');}},
+    {assignmentId,screen:'question',revision:'14',requestAtMs});
+  assert.equal(result.revision,'14');
+  assert.equal(result.requestAtMs,requestAtMs);
+  assert.ok(result.responseAtMs>=requestAtMs);
+  assert.match(result.readId,/^[\da-f-]{36}$/u);
 });
 
 test('only authorized teacher assignments in the enabled cohort can record bounded timing metadata',async()=>{

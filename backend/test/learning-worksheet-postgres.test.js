@@ -10,7 +10,7 @@ import {archiveCatalog} from '../src/learning-catalog-archive.js';
 test('Thẻ 22 PostgreSQL role API: hai edit/save đồng thời, một head, publication và assignment bất biến',{timeout:60000},async()=>{
  const f=await postgresFixture({asApplication:true});
  try{
-  for(const file of ['202609160005_publisher_account_lookup.sql','202610010001_progress_log_form_drafts.sql','202610220002_form_library.sql','202610280001_form_publications.sql','202610300001_worksheet_revisions.sql'])await f.pool.query(await readFile(new URL('../ops/learning-migrations/'+file,import.meta.url),'utf8'));
+  for(const file of ['202609160005_publisher_account_lookup.sql','202610010001_progress_log_form_drafts.sql','202610220002_form_library.sql','202610280001_form_publications.sql','202610300001_worksheet_revisions.sql','202611090002_shared_course_drafts.sql'])await f.pool.query(await readFile(new URL('../ops/learning-migrations/'+file,import.meta.url),'utf8'));
   await f.pool.query(`ALTER TABLE mapping.reviewer_account ADD COLUMN role text DEFAULT 'teacher';INSERT INTO mapping.erp_class_membership_snapshot SELECT erp_course_class_id,erp_student_contact_id FROM mapping.student_mapping_review;`);
   const service=createLearningFormDraftService({pool:f.clockPool}),reviewer={email:'teacher@example.test',canAccessAllClasses:false},payload=previewFormImport('type,prompt,skill\nreflection,Nội dung gốc,speaking').payload;payload.definition.courseCode='56';
   const a=await service.create({...payload,classId:'2139',sessionNumber:1,operationId:randomUUID(),reviewer});await service.approve({id:a.id,expectedRevision:1,expectedHash:a.contentHash,reviewer});

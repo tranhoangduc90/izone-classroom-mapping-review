@@ -14,7 +14,7 @@ test('Thẻ 22: sửa nhiều lần vẫn một phiếu, retry/đồng thời kh
  const db=new PGlite();
  try{
   await initializeLearningDemoDatabase(db);
-  for(const file of ['202609160002_learning_api_mapping_schema_usage.sql','202609160005_publisher_account_lookup.sql','202610010001_progress_log_form_drafts.sql','202610220002_form_library.sql','202610280001_form_publications.sql'])
+  for(const file of ['202609160002_learning_api_mapping_schema_usage.sql','202609160005_publisher_account_lookup.sql','202610010001_progress_log_form_drafts.sql','202610220002_form_library.sql','202610280001_form_publications.sql','202611090002_shared_course_drafts.sql'])
    await db.exec(await readFile(new URL('../ops/learning-migrations/'+file,import.meta.url),'utf8'));
   // Cùng ca chạy được trên base để chứng minh lỗi trước sửa; migration chỉ có trên head.
   try{await db.exec(await readFile(new URL('../ops/learning-migrations/202610300001_worksheet_revisions.sql',import.meta.url),'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}
