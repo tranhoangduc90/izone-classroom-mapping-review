@@ -1013,5 +1013,902 @@
         "Loại ý sai đối tượng, sai quan hệ hoặc thiếu căn cứ."
       ]
     }
+  },
+  {
+    "code": "67-practice-reading_c20_t2_full_test",
+    "lesson": 22,
+    "title": "Cambridge IELTS 20 Academic · Test 2 Reading",
+    "sourceLabel": "Cambridge IELTS 20 Academic · Test 2 Reading",
+    "passages": [
+      {
+        "id": "p1",
+        "label": "Passage 1",
+        "title": "Manatees",
+        "start": 1,
+        "end": 13,
+        "paragraphs": [
+          "p1_1",
+          "p1_2",
+          "p1_3",
+          "p1_4",
+          "p1_5",
+          "p1_6",
+          "p1_7",
+          "p1_8",
+          "p1_9"
+        ],
+        "labels": {
+          "p1_1": "1",
+          "p1_2": "2",
+          "p1_3": "3",
+          "p1_4": "4",
+          "p1_5": "5",
+          "p1_6": "6",
+          "p1_7": "7",
+          "p1_8": "8",
+          "p1_9": "9"
+        }
+      },
+      {
+        "id": "p2",
+        "label": "Passage 2",
+        "title": "Procrastination",
+        "start": 14,
+        "end": 26,
+        "paragraphs": [
+          "p2_A",
+          "p2_B",
+          "p2_C",
+          "p2_D",
+          "p2_E",
+          "p2_F"
+        ],
+        "labels": {
+          "p2_A": "A",
+          "p2_B": "B",
+          "p2_C": "C",
+          "p2_D": "D",
+          "p2_E": "E",
+          "p2_F": "F"
+        }
+      },
+      {
+        "id": "p3",
+        "label": "Passage 3",
+        "title": "Invasion of the Robot Umpires",
+        "start": 27,
+        "end": 40,
+        "paragraphs": [
+          "p3_1",
+          "p3_2",
+          "p3_3",
+          "p3_4",
+          "p3_5",
+          "p3_6",
+          "p3_7",
+          "p3_8",
+          "p3_9"
+        ],
+        "labels": {
+          "p3_1": "1",
+          "p3_2": "2",
+          "p3_3": "3",
+          "p3_4": "4",
+          "p3_5": "5",
+          "p3_6": "6",
+          "p3_7": "7",
+          "p3_8": "8",
+          "p3_9": "9"
+        }
+      }
+    ],
+    "paragraphs": [
+      "p1_1",
+      "p1_2",
+      "p1_3",
+      "p1_4",
+      "p1_5",
+      "p1_6",
+      "p1_7",
+      "p1_8",
+      "p1_9",
+      "p2_A",
+      "p2_B",
+      "p2_C",
+      "p2_D",
+      "p2_E",
+      "p2_F",
+      "p3_1",
+      "p3_2",
+      "p3_3",
+      "p3_4",
+      "p3_5",
+      "p3_6",
+      "p3_7",
+      "p3_8",
+      "p3_9"
+    ],
+    "groups": [
+      {
+        "id": "p1_g1",
+        "kind": "summary",
+        "label": "Note completion",
+        "start": 1,
+        "end": 6
+      },
+      {
+        "id": "p1_g2",
+        "kind": "tfng",
+        "label": "True / False / Not Given",
+        "start": 7,
+        "end": 13
+      },
+      {
+        "id": "p2_g1",
+        "kind": "matching",
+        "label": "Matching information",
+        "start": 14,
+        "end": 16
+      },
+      {
+        "id": "p2_g2",
+        "kind": "summary",
+        "label": "Summary completion",
+        "start": 17,
+        "end": 22
+      },
+      {
+        "id": "p2_g3",
+        "kind": "mcq",
+        "label": "Multiple choice",
+        "start": 23,
+        "end": 24
+      },
+      {
+        "id": "p2_g4",
+        "kind": "mcq",
+        "label": "Multiple choice",
+        "start": 25,
+        "end": 26
+      },
+      {
+        "id": "p3_g1",
+        "kind": "ynng",
+        "label": "Yes / No / Not Given",
+        "start": 27,
+        "end": 32
+      },
+      {
+        "id": "p3_g2",
+        "kind": "summary",
+        "label": "Summary completion",
+        "start": 33,
+        "end": 37
+      },
+      {
+        "id": "p3_g3",
+        "kind": "mcq",
+        "label": "Multiple choice",
+        "start": 38,
+        "end": 40
+      }
+    ],
+    "preparationMethods": {
+      "p1_g1": [
+        "Đọc các ý cần tìm, xác định nội dung chính.",
+        "Scan từng đoạn và đối chiếu nghĩa, không chỉ từ giống nhau.",
+        "Chọn đoạn chứa đúng thông tin; kiểm quy định dùng lại chữ cái."
+      ],
+      "p1_g2": [
+        "Đọc nhận định, chú ý từ khóa và từ giới hạn.",
+        "Tìm đủ thông tin tương ứng; thiếu thông tin thì NOT GIVEN.",
+        "Cùng nghĩa chọn TRUE; trái nghĩa chọn FALSE."
+      ],
+      "p2_g1": [
+        "Đọc các ý cần tìm, xác định nội dung chính.",
+        "Scan từng đoạn và đối chiếu nghĩa, không chỉ từ giống nhau.",
+        "Chọn đoạn chứa đúng thông tin; kiểm quy định dùng lại chữ cái."
+      ],
+      "p2_g2": [
+        "Đọc cả summary và dự đoán loại từ.",
+        "Định vị thông tin, đối chiếu cách diễn đạt tương đương.",
+        "Điền đúng giới hạn từ trong đề và kiểm lại câu hoàn chỉnh."
+      ],
+      "p2_g3": [
+        "Đọc yêu cầu và xác định đúng số đáp án cần chọn.",
+        "Định vị thông tin rồi đối chiếu từng phương án.",
+        "Chọn đủ đáp án có căn cứ; không cộng trùng cùng một lựa chọn."
+      ],
+      "p2_g4": [
+        "Đọc yêu cầu và xác định đúng số đáp án cần chọn.",
+        "Định vị thông tin rồi đối chiếu từng phương án.",
+        "Chọn đủ đáp án có căn cứ; không cộng trùng cùng một lựa chọn."
+      ],
+      "p3_g1": [
+        "Đọc nhận định và chú ý từ giới hạn.",
+        "Đối chiếu quan điểm tác giả; thiếu ý tương ứng thì NOT GIVEN.",
+        "Đồng ý chọn YES; trái quan điểm chọn NO."
+      ],
+      "p3_g2": [
+        "Đọc summary và xác định loại từ, quan hệ ý cần điền.",
+        "Định vị thông tin trong bài rồi đối chiếu nghĩa với bank.",
+        "Chọn chữ cái của từ phù hợp và kiểm lại cả câu."
+      ],
+      "p3_g3": [
+        "Đọc câu hỏi, định vị; chưa nhìn lựa chọn.",
+        "Tự nén ý cần tìm rồi mới đối chiếu từng phương án.",
+        "Loại ý sai đối tượng, sai quan hệ hoặc thiếu căn cứ."
+      ]
+    },
+    "totalMs": 3600000
+  },
+  {
+    "code": "67-practice-reading_c20_t4_full_test",
+    "lesson": 24,
+    "title": "Cambridge IELTS 20 Academic · Test 4 Reading",
+    "sourceLabel": "Cambridge IELTS 20 Academic · Test 4 Reading",
+    "passages": [
+      {
+        "id": "p1",
+        "label": "Passage 1",
+        "title": "Georgia O'Keeffe",
+        "start": 1,
+        "end": 13,
+        "paragraphs": [
+          "p1_1",
+          "p1_2",
+          "p1_3",
+          "p1_4",
+          "p1_5",
+          "p1_6",
+          "p1_7",
+          "p1_8",
+          "p1_9",
+          "p1_10",
+          "p1_11"
+        ],
+        "labels": {
+          "p1_1": "1",
+          "p1_2": "2",
+          "p1_3": "3",
+          "p1_4": "4",
+          "p1_5": "5",
+          "p1_6": "6",
+          "p1_7": "7",
+          "p1_8": "8",
+          "p1_9": "9",
+          "p1_10": "10",
+          "p1_11": "11"
+        }
+      },
+      {
+        "id": "p2",
+        "label": "Passage 2",
+        "title": "Adapting to the effects of climate change",
+        "start": 14,
+        "end": 26,
+        "paragraphs": [
+          "p2_A",
+          "p2_B",
+          "p2_C",
+          "p2_D",
+          "p2_E",
+          "p2_F"
+        ],
+        "labels": {
+          "p2_A": "A",
+          "p2_B": "B",
+          "p2_C": "C",
+          "p2_D": "D",
+          "p2_E": "E",
+          "p2_F": "F"
+        }
+      },
+      {
+        "id": "p3",
+        "label": "Passage 3",
+        "title": "A new role for livestock guard dogs",
+        "start": 27,
+        "end": 40,
+        "paragraphs": [
+          "p3_A",
+          "p3_B",
+          "p3_C",
+          "p3_D",
+          "p3_E",
+          "p3_F",
+          "p3_G"
+        ],
+        "labels": {
+          "p3_A": "A",
+          "p3_B": "B",
+          "p3_C": "C",
+          "p3_D": "D",
+          "p3_E": "E",
+          "p3_F": "F",
+          "p3_G": "G"
+        }
+      }
+    ],
+    "paragraphs": [
+      "p1_1",
+      "p1_2",
+      "p1_3",
+      "p1_4",
+      "p1_5",
+      "p1_6",
+      "p1_7",
+      "p1_8",
+      "p1_9",
+      "p1_10",
+      "p1_11",
+      "p2_A",
+      "p2_B",
+      "p2_C",
+      "p2_D",
+      "p2_E",
+      "p2_F",
+      "p3_A",
+      "p3_B",
+      "p3_C",
+      "p3_D",
+      "p3_E",
+      "p3_F",
+      "p3_G"
+    ],
+    "groups": [
+      {
+        "id": "p1_g1",
+        "kind": "summary",
+        "label": "Note completion",
+        "start": 1,
+        "end": 7
+      },
+      {
+        "id": "p1_g2",
+        "kind": "tfng",
+        "label": "True / False / Not Given",
+        "start": 8,
+        "end": 13
+      },
+      {
+        "id": "p2_g1",
+        "kind": "matching",
+        "label": "Matching information",
+        "start": 14,
+        "end": 17
+      },
+      {
+        "id": "p2_g2",
+        "kind": "summary",
+        "label": "Sentence completion",
+        "start": 18,
+        "end": 22
+      },
+      {
+        "id": "p2_g3",
+        "kind": "names",
+        "label": "Matching features",
+        "start": 23,
+        "end": 26
+      },
+      {
+        "id": "p3_g1",
+        "kind": "matching",
+        "label": "Matching information",
+        "start": 27,
+        "end": 31
+      },
+      {
+        "id": "p3_g2",
+        "kind": "names",
+        "label": "Matching features",
+        "start": 32,
+        "end": 36
+      },
+      {
+        "id": "p3_g3",
+        "kind": "summary",
+        "label": "Summary completion",
+        "start": 37,
+        "end": 40
+      }
+    ],
+    "preparationMethods": {
+      "p1_g1": [
+        "Đọc các ý cần tìm, xác định nội dung chính.",
+        "Scan từng đoạn và đối chiếu nghĩa, không chỉ từ giống nhau.",
+        "Chọn đoạn chứa đúng thông tin; kiểm quy định dùng lại chữ cái."
+      ],
+      "p1_g2": [
+        "Đọc nhận định, chú ý từ khóa và từ giới hạn.",
+        "Tìm đủ thông tin tương ứng; thiếu thông tin thì NOT GIVEN.",
+        "Cùng nghĩa chọn TRUE; trái nghĩa chọn FALSE."
+      ],
+      "p2_g1": [
+        "Đọc các ý cần tìm, xác định nội dung chính.",
+        "Scan từng đoạn và đối chiếu nghĩa, không chỉ từ giống nhau.",
+        "Chọn đoạn chứa đúng thông tin; kiểm quy định dùng lại chữ cái."
+      ],
+      "p2_g2": [
+        "Đọc các ý cần tìm, xác định nội dung chính.",
+        "Scan từng đoạn và đối chiếu nghĩa, không chỉ từ giống nhau.",
+        "Chọn đoạn chứa đúng thông tin; kiểm quy định dùng lại chữ cái."
+      ],
+      "p2_g3": [
+        "Nén phát biểu, giữ chi tiết phân biệt để định vị.",
+        "Tìm tên rồi đọc ý quanh tên, tránh nhầm người nói.",
+        "Đối chiếu nghĩa và kiểm quy định dùng lại tên."
+      ],
+      "p3_g1": [
+        "Đọc các ý cần tìm, xác định nội dung chính.",
+        "Scan từng đoạn và đối chiếu nghĩa, không chỉ từ giống nhau.",
+        "Chọn đoạn chứa đúng thông tin; kiểm quy định dùng lại chữ cái."
+      ],
+      "p3_g2": [
+        "Nén phát biểu, giữ chi tiết phân biệt để định vị.",
+        "Tìm tên rồi đọc ý quanh tên, tránh nhầm người nói.",
+        "Đối chiếu nghĩa và kiểm quy định dùng lại tên."
+      ],
+      "p3_g3": [
+        "Đọc cả summary và dự đoán loại từ.",
+        "Định vị thông tin, đối chiếu cách diễn đạt tương đương.",
+        "Điền đúng giới hạn từ trong đề và kiểm lại câu hoàn chỉnh."
+      ]
+    },
+    "totalMs": 3600000
+  },
+  {
+    "code": "67-practice-reading_c19_t3_full_test",
+    "lesson": 27,
+    "title": "Cambridge IELTS 19 Academic · Test 3 Reading",
+    "sourceLabel": "Cambridge IELTS 19 Academic · Test 3 Reading",
+    "passages": [
+      {
+        "id": "p1",
+        "label": "Passage 1",
+        "title": "Archaeologists discover evidence of prehistoric island settlers",
+        "start": 1,
+        "end": 13,
+        "paragraphs": [
+          "p1_1",
+          "p1_2",
+          "p1_3",
+          "p1_4",
+          "p1_5",
+          "p1_6",
+          "p1_7",
+          "p1_8",
+          "p1_9"
+        ],
+        "labels": {
+          "p1_1": "1",
+          "p1_2": "2",
+          "p1_3": "3",
+          "p1_4": "4",
+          "p1_5": "5",
+          "p1_6": "6",
+          "p1_7": "7",
+          "p1_8": "8",
+          "p1_9": "9"
+        }
+      },
+      {
+        "id": "p2",
+        "label": "Passage 2",
+        "title": "The global importance of wetlands",
+        "start": 14,
+        "end": 26,
+        "paragraphs": [
+          "p2_A",
+          "p2_B",
+          "p2_C",
+          "p2_D",
+          "p2_E",
+          "p2_F",
+          "p2_G",
+          "p2_H"
+        ],
+        "labels": {
+          "p2_A": "A",
+          "p2_B": "B",
+          "p2_C": "C",
+          "p2_D": "D",
+          "p2_E": "E",
+          "p2_F": "F",
+          "p2_G": "G",
+          "p2_H": "H"
+        }
+      },
+      {
+        "id": "p3",
+        "label": "Passage 3",
+        "title": "Is the era of artificial speech translation upon us?",
+        "start": 27,
+        "end": 40,
+        "paragraphs": [
+          "p3_1",
+          "p3_2",
+          "p3_3",
+          "p3_4",
+          "p3_5",
+          "p3_6",
+          "p3_7",
+          "p3_8",
+          "p3_9",
+          "p3_10"
+        ],
+        "labels": {
+          "p3_1": "1",
+          "p3_2": "2",
+          "p3_3": "3",
+          "p3_4": "4",
+          "p3_5": "5",
+          "p3_6": "6",
+          "p3_7": "7",
+          "p3_8": "8",
+          "p3_9": "9",
+          "p3_10": "10"
+        }
+      }
+    ],
+    "paragraphs": [
+      "p1_1",
+      "p1_2",
+      "p1_3",
+      "p1_4",
+      "p1_5",
+      "p1_6",
+      "p1_7",
+      "p1_8",
+      "p1_9",
+      "p2_A",
+      "p2_B",
+      "p2_C",
+      "p2_D",
+      "p2_E",
+      "p2_F",
+      "p2_G",
+      "p2_H",
+      "p3_1",
+      "p3_2",
+      "p3_3",
+      "p3_4",
+      "p3_5",
+      "p3_6",
+      "p3_7",
+      "p3_8",
+      "p3_9",
+      "p3_10"
+    ],
+    "groups": [
+      {
+        "id": "p1_g1",
+        "kind": "tfng",
+        "label": "True / False / Not Given",
+        "start": 1,
+        "end": 7
+      },
+      {
+        "id": "p1_g2",
+        "kind": "summary",
+        "label": "Note completion",
+        "start": 8,
+        "end": 13
+      },
+      {
+        "id": "p2_g1",
+        "kind": "matching",
+        "label": "Matching information",
+        "start": 14,
+        "end": 17
+      },
+      {
+        "id": "p2_g2",
+        "kind": "summary",
+        "label": "Sentence completion",
+        "start": 18,
+        "end": 22
+      },
+      {
+        "id": "p2_g3",
+        "kind": "names",
+        "label": "Matching features",
+        "start": 23,
+        "end": 26
+      },
+      {
+        "id": "p3_g1",
+        "kind": "mcq",
+        "label": "Multiple choice",
+        "start": 27,
+        "end": 30
+      },
+      {
+        "id": "p3_g2",
+        "kind": "endings",
+        "label": "Matching sentence endings",
+        "start": 31,
+        "end": 34
+      },
+      {
+        "id": "p3_g3",
+        "kind": "ynng",
+        "label": "Yes / No / Not Given",
+        "start": 35,
+        "end": 40
+      }
+    ],
+    "preparationMethods": {
+      "p1_g1": [
+        "Đọc nhận định, chú ý từ khóa và từ giới hạn.",
+        "Tìm đủ thông tin tương ứng; thiếu thông tin thì NOT GIVEN.",
+        "Cùng nghĩa chọn TRUE; trái nghĩa chọn FALSE."
+      ],
+      "p1_g2": [
+        "Đọc các ý cần tìm, xác định nội dung chính.",
+        "Scan từng đoạn và đối chiếu nghĩa, không chỉ từ giống nhau.",
+        "Chọn đoạn chứa đúng thông tin; kiểm quy định dùng lại chữ cái."
+      ],
+      "p2_g1": [
+        "Đọc các ý cần tìm, xác định nội dung chính.",
+        "Scan từng đoạn và đối chiếu nghĩa, không chỉ từ giống nhau.",
+        "Chọn đoạn chứa đúng thông tin; kiểm quy định dùng lại chữ cái."
+      ],
+      "p2_g2": [
+        "Đọc các ý cần tìm, xác định nội dung chính.",
+        "Scan từng đoạn và đối chiếu nghĩa, không chỉ từ giống nhau.",
+        "Chọn đoạn chứa đúng thông tin; kiểm quy định dùng lại chữ cái."
+      ],
+      "p2_g3": [
+        "Đọc các ý cần tìm, xác định nội dung chính.",
+        "Scan từng đoạn và đối chiếu nghĩa, không chỉ từ giống nhau.",
+        "Chọn đoạn chứa đúng thông tin; kiểm quy định dùng lại chữ cái."
+      ],
+      "p3_g1": [
+        "Đọc câu hỏi, định vị; chưa nhìn lựa chọn.",
+        "Tự nén ý cần tìm rồi mới đối chiếu từng phương án.",
+        "Loại ý sai đối tượng, sai quan hệ hoặc thiếu căn cứ."
+      ],
+      "p3_g2": [
+        "Đọc đầu câu và xác định quan hệ ý cần hoàn thành.",
+        "Định vị đủ thông tin liên quan trước khi chọn vế cuối.",
+        "Đọc lại câu hoàn chỉnh để kiểm nghĩa và ngữ pháp."
+      ],
+      "p3_g3": [
+        "Đọc nhận định và chú ý từ giới hạn.",
+        "Đối chiếu quan điểm tác giả; thiếu ý tương ứng thì NOT GIVEN.",
+        "Đồng ý chọn YES; trái quan điểm chọn NO."
+      ]
+    },
+    "totalMs": 3600000
+  },
+  {
+    "code": "67-practice-reading_c17_t1_full_test",
+    "lesson": 29,
+    "title": "Cambridge IELTS 17 Academic · Test 1 Reading",
+    "sourceLabel": "Cambridge IELTS 17 Academic · Test 1 Reading",
+    "passages": [
+      {
+        "id": "p1",
+        "label": "Passage 1",
+        "title": "The development of the London underground railway",
+        "start": 1,
+        "end": 13,
+        "paragraphs": [
+          "p1_1",
+          "p1_2",
+          "p1_3",
+          "p1_4",
+          "p1_5",
+          "p1_6",
+          "p1_7",
+          "p1_8"
+        ],
+        "labels": {
+          "p1_1": "1",
+          "p1_2": "2",
+          "p1_3": "3",
+          "p1_4": "4",
+          "p1_5": "5",
+          "p1_6": "6",
+          "p1_7": "7",
+          "p1_8": "8"
+        }
+      },
+      {
+        "id": "p2",
+        "label": "Passage 2",
+        "title": "Stadiums: past, present and future",
+        "start": 14,
+        "end": 26,
+        "paragraphs": [
+          "p2_A",
+          "p2_B",
+          "p2_C",
+          "p2_D",
+          "p2_E",
+          "p2_F",
+          "p2_G"
+        ],
+        "labels": {
+          "p2_A": "A",
+          "p2_B": "B",
+          "p2_C": "C",
+          "p2_D": "D",
+          "p2_E": "E",
+          "p2_F": "F",
+          "p2_G": "G"
+        }
+      },
+      {
+        "id": "p3",
+        "label": "Passage 3",
+        "title": "To catch a king",
+        "start": 27,
+        "end": 40,
+        "paragraphs": [
+          "p3_1",
+          "p3_2",
+          "p3_3",
+          "p3_4",
+          "p3_5",
+          "p3_6",
+          "p3_7",
+          "p3_8",
+          "p3_9"
+        ],
+        "labels": {
+          "p3_1": "1",
+          "p3_2": "2",
+          "p3_3": "3",
+          "p3_4": "4",
+          "p3_5": "5",
+          "p3_6": "6",
+          "p3_7": "7",
+          "p3_8": "8",
+          "p3_9": "9"
+        }
+      }
+    ],
+    "paragraphs": [
+      "p1_1",
+      "p1_2",
+      "p1_3",
+      "p1_4",
+      "p1_5",
+      "p1_6",
+      "p1_7",
+      "p1_8",
+      "p2_A",
+      "p2_B",
+      "p2_C",
+      "p2_D",
+      "p2_E",
+      "p2_F",
+      "p2_G",
+      "p3_1",
+      "p3_2",
+      "p3_3",
+      "p3_4",
+      "p3_5",
+      "p3_6",
+      "p3_7",
+      "p3_8",
+      "p3_9"
+    ],
+    "groups": [
+      {
+        "id": "p1_g1",
+        "kind": "summary",
+        "label": "Note completion",
+        "start": 1,
+        "end": 6
+      },
+      {
+        "id": "p1_g2",
+        "kind": "tfng",
+        "label": "True / False / Not Given",
+        "start": 7,
+        "end": 13
+      },
+      {
+        "id": "p2_g1",
+        "kind": "matching",
+        "label": "Matching information",
+        "start": 14,
+        "end": 17
+      },
+      {
+        "id": "p2_g2",
+        "kind": "summary",
+        "label": "Summary completion",
+        "start": 18,
+        "end": 22
+      },
+      {
+        "id": "p2_g3",
+        "kind": "mcq",
+        "label": "Multiple choice — chọn 2",
+        "start": 23,
+        "end": 24
+      },
+      {
+        "id": "p2_g4",
+        "kind": "mcq",
+        "label": "Multiple choice — chọn 2",
+        "start": 25,
+        "end": 26
+      },
+      {
+        "id": "p3_g1",
+        "kind": "summary",
+        "label": "Summary completion",
+        "start": 27,
+        "end": 31
+      },
+      {
+        "id": "p3_g2",
+        "kind": "ynng",
+        "label": "Yes / No / Not Given",
+        "start": 32,
+        "end": 35
+      },
+      {
+        "id": "p3_g3",
+        "kind": "mcq",
+        "label": "Multiple choice",
+        "start": 36,
+        "end": 40
+      }
+    ],
+    "preparationMethods": {
+      "p1_g1": [
+        "Đọc các ý cần tìm, xác định nội dung chính.",
+        "Scan từng đoạn và đối chiếu nghĩa, không chỉ từ giống nhau.",
+        "Chọn đoạn chứa đúng thông tin; kiểm quy định dùng lại chữ cái."
+      ],
+      "p1_g2": [
+        "Đọc nhận định, chú ý từ khóa và từ giới hạn.",
+        "Tìm đủ thông tin tương ứng; thiếu thông tin thì NOT GIVEN.",
+        "Cùng nghĩa chọn TRUE; trái nghĩa chọn FALSE."
+      ],
+      "p2_g1": [
+        "Đọc các ý cần tìm, xác định nội dung chính.",
+        "Scan từng đoạn và đối chiếu nghĩa, không chỉ từ giống nhau.",
+        "Chọn đoạn chứa đúng thông tin; kiểm quy định dùng lại chữ cái."
+      ],
+      "p2_g2": [
+        "Đọc cả summary và dự đoán loại từ.",
+        "Định vị thông tin, đối chiếu cách diễn đạt tương đương.",
+        "Điền đúng giới hạn từ trong đề và kiểm lại câu hoàn chỉnh."
+      ],
+      "p2_g3": [
+        "Đọc yêu cầu và xác định đúng số đáp án cần chọn.",
+        "Định vị thông tin rồi đối chiếu từng phương án.",
+        "Chọn đủ đáp án có căn cứ; không cộng trùng cùng một lựa chọn."
+      ],
+      "p2_g4": [
+        "Đọc yêu cầu và xác định đúng số đáp án cần chọn.",
+        "Định vị thông tin rồi đối chiếu từng phương án.",
+        "Chọn đủ đáp án có căn cứ; không cộng trùng cùng một lựa chọn."
+      ],
+      "p3_g1": [
+        "Đọc summary và xác định loại từ, quan hệ ý cần điền.",
+        "Định vị thông tin trong bài rồi đối chiếu nghĩa với bank.",
+        "Chọn chữ cái của từ phù hợp và kiểm lại cả câu."
+      ],
+      "p3_g2": [
+        "Đọc nhận định và chú ý từ giới hạn.",
+        "Đối chiếu quan điểm tác giả; thiếu ý tương ứng thì NOT GIVEN.",
+        "Đồng ý chọn YES; trái quan điểm chọn NO."
+      ],
+      "p3_g3": [
+        "Đọc câu hỏi, định vị; chưa nhìn lựa chọn.",
+        "Tự nén ý cần tìm rồi mới đối chiếu từng phương án.",
+        "Loại ý sai đối tượng, sai quan hệ hoặc thiếu căn cứ."
+      ]
+    },
+    "totalMs": 3600000
   }
 ]
