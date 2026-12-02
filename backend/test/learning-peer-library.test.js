@@ -74,7 +74,9 @@ test('Kho giảng viên: xem và sao chép K67 vào nháp đúng chủ, giữ ng
       assert.deepEqual(counts,{all:2,'56':1,'67':1});
       assert.equal(entries.length,2);
     }
-    const {entry}=await checked(actor(api.get(path)));
+    const detailResponse=await actor(api.get(path));
+    assert.equal(detailResponse.headers['cache-control'],'no-store');
+    const {entry}=await checked(detailResponse);
     assert.ok(entry.definition.blocks[0].items.length);
     assert.equal(entry.gradingKey,undefined);
     const body={operationId:randomUUID(),expectedVersion:entry.version,title:'Bản của tôi'};
@@ -105,6 +107,27 @@ test('Kho giảng viên: xem và sao chép K67 vào nháp đúng chủ, giữ ng
     await checked(actor(api.post(path+'/copy')).send({...body,title:'Tên khác'}),409);
     const inside=await checked(actor(api.get('/teacher/form-drafts?scope=personal')));
     assert.ok(inside.drafts.some(row=>row.id===draftId));
+
+    const repositoryCounts=async()=>(await pool.query(`SELECT
+      (SELECT count(*)::int FROM learning.form_draft) AS drafts,
+      (SELECT count(*)::int FROM learning.form_worksheet) AS worksheets,
+      (SELECT count(*)::int FROM learning.form_worksheet_revision) AS revisions,
+      (SELECT count(*)::int FROM learning.form_peer_copy) AS receipts`)).rows[0];
+    const beforeInterruptedCopy=await repositoryCounts();
+    const interruptedCopy={...body,operationId:randomUUID(),title:'Bản thử lỗi giữa giao dịch'};
+    await db.exec(`RESET ROLE;
+      CREATE FUNCTION learning.reject_test_copy() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'Fixture failure before writing copy receipt'; END;
+      $$;
+      CREATE TRIGGER reject_test_copy BEFORE INSERT ON learning.form_peer_copy
+        FOR EACH ROW WHEN (NEW.copy_title = 'Bản thử lỗi giữa giao dịch')
+        EXECUTE FUNCTION learning.reject_test_copy();
+      SET ROLE learning_api`);
+    await checked(actor(api.post(path+'/copy')).send(interruptedCopy),500);
+    assert.deepEqual(await repositoryCounts(),beforeInterruptedCopy);
+    await db.exec('RESET ROLE; DROP TRIGGER reject_test_copy ON learning.form_peer_copy; DROP FUNCTION learning.reject_test_copy(); SET ROLE learning_api');
+    assert.ok((await checked(actor(api.post(path+'/copy')).send(interruptedCopy),201)).draftId);
+    assert.deepEqual(await repositoryCounts(),Object.fromEntries(Object.entries(beforeInterruptedCopy).map(([table,count])=>[table,count+1])));
 
     await db.exec(`RESET ROLE;
       INSERT INTO mapping.classroom_course_mapping(erp_course_class_id,erp_class_name_snapshot)
