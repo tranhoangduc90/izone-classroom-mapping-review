@@ -1,0 +1,30 @@
+name: Reading K67 native Safari fixture
+on:
+  push:
+    branches:
+      - codex/2026-12-03--reading67--kiem-safari
+permissions:
+  contents: read
+jobs:
+  safari:
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      READING_PAGES_COMMIT: 1ef5f44afbf59e0b8003101609fded0bf4114653
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: tranhoangduc90/izone-ai-team-pages
+          ref: 1ef5f44afbf59e0b8003101609fded0bf4114653
+          path: pages
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install Reading fixture dependencies
+        run: npm ci --no-audit --no-fund --prefix products/reading-practice
+      - name: Test Reading in native Safari with an isolated synthetic worksheet
+        run: |
+          sudo /usr/bin/safaridriver --enable
+          node products/reading-practice/tools/safari-k67.mjs pages
