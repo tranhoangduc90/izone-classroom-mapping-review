@@ -222,14 +222,16 @@ export function projectPortalJourney(view, schedule, planDates, booked, today, {
     portalSchedule:calendar };
 }
 
-export const reservedPortalStorageNumbersSql = `SELECT session_number,NULL::text AS portal_session_id,true AS fixed
-  FROM learning.form_assignment WHERE erp_course_class_id=$1::bigint
-  UNION ALL SELECT (item->>'sessionNumber')::integer,item->>'erpSessionId',false
+export const reservedPortalStorageNumbersSql = `SELECT assignment.session_number,target.portal_session_id::text,true AS fixed,assignment.status AS assignment_status
+  FROM learning.form_assignment AS assignment
+  LEFT JOIN learning.form_assignment_portal_target AS target ON target.assignment_id=assignment.id
+  WHERE assignment.erp_course_class_id=$1::bigint
+  UNION ALL SELECT (item->>'sessionNumber')::integer,item->>'erpSessionId',false,NULL::text
     FROM learning.class_journey_plan plan, LATERAL jsonb_array_elements(plan.session_dates) item
     WHERE plan.erp_course_class_id=$1::bigint
-  UNION ALL SELECT session_number,NULL,true FROM learning.student_session_comment
+  UNION ALL SELECT session_number,NULL,true,NULL::text FROM learning.student_session_comment
     WHERE erp_course_class_id=$1::bigint
-  UNION ALL SELECT session_number,NULL,true FROM learning.teacher_session_comment_draft
+  UNION ALL SELECT session_number,NULL,true,NULL::text FROM learning.teacher_session_comment_draft
     WHERE erp_course_class_id=$1::bigint`;
 
 export const occupiedPortalTargetsSql = `SELECT a.session_number,target.starts_at AS stored_starts_at,

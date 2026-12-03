@@ -1,3 +1,4 @@
+import { readPortalCommentBindings } from './learning-comment-portal-session.js';
 import {assignmentPortalSchedule,occupiedPortalTargetsSql,portalAssignmentTargets,isPortalAssignmentOccupied}
   from './learning-portal-assignment-schedule.js';
 
@@ -20,6 +21,11 @@ export async function legacyPortalDelivery(database,reader,classId,sessionNumber
   const slot=portalAssignmentTargets(schedule).find(item=>item.erpSessionNumber===Number(sessionNumber));
   if(slot?.erpSessionId!==String(confirmed.erpSessionId)||slot.date!==confirmed.date||slot.startsAt!==prior.startsAt)
     throw fail('ERP_SESSION_REVIEW_REQUIRED','Buổi Portal đã đổi mã, thứ tự hoặc giờ. Hãy chọn lại trong Giao bài.',409);
+  const held=await readPortalCommentBindings(database,classId);
+  if(held.some(binding=>binding.portal_session_id===slot.erpSessionId
+    ?Number(binding.session_number)!==Number(sessionNumber)
+    :Number(binding.session_number)===Number(sessionNumber)))
+    throw fail('ASSIGNMENT_SESSION_CONFLICT','Số lưu của buổi đã được ghim. Hãy mở Giao bài để chọn đúng mã buổi.',409);
   const booked=(await database.query(occupiedPortalTargetsSql,[classId])).rows;
   if(isPortalAssignmentOccupied(booked,slot,true)||booked.some(item=>Number(item.session_number)===Number(sessionNumber)))
     throw fail('ASSIGNMENT_SESSION_CONFLICT','Đích hoặc vị trí lưu đã có phiếu. Hãy mở Giao bài để chọn đúng buổi.',409);

@@ -83,7 +83,8 @@ test('Portal: sau buổi nghỉ, giao vào số hiển thị bị trùng mà v�
     await initializeLearningDemoDatabase(db);
     for(const file of ['202609160002_learning_api_mapping_schema_usage.sql','202609160005_publisher_account_lookup.sql',
       '202610010001_progress_log_form_drafts.sql','202610070001_student_journey_comments.sql','202610220002_form_library.sql',
-      '202610280001_form_publications.sql','202611020001_teacher_comment_drafts.sql','202611040001_form_assignment_portal_target.sql'])
+      '202610280001_form_publications.sql','202611020001_teacher_comment_drafts.sql','202611040001_form_assignment_portal_target.sql',
+      '202612030010_comment_portal_sessions.sql'])
       await db.exec(await readFile(new URL('../ops/learning-migrations/'+file,import.meta.url),'utf8'));
     await db.exec(`INSERT INTO mapping.classroom_course_mapping VALUES (1294,'Lớp thử nghỉ','approved',NULL,NULL);
       INSERT INTO mapping.reviewer_account VALUES('owner@example.test','active');
@@ -95,7 +96,8 @@ test('Portal: sau buổi nghỉ, giao vào số hiển thị bị trùng mà v�
     const row=(id,date)=>({erpSessionId:id,date,startsAt:date+' 18:30:00',endsAt:date+' 21:00:00',statusCode:0});
     const holiday=row('35831','2026-11-23'),following=row('35832','2026-11-26');
     const pool=createPGlitePool(db),options={pool,portalFirstForClass:id=>id===classId,
-      portalAssignmentReader:async()=>({classId,sessions:[holiday,following]})};
+      portalAssignmentReader:async()=>({classId,sessions:[holiday,following]}),
+      journeyCommentsEnabled:true,commentPortalSessionForClass:id=>id===classId};
     const drafts=createLearningFormDraftService(options),learning=createLearningService(options);
     const payload=previewFormImport('type,prompt,skill\nreflection,Phiếu kiểm nghỉ lễ,speaking').payload;
     payload.definition.courseCode='56';
@@ -111,11 +113,20 @@ test('Portal: sau buổi nghỉ, giao vào số hiển thị bị trùng mà v�
     t.mock.timers.setTime(Date.parse('2026-11-26T10:00:00Z'));
     const availability=await learning.getTeacherAssignmentSessions({classId,source:'portal',reviewer});
     assert.deepEqual(availability.sessions.map(({sessionNumber,portalTarget})=>[sessionNumber,portalTarget.id]),[[1,'35832']]);
+    const deliveryPreview=await learning.getCourseOverview({classId,reviewer});
+    const receivingSlot=deliveryPreview.sessions.find(item=>item.erpSessionId===following.erpSessionId);
+    assert.ok(receivingSlot,'A valid Portal lesson is visible before worksheet delivery');
+    assert.equal(receivingSlot.portalSessionNumber,1);
+    const person=deliveryPreview.students[0].studentRef;
+    const note='Nhận xét trước khi giao phiếu';
+    await learning.sendSessionComment({classId,reviewer,studentRef:person,portalSessionId:following.erpSessionId,
+      sessionNumber:receivingSlot.sessionNumber,noteText:note,expectedRevision:0,expectedDraftRevision:0,operationId:randomUUID()});
     const operation={...assignInput,operationId:randomUUID(),targets:[target(following)]};
     const deliveredAfter=await drafts.assignPublication(operation);
     assert.equal(deliveredAfter.status,'success',JSON.stringify(deliveredAfter));
     assert.equal(deliveredAfter.results[0].delivery.sessionNumber,1);
     assert.notEqual(deliveredAfter.results[0].delivery.storageSessionNumber,1);
+    assert.equal(deliveredAfter.results[0].delivery.storageSessionNumber,receivingSlot.sessionNumber);
     assert.equal((await drafts.assignPublication(operation)).results[0].delivery.replayed,true);
     assert.deepEqual((await db.query(`SELECT a.session_number,t.portal_session_id::text
       FROM learning.form_assignment a JOIN learning.form_assignment_portal_target t ON t.assignment_id=a.id
@@ -129,6 +140,7 @@ test('Portal: sau buổi nghỉ, giao vào số hiển thị bị trùng mà v�
     assert.equal(next.portalSessionNumber,1);
     assert.equal(next.sessionStartTime,'18:30:00');
     assert.notEqual(next.sessionNumber,1);
+    assert.equal(overview.students[0].cells.find(cell=>cell.sessionNumber===next.sessionNumber)?.sessionComment?.noteText,note);
     const publicToken=deliveredAfter.results[0].delivery.publicToken;
     const assignment=await learning.getPublicAssignment(publicToken);
     const studentRef=assignment.roster[0].studentRef;

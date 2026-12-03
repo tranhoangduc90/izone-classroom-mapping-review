@@ -1,3 +1,4 @@
+import { readPortalCommentBindings } from './learning-comment-portal-session.js';
 import {readIntradayRosterClassIds} from './learning-intraday-class-roster.js';
 import {lockPortalRosterClass} from './learning-portal-roster-provision.js';
 // Nhận nháp đã duyệt hoặc bản xuất bản; không tạo bài nộp/điểm danh khi xuất bản hay giao.
@@ -102,8 +103,17 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
     const booked=(await database.query(occupiedPortalTargetsSql,[classId])).rows;
     if(isPortalAssignmentOccupied(booked,selected,portalFirst))
       throw fail('ASSIGNMENT_SESSION_CONFLICT','Buổi này đã có phiếu. Hãy chọn buổi khác.');
-    const storage=portalFirst?portalAssignmentStorageNumber(selected,(await database.query(reservedPortalStorageNumbersSql,[classId])).rows)
-      :sessionNumber;
+    let storage=sessionNumber;
+    if(portalFirst) {
+      const bindings=await readPortalCommentBindings(database,classId);
+      const held=bindings.find(row=>row.portal_session_id===selected.erpSessionId);
+      if(held && booked.some(row=>Number(row.session_number)===Number(held.session_number)))
+        throw fail('ASSIGNMENT_SESSION_CONFLICT','Số lưu của buổi đã nối với phiếu khác. Hãy đối chiếu trước khi giao.');
+      storage=held ? Number(held.session_number)
+        :portalAssignmentStorageNumber(selected,[
+          ...(await database.query(reservedPortalStorageNumbersSql,[classId])).rows,...bindings
+        ]);
+    }
     if(storage===null)throw fail('PORTAL_SESSION_STORAGE_EXHAUSTED','Chưa có vị trí lưu an toàn cho buổi Portal này.');
     return {storage,attendanceFingerprint:schedule.attendanceFingerprint};
   }

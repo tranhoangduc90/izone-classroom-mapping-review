@@ -44,9 +44,10 @@ export function createProgressLinkCipher({keys={},activeVersion='v1'}={}) {
   };
 }
 
-export function createJourneyCommentService({pool,ErrorType,cipher}) {
+export function createJourneyCommentService({pool,ErrorType,cipher,
+  commentPortalSessionForClass=()=>false,validatePortalSession}) {
   const fail=(code,message,status=409)=>{throw new ErrorType(code,message,status);};
-  async function authorize(database,input,{session=false}={}) {
+  async function authorize(database,input) {
     const result=await database.query(authorizeLearningJourneyPlanClassSql,
       [input.classId,input.reviewer.email,input.reviewer.canAccessAllClasses]);
     if(result.rowCount!==1) fail('CLASS_ACCESS_DENIED','Lớp không thuộc phạm vi được cấp quyền.',403);
@@ -60,14 +61,26 @@ export function createJourneyCommentService({pool,ErrorType,cipher}) {
       person=historic.rows[0];
     }
     if(!person) fail('JOURNEY_STUDENT_NOT_FOUND','Không tìm thấy học viên trong lớp hoặc lịch sử lớp.',404);
-    if(session) {
-      // Khóa kế hoạch trong lần lưu: thay đổi số buổi phải chờ nhận xét commit/rollback.
-      const plan=await database.query(`SELECT total_sessions FROM learning.class_journey_plan
-        WHERE erp_course_class_id=$1::bigint FOR SHARE`,[input.classId]);
-      if(!plan.rowCount || input.sessionNumber>Number(plan.rows[0].total_sessions))
-        fail('COMMENT_SESSION_NOT_CONFIRMED','Buổi nhận xét phải nằm trong kế hoạch lớp đã xác nhận.');
-    }
     return {...result.rows[0],...person};
+  }
+  async function validateSession(database,input,options) {
+    if(await commentPortalSessionForClass(input.classId)) {
+      await validatePortalSession(database,input,options);
+      return;
+    }
+    // A tab opened before rollback must not use the legacy numeric validation
+    // to write into a Portal-bound lesson. Existing records remain readable.
+    if(input.portalSessionId && validatePortalSession) {
+      if(options?.reserve)
+        fail('COMMENT_PORTAL_SESSION_DISABLED','Nhận xét theo lịch Portal đang tạm dừng. Nội dung đang gõ vẫn được giữ.',503);
+      await validatePortalSession(database,input,{historical:true});
+      return;
+    }
+    // Khóa kế hoạch trong lần lưu: thay đổi số buổi phải chờ nhận xét commit/rollback.
+    const plan=await database.query(`SELECT total_sessions FROM learning.class_journey_plan
+      WHERE erp_course_class_id=$1::bigint FOR SHARE`,[input.classId]);
+    if(!plan.rowCount || input.sessionNumber>Number(plan.rows[0].total_sessions))
+      fail('COMMENT_SESSION_NOT_CONFIRMED','Buổi nhận xét phải nằm trong kế hoạch lớp đã xác nhận.');
   }
   async function lock(database,key) {
     await database.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[key]);
@@ -77,6 +90,8 @@ export function createJourneyCommentService({pool,ErrorType,cipher}) {
       input.expectedRevision??null,input.expectedAccessId??null,input.noteText??null,input.reviewer.email];
     // Không đổi hash của thao tác cũ đã được ghi trước lần nâng cấp này.
     if(input.expectedDraftRevision!==undefined)fields.push(input.expectedDraftRevision);
+    if(input.assignmentId!==undefined||input.portalSessionId!==undefined)
+      fields.push([input.assignmentId??null,input.portalSessionId??null]);
     return hash(JSON.stringify(fields));
   }
   const draftKey=input=>[String(input.reviewer.email).trim().toLowerCase(),input.classId,input.studentRef,input.sessionNumber];
@@ -96,8 +111,9 @@ export function createJourneyCommentService({pool,ErrorType,cipher}) {
   }
   async function getSessionCommentEditor(input) {
     return withTransaction(pool,async db=>{
-      await authorize(db,input,{session:true});
+      await authorize(db,input);
       await lock(db,`comment:${input.classId}:${input.studentRef}:${input.sessionNumber}`);
+      await validateSession(db,input);
       return {classId:String(input.classId),studentRef:input.studentRef,sessionNumber:input.sessionNumber,
         comment:commentView(await readPublished(db,input)),draft:draftView(await readDraft(db,input))};
     });
@@ -106,7 +122,7 @@ export function createJourneyCommentService({pool,ErrorType,cipher}) {
     input={...input,noteText:commentText(input.noteText)};
     const fingerprint=requestHash(input,'draft');
     return withTransaction(pool,async db=>{
-      await authorize(db,input,{session:true});
+      await authorize(db,input);
       await lock(db,`comment:${input.classId}:${input.studentRef}:${input.sessionNumber}`);
       await lock(db,`comment-operation:${input.operationId}`);
       const replay=(await db.query('SELECT * FROM learning.teacher_session_comment_draft_operation WHERE operation_id=$1::uuid',[input.operationId])).rows[0];
@@ -114,6 +130,7 @@ export function createJourneyCommentService({pool,ErrorType,cipher}) {
         if(replay.request_hash!==fingerprint)fail('COMMENT_OPERATION_CONFLICT','Mã thao tác đã được dùng cho nội dung khác.');
         return {...draftView(replay),replayed:true};
       }
+      await validateSession(db,input,{fresh:true,reserve:true});
       const prior=await readDraft(db,input),published=await readPublished(db,input);
       if(Number(prior?.revision||0)!==input.expectedDraftRevision)
         fail('COMMENT_DRAFT_STALE','Nháp đã được cập nhật trên thiết bị khác. Giữ bản đang gõ và tải bản hiện hành trước khi lưu.');
@@ -146,7 +163,7 @@ export function createJourneyCommentService({pool,ErrorType,cipher}) {
     input={...input,noteText:hide?null:text};
     const fingerprint=requestHash(input,hide?'hide':'save');
     return withTransaction(pool,async db=>{
-      await authorize(db,input,{session:true});
+      await authorize(db,input);
       await lock(db,`comment:${input.classId}:${input.studentRef}:${input.sessionNumber}`);
       await lock(db,`comment-operation:${input.operationId}`);
       const replay=await db.query('SELECT * FROM learning.student_session_comment_revision WHERE operation_id=$1::uuid',[input.operationId]);
@@ -155,6 +172,7 @@ export function createJourneyCommentService({pool,ErrorType,cipher}) {
         return {...commentView(replay.rows[0]),replayed:true,...(input.expectedDraftRevision!==undefined?
           {draftRevision:input.expectedDraftRevision?input.expectedDraftRevision+1:0}:{})};
       }
+      await validateSession(db,input,hide?{historical:true}:{fresh:true,reserve:true});
       const key=[input.classId,input.studentRef,input.sessionNumber];
       const prior=(await db.query(`SELECT * FROM learning.student_session_comment WHERE erp_course_class_id=$1::bigint
         AND student_ref=$2::uuid AND session_number=$3`,key)).rows[0];
@@ -254,7 +272,8 @@ export function createJourneyCommentService({pool,ErrorType,cipher}) {
     rotateStudentProgressLink:input=>progressLink(input,'rotate'),
     revokeStudentProgressLink:input=>progressLink(input,'revoke'),
     async getSessionCommentHistory(input) {
-      await authorize(pool,input,{session:true});
+      await authorize(pool,input);
+      await validateSession(pool,input,{historical:true});
       const rows=await pool.query(`SELECT * FROM learning.student_session_comment_revision WHERE erp_course_class_id=$1::bigint
         AND student_ref=$2::uuid AND session_number=$3 ORDER BY revision DESC`,[input.classId,input.studentRef,input.sessionNumber]);
       return rows.rows.map(row=>({...commentView(row),action:row.action}));
