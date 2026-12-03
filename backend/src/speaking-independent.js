@@ -150,6 +150,8 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,pr
     const share=parseSpeakingShareUrl(rawUrl);
     return withTransaction(pool,async db=>{
       const u=await grant(identity,db,true);
+      if (kind==='practice' && u.assignment_code==='67-speaking-ta_vat_gioi_thieu_mieu_ta-clone')
+        fail('PRACTICE_NOT_AVAILABLE','Lượt Homework này chỉ có các phần Speaking chính.',400);
       if (u.status==='submitted' && (kind==='main'||slot!==null)) fail('HOMEWORK_SUBMITTED','Bài đã nộp được giữ nguyên; bạn có thể chọn Luyện thêm.');
       let title=null,min=null;
       if (kind==='main') {

@@ -394,7 +394,7 @@ function documentFixture(documentId='fixture-document',ctaUrl='',assignmentCode=
   ]}}}]};
 }
 
-for (const [lesson, originalCode, parts] of [
+for (const [lesson, originalCode, parts, requiredPracticeCount = 2] of [
   [5, '67-speaking-on_tap_lam_ro_diem_giua', [{ part_key: 'review_clarify_middle', min_questions: 3 }, { part_key: 'freestyle', min_questions: 1 }]],
   [6, code, template.parts],
   [7, '67-speaking-cach_lam_mot_viec', [{ part_key: 'how_to_do', min_questions: 4 }]],
@@ -403,14 +403,23 @@ for (const [lesson, originalCode, parts] of [
     { part_key: 'comparison_extended', min_questions: 6 },
     { part_key: 'freestyle', min_questions: 1 }
   ]],
-  [9, '67-speaking-freestyle_on_tap', [{ part_key: 'freestyle', min_questions: 1 }]]
+  [9, '67-speaking-freestyle_on_tap', [{ part_key: 'freestyle', min_questions: 1 }]],
+  [13, '67-speaking-ta_vat_gioi_thieu_mieu_ta', [
+    { part_key: 'object_intro', min_questions: 2 },
+    { part_key: 'object_description', min_questions: 1 }
+  ], 0],
+  [14, '67-speaking-ta_vat_mieu_ta_chuc_nang_what_if', [
+    { part_key: 'object_description', min_questions: 1 },
+    { part_key: 'object_function', min_questions: 1 },
+    { part_key: 'object_what_if', min_questions: 1 }
+  ]]
 ]) {
 test(`Lesson ${lesson} kỳ 2 đi từ mã trong Docs tới biên nhận riêng và dùng tiếp hồ sơ Doctor`, async () => {
   const cloneCode = `${originalCode}-clone`;
   const originalTemplate = { ...template, lesson, title: `Lesson ${lesson}`, assignmentCode: originalCode, parts };
   const recommendation = { exercise_id: exercise(1), recommendation_count: 3, practice_count: 2,
     waiting: true, proposed_at: '2026-10-01T00:00:00Z', last_practiced_at: null };
-  const f = await fixture({ start: false, templates: [originalTemplate, { ...originalTemplate, assignmentCode: cloneCode }],
+  const f = await fixture({ start: false, templates: [originalTemplate, { ...originalTemplate, assignmentCode: cloneCode, requiredPracticeCount }],
     recommendations: [recommendation] });
   try {
     const classCode = 'IC2304';
@@ -469,7 +478,13 @@ test(`Lesson ${lesson} kỳ 2 đi từ mã trong Docs tới biên nhận riêng 
     }
     assert.equal((await docs.start(selected)).workUnitId, session.workUnitId);
     assert.equal((await f.service.open(identity)).links.length, parts.length);
-    for (let slot = 1; slot <= 2; slot++) {
+    if (requiredPracticeCount) {
+      await assert.rejects(f.service.finish(identity), { code: 'PRACTICE_LINKS_REQUIRED' });
+    } else {
+      await assert.rejects(f.service.requestPracticeCheck({ ...identity, slot: 1, exerciseId: exercise(1), rawUrl: url(811) }),
+        { code: 'PRACTICE_NOT_AVAILABLE' });
+    }
+    for (let slot = 1; slot <= requiredPracticeCount; slot++) {
       const share = 810 + slot;
       await f.service.requestPracticeCheck({ ...identity, slot, exerciseId: exercise(slot), rawUrl: url(share) });
       let job = await f.service.claimJob();
@@ -483,6 +498,7 @@ test(`Lesson ${lesson} kỳ 2 đi từ mã trong Docs tới biên nhận riêng 
     }
     const receipt = await f.service.finish(identity);
     assert.ok(receipt.id);
+    assert.equal((await f.service.open(identity)).practiceLinks.length, requiredPracticeCount);
     assert.equal((await f.service.finish(identity)).id, receipt.id);
     assert.equal((await f.service.open(identity)).receipt.id, receipt.id);
     assert.equal((await f.service.teacherReceipt(receipt.id, { cookie: 'teacher=allowed' })).document_id, documentId);
