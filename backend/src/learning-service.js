@@ -3,6 +3,8 @@ import crypto from 'node:crypto';
 import {effectiveItemKind} from './learning-item-kinds.js';
 import { readCheckpointAttendance, recordCheckpointAttendance } from './learning-checkpoint-attendance.js';
 import {createJourneyCommentService} from './learning-journey-comments.js';
+import {createPinnedCommentSessionValidator,includeStoredCommentSessions,previewUnassignedCommentSessions,readPortalCommentBindings}
+  from './learning-comment-portal-session.js';
 import { decorateSchedule, matchesConfirmedScheduleSlot } from './learning-schedule-plan.js';
 import { reconcileJourneySchedule } from './learning-schedule-reconciliation.js';
 import {canRefreshBoundSchedule,currentConfirmedDates} from './learning-schedule-identity.js';
@@ -14,7 +16,7 @@ import {applyPortalSubmissionWindow} from './learning-portal-window.js';
 import {legacyPortalDelivery,pinLegacyPortalDelivery} from './learning-legacy-portal-delivery.js';
 import { buildCourseOverview, fetchCourseOverviewSql, fetchCourseSessionDetailSql, readCourseCurrentRoster, readPortalRosterSources, rosterIsVerified } from './learning-course-overview.js';
 import { assignmentPortalSchedule, occupiedPortalTargetsSql, portalAssignmentTargets, isPortalAssignmentOccupied,
-  projectPortalJourney,portalCalendar } from './learning-portal-assignment-schedule.js';
+  projectPortalJourney,portalCalendar,reservedPortalStorageNumbersSql } from './learning-portal-assignment-schedule.js';
 import { withTransaction } from './db.js';
 import {studentJourneyJitOffSql} from './learning-query-plans.js';
 import {
@@ -262,9 +264,13 @@ function buildStudentCourseJourney(row) {
 export function createLearningService({ pool, erpScheduleReader = null, testSourceReader = null,
   testResultReader = null, portalTestReader = null, portalAssignmentReader = null, journeyCommentsEnabled = false, progressLinkCipher = null,
   portalFirstForClass=()=>false,portalWindowForClass=()=>false,refreshClassRoster=null,journeyJitOff = true, publicDefinitionCacheBytes = 16 * 1024 * 1024,
-  checkpointAnalyticsClassIds = [], draftAnalyticsClassIds = [], logger = null }) {
+  checkpointAnalyticsClassIds = [], draftAnalyticsClassIds = [], logger = null,
+  commentPortalSessionForClass = () => false }) {
   if (!pool) throw new Error('Learning service cần database pool riêng.');
-  const comments=journeyCommentsEnabled?createJourneyCommentService({pool,ErrorType:LearningError,cipher:progressLinkCipher}):null;
+  const comments=journeyCommentsEnabled?createJourneyCommentService({
+    pool,ErrorType:LearningError,cipher:progressLinkCipher,commentPortalSessionForClass,
+    validatePortalSession:createPinnedCommentSessionValidator({ErrorType:LearningError,portalAssignmentReader,logger})
+  }):null;
   const pendingPublicAssignments=new Map();
   const publicDefinitions=new Map();
   const pendingDefinitions=new Map();
@@ -343,7 +349,10 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     if(!comments) return view;
     view={...view,journeyCommentsEnabled:true};
     const notes=await comments.readComments(classId,studentRef,{visibleOnly:!!studentRef});
-    const byKey=new Map(notes.map(note=>[note.studentRef+':'+note.sessionNumber,note]));
+    const commentStorageConflicts=new Set(view.commentStorageConflicts);
+    delete view.commentStorageConflicts;
+    const byKey=new Map(notes.filter(note=>!commentStorageConflicts.has(note.sessionNumber))
+      .map(note=>[note.studentRef+':'+note.sessionNumber,note]));
     if(view.sessions && studentRef) return {...view,sessions:view.sessions.map(session=>({...session,
       sessionComment:byKey.get(studentRef+':'+session.sessionNumber)||null}))};
     return {...view,students:view.students.map(student=>({...student,
@@ -469,12 +478,18 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     })),{portalFirst:true});
   }
 
-  async function readPortalCalendar(classId,timing) {
+  async function readPortalCalendar(classId,timing,{includeUnassigned=false}={}) {
     if(!await portalFirstForClass(classId))return null;
     try {
-      const [schedule, plan, booked]=await Promise.all([readPortalSchedule(classId,timing),
-        pool.query(fetchLearningJourneyPlanSql,[classId]),pool.query(occupiedPortalTargetsSql,[classId])]);
-      return portalCalendar(schedule,normalizeJourneySessionDates(plan.rows[0]?.session_dates),booked.rows);
+      const [schedule, plan, booked, bindings]=await Promise.all([readPortalSchedule(classId,timing),
+        pool.query(fetchLearningJourneyPlanSql,[classId]),pool.query(occupiedPortalTargetsSql,[classId]),
+        comments?readPortalCommentBindings(pool,classId):[]]);
+      const preview=includeUnassigned&&comments&&await commentPortalSessionForClass(classId)
+        ?previewUnassignedCommentSessions(schedule,(await pool.query(reservedPortalStorageNumbersSql,[classId])).rows,bindings)
+        :[];
+      const numbers=new Set(booked.rows.map(row=>Number(row.session_number)));
+      const rows=[...booked.rows,...[...bindings,...preview].filter(binding=>!numbers.has(Number(binding.session_number)))];
+      return portalCalendar(schedule,normalizeJourneySessionDates(plan.rows[0]?.session_dates),rows);
     }
     catch { throw new LearningError('ERP_SCHEDULE_UNAVAILABLE','Tạm thời chưa đọc được lịch Portal.',503); }
   }
@@ -515,13 +530,22 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
   async function attachCurrentSchedule(view, classId, timing) {
     if (await portalFirstForClass(classId)) {
       try {
-        const [schedule, plan, booked]=await Promise.all([
-          readPortalSchedule(classId,timing),
+        const [schedule, plan, booked, bindings]=await Promise.all([
+          readPortalSchedule(classId,timing).catch(()=>({sessions:[],ambiguous:true,scheduleStale:true})),
           pool.query(fetchLearningJourneyPlanSql,[classId]),
-          pool.query(occupiedPortalTargetsSql,[classId])
+          pool.query(occupiedPortalTargetsSql,[classId]),
+          comments?readPortalCommentBindings(pool,classId):[]
         ]);
-        return projectPortalJourney(view,schedule,
-          normalizeJourneySessionDates(plan.rows[0]?.session_dates),booked.rows,vietnamDate.format(new Date()),
+        const byNumber=new Map(booked.rows.map(row=>[Number(row.session_number),row.portal_session_id]));
+        const commentStorageConflicts=bindings.filter(binding=>byNumber.has(Number(binding.session_number))
+          && byNumber.get(Number(binding.session_number))!==binding.portal_session_id).map(row=>Number(row.session_number));
+        const preview=view.students&&comments&&await commentPortalSessionForClass(classId)
+          ?previewUnassignedCommentSessions(schedule,(await pool.query(reservedPortalStorageNumbersSql,[classId])).rows,bindings)
+          :[];
+        const rows=[...booked.rows,...[...bindings,...preview].filter(binding=>!byNumber.has(Number(binding.session_number)))];
+        const journey=includeStoredCommentSessions(view,[...bindings,...preview]);
+        return projectPortalJourney({...journey,commentStorageConflicts},schedule,
+          normalizeJourneySessionDates(plan.rows[0]?.session_dates),rows,vietnamDate.format(new Date()),
           {applyWindow:await portalWindowForClass(classId)});
       } catch { return {...view,scheduleStatus:'temporarily_unavailable',
         portalSchedule:{version:null,checkedAt:null,refreshInMs:30000,stale:true,entries:[]}}; }
@@ -573,7 +597,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     ...(comments||{}),
     async getTeacherPortalCalendar({classId,reviewer},timing) {
       const target=await authorizeJourneyTarget(pool,{classId,reviewer});
-      return {classId:target.class_id,portalSchedule:await readPortalCalendar(target.class_id,timing)};
+      return {classId:target.class_id,portalSchedule:await readPortalCalendar(target.class_id,timing,{includeUnassigned:true})};
     },
     async getStudentPortalCalendar({accessToken,publicToken,studentRef},timing) {
       const access=assertSingleRow(await pool.query(fetchStudentPortalCalendarClassSql,
@@ -1725,8 +1749,15 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       const result=await pool.query(fetchCourseSessionDetailSql,[classId,sessionNumber,studentRef]);
       if (result.rowCount>1) throw new LearningError('JOURNEY_SESSION_CONFLICT','Buổi có nhiều phiếu; cần đối chiếu trước khi mở bài.',409);
       const row=result.rows[0];
+      const session=overview.sessions.find(item=>item.sessionNumber===sessionNumber);
+      const hasPortalContext=session?.erpSessionId&&comments&&(await commentPortalSessionForClass(classId)
+        ||(await readPortalCommentBindings(pool,classId)).some(binding=>Number(binding.session_number)===sessionNumber
+          &&binding.portal_session_id===session.erpSessionId));
       return {classId,student:{studentRef,name:student.name,discriminator:student.discriminator},sessionNumber,
-        status:cell.status,sessionDate:overview.sessions.find(item=>item.sessionNumber===sessionNumber)?.sessionDate||null,
+        status:cell.status,sessionDate:session?.sessionDate||null,
+        ...(row?.assignment_id?{assignmentId:row.assignment_id}:{}),
+        ...(hasPortalContext?{portalSessionId:session.erpSessionId}:{}),
+        ...(session?.portalSessionNumber?{displaySessionNumber:session.portalSessionNumber}:{}),
         testResult:cell.testResult,testCoverage:overview.testCoverage,
         definition:row?parseFormDefinition(asObject(row.public_definition)):null,
         submissionId:row?.submission_id||null,responses:asObject(row?.responses),
@@ -1780,8 +1811,24 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       const row = assertSingleRow(result, 'ASSIGNMENT_ACCESS_DENIED', 'Không tìm thấy phiếu trong phạm vi được cấp quyền.', 404);
       const scoreRows = await pool.query(fetchLearningAssignmentCheckpointScoresSql, [assignmentId]);
       const commentClass=comments?await pool.query('SELECT erp_course_class_id::text AS class_id FROM learning.form_assignment WHERE id=$1::uuid',[assignmentId]):null;
-      const notes=comments?await comments.readComments(commentClass.rows[0].class_id):[];
-      const noteMap=new Map(notes.filter(note=>note.sessionNumber===Number(row.session_number)).map(note=>[note.studentRef,note]));
+      const commentClassId=commentClass?.rows[0]?.class_id;
+      const [notes, portalTarget]=await Promise.all([
+        comments?comments.readComments(commentClassId):[],
+        commentClassId&&await portalFirstForClass(commentClassId)
+          ?pool.query('SELECT portal_session_id::text FROM learning.form_assignment_portal_target WHERE assignment_id=$1::uuid',[assignmentId])
+          :null
+      ]);
+      const portalSessionId=portalTarget?.rows[0]?.portal_session_id;
+      const [bindings, schedule]=portalSessionId?await Promise.all([
+        readPortalCommentBindings(pool,commentClassId),
+        readPortalSchedule(commentClassId).catch(()=>null)
+      ]):[[],null];
+      const displaySessionNumber=schedule?.sessions.find(slot=>slot.erpSessionId===portalSessionId
+        &&slot.proposalEligible)?.erpSessionNumber;
+      const conflict=bindings.some(binding=>Number(binding.session_number)===Number(row.session_number)
+        &&binding.portal_session_id!==portalSessionId);
+      const noteMap=new Map(notes.filter(note=>!conflict&&note.sessionNumber===Number(row.session_number))
+        .map(note=>[note.studentRef,note]));
       const scoresByStudent = new Map();
       for (const scoreRow of scoreRows.rows) {
         const definition = studentFeedbackDefinition(scoreRow.public_definition, scoreRow.answer_release_override);
@@ -1802,7 +1849,11 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         assignmentId: row.assignment_id,
         title: row.title,
         sessionNumber: Number(row.session_number),
-        classId:commentClass?.rows[0]?.class_id||null,
+        classId:commentClassId||null,
+        ...(portalSessionId&&(await commentPortalSessionForClass(commentClassId)
+          ||bindings.some(binding=>Number(binding.session_number)===Number(row.session_number)
+            &&binding.portal_session_id===portalSessionId))?{portalSessionId}:{}),
+        ...(displaySessionNumber?{displaySessionNumber}:{}),
         journeyCommentsEnabled,
         className: row.class_name,
         publicToken: row.public_token,

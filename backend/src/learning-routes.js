@@ -197,7 +197,8 @@ const studentProgressLinkSchema = z.object({
   operationId: uuidSchema
 }).strict();
 const commentTarget={classId:z.string().regex(/^[1-9]\d{0,17}$/u),studentRef:uuidSchema,
-  sessionNumber:z.coerce.number().int().min(1).max(100)};
+  sessionNumber:z.coerce.number().int().min(1).max(100),
+  assignmentId:uuidSchema.optional(),portalSessionId:z.string().regex(/^[1-9]\d{0,17}$/u).optional()};
 const commentWriteSchema=z.object({...commentTarget,noteText:z.string().trim().min(1)
   .refine(value=>[...value].length<=1000),expectedRevision:z.number().int().min(0),operationId:uuidSchema}).strict();
 const commentHideSchema=z.object({...commentTarget,expectedRevision:z.number().int().min(0),operationId:uuidSchema}).strict();
@@ -231,6 +232,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   portalAssignmentScheduleReader = null,portalClassRosterReader = null,
   portalFirstClasses=process.env.LEARNING_PORTAL_FIRST_CLASSES||'',
   portalFirstCourses=process.env.LEARNING_PORTAL_FIRST_COURSES||'',
+  commentPortalSessionClassIds=process.env.LEARNING_COMMENT_PORTAL_SESSION_CLASS_IDS||'',
   testSourceReader = null, testResultReader = null, portalTestReader = null, demoSourceSecret = '', logger = null,
   journeyCommentsEnabled=false,progressLinkKeys={},progressLinkKeyVersion='v1',
   realtimeEnabled=false,realtimeStreamEnabled=true,realtimeClassIds=null,revalidate=null,checkpointAnalyticsClassIds=[],draftAnalyticsClassIds=[],draftDisplayTimingClassIds=[],
@@ -271,6 +273,8 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   const portalClassIds=configuredIds(portalFirstClasses),portalCourseIds=configuredIds(portalFirstCourses);
   const portalFirstForClass=async classId=>portalClassIds.has(String(classId))
     ||Boolean(portalCourseIds.size&&portalCourseIds.has(await classPolicy?.sourceCourseId?.(classId)));
+  const commentSessionIds=configuredIds(commentPortalSessionClassIds);
+  const commentPortalSessionForClass=async classId=>commentSessionIds.has(String(classId))&&await portalFirstForClass(classId);
   const portalWindowIds=configuredIds(process.env.LEARNING_PORTAL_WINDOW_CLASS_IDS||'');
   const portalWindowCourses=configuredIds(process.env.LEARNING_PORTAL_WINDOW_COURSES||'');
   const portalWindowForClass=async classId=>portalWindowIds.has(String(classId))
@@ -346,7 +350,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     portalTestReader:portalTestReader||createLearningPortalTestReader({pool}),
     journeyJitOff:process.env.LEARNING_JOURNEY_JIT_OFF!=='false',
     publicDefinitionCacheBytes:process.env.LEARNING_PUBLIC_DEFINITION_CACHE==='false'?0:undefined,
-    journeyCommentsEnabled,progressLinkCipher:journeyCommentsEnabled?
+    journeyCommentsEnabled,commentPortalSessionForClass,progressLinkCipher:journeyCommentsEnabled?
       createProgressLinkCipher({keys:progressLinkKeys,activeVersion:progressLinkKeyVersion}):null });
   if(warmClasses.length&&process.env.LEARNING_PUBLIC_DEFINITION_CACHE!=='false'){
     let warming=false;
