@@ -20,6 +20,7 @@ LEFT JOIN assessment.term_test_attempt a
 WHERE s.id = $1::uuid AND s.test_slug = $2
   AND s.generation = $3::integer
   AND s.superseded_at IS NULL AND s.attempt_mode <> 'answer_sheet'
+  AND (s.attempt_id IS NULL OR a.id IS NOT NULL)
   AND (
     s.prepared_at >= now() - interval '8 hours' OR
     (a.exam_mode = 'read_first' AND a.reading_submitted_at IS NOT NULL AND a.completed_at IS NULL)

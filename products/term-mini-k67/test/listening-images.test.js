@@ -55,6 +55,9 @@ test('the current CBT generation can prepare only images before the Listening cl
     res.json({ok:true});
   });
   const client = request(app);
+  await db.query("UPDATE assessment.term_test_attempt SET generation=0 WHERE id=$1",[attempt]);
+  await client.post(base + 'listening-images').send(scope).expect(404);
+  await db.query("UPDATE assessment.term_test_attempt SET generation=1 WHERE id=$1",[attempt]);
   await client.post(base + 'listening-images').send(scope).expect(409, /SECTION_NOT_OPEN/);
   await client.post(base + 'listening-images').send({...scope,generation:0}).expect(404);
   await client.post(base + 'listening-images').send({examSessionToken:staleToken,generation:0}).expect(404);
@@ -83,4 +86,11 @@ test('the current CBT generation can prepare only images before the Listening cl
   await start({listeningImageProof:retry.body.proof}).expect(200);
   assert.deepEqual(await readClock(), startedAt);
   await client.post(base + 'start').send({examSessionToken:token}).expect(200);
+  await db.query("UPDATE assessment.term_test_exam_session SET prepared_at=now() WHERE id=$1",[staleToken]);
+  const listeningFirst = {examSessionToken:staleToken,generation:0};
+  const early = await client.post(base + 'listening-images').send(listeningFirst).expect(200);
+  assert.deepEqual(early.body.images, ['/new-map.png']);
+  const waiting = await db.query('SELECT listening_started_at FROM assessment.term_test_exam_session WHERE id=$1',[staleToken]);
+  assert.equal(waiting.rows[0].listening_started_at,null);
+  await client.post(base + 'start').send({...listeningFirst,listeningImageProtocolVersion:1,listeningImageProof:early.body.proof}).expect(200);
 });
