@@ -140,3 +140,63 @@ test('keeps the complete supplied text alternative for an Octane DIL reply witho
   const actual = await readSpeakingShare('https://chatgpt.com/share/fixture-octane-dil');
   assert.equal(actual.messages[1].text, transcript.rows[1].source.dil.fallbackMarkdown);
 });
+
+function octaneFixture(frame, source) {
+  const rows = [
+    { key:'intro', frame:{id:'intro',role:'assistant'}, source:{markdown:'Practice in English.'} },
+    { key:'middle', origin:'server', frame, ...(source ? {source} : {}) },
+    { key:'answer', frame:{id:'answer',role:'user',text:'This is my answer.'} },
+    { key:'feedback', frame:{id:'feedback',role:'assistant'}, source:{markdown:'Here is feedback.'} },
+  ];
+  return '<!DOCTYPE html><script id="octane-conversation-transcript" type="application/json">'
+    + JSON.stringify({rows}) + '</script>';
+}
+
+const emptyUserFrame = {
+  id:'middle', role:'user', text:' ', isStreaming:false,
+  attachments:[], fileAttachments:[], authenticatedImagePreviews:false,
+};
+
+test('skips only a proved empty Octane user turn and preserves remaining roles and IDs', async t => {
+  const html = octaneFixture(emptyUserFrame);
+  const calls = await fixture(t, (_req, res) => res.end(html));
+  calls.fallbackHtml = html;
+  const direct = await readSpeakingShare('https://chatgpt.com/share/fixture-octane-empty');
+  const fallback = await readSpeakingShare('https://chatgpt.com/share/fixture-octane-empty', true);
+  for (const result of [direct, fallback]) {
+    assert.deepEqual(result.messages.map(({id,role})=>[id,role]),
+      [['intro','assistant'],['answer','user'],['feedback','assistant']]);
+  }
+  assert.equal(calls.direct,1);
+  assert.equal(calls.fallback,1);
+});
+
+test('preserves technical review for the image-only Share turn even when fallback cannot read it', async t => {
+  const html = octaneFixture({...emptyUserFrame,text:'',fileAttachments:[{kind:'image',name:'fixture-image',key:'fixture-key'}]});
+  const calls = await fixture(t, (_req, res) => res.end(html));
+  await assert.rejects(readSpeakingShare('https://chatgpt.com/share/fixture-octane-image'), error => {
+    assert.equal(error.code,'SHARE_NON_TEXT_TURN');
+    assert.equal(error.stage,'read_share');
+    assert.equal(error.details.rowNumber,2);
+    assert.equal(error.details.attachmentKind,'image');
+    assert.doesNotMatch(JSON.stringify(error.details),/fixture-key|fixture-image/);
+    return true;
+  });
+  assert.equal(calls.direct,1);
+});
+
+test('fails closed for unknown audio fields, source payload, streaming and duplicate IDs', async t => {
+  let html;
+  const calls=await fixture(t, (_req,res)=>res.end(html));
+  for (const item of [
+    [{...emptyUserFrame,audio:{kind:'voice'}},null,'SHARE_NON_TEXT_TURN'],
+    [emptyUserFrame,{messageId:'middle',markdown:'text not in the learner frame'},'SHARE_NON_TEXT_TURN'],
+    [{...emptyUserFrame,isStreaming:true},null,'SHARE_NON_TEXT_TURN'],
+    [{...emptyUserFrame,id:'answer'},null,'OCTANE_TRANSCRIPT_INVALID'],
+  ]) {
+    html=octaneFixture(item[0],item[1]);
+    calls.fallbackHtml=html;
+    await assert.rejects(readSpeakingShare('https://chatgpt.com/share/fixture-octane-unproved',true),
+      err=>err.code===item[2] || err.message===item[2]);
+  }
+});

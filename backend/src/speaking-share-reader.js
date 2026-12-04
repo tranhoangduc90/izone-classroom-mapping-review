@@ -304,6 +304,29 @@ async function fetchViaN8n(shareUrl,deadline) {
   throw lastError;
 }
 
+const octaneUserFrameFields = new Set([
+  'id', 'role', 'text', 'isStreaming', 'attachments', 'fileAttachments', 'authenticatedImagePreviews',
+  'attribution', 'isInitialScrollTarget', 'hideIntervention', 'iconSprite', 'desktopActions',
+  'copyLabel', 'selectTextLabel', 'temporaryChat', 'attachedImagesLabel', 'feedbackReadOnly',
+]);
+
+function isEmptyOctaneUserRow(row) {
+  const { frame, source } = row;
+  return frame.role === 'user' && frame.isStreaming === false
+    && Object.keys(row).every(key => ['key', 'origin', 'frame', 'source'].includes(key))
+    && Object.keys(frame).every(key => octaneUserFrameFields.has(key))
+    && Array.isArray(frame.attachments) && frame.attachments.length === 0
+    && Array.isArray(frame.fileAttachments) && frame.fileAttachments.length === 0
+    && (frame.authenticatedImagePreviews === false || frame.authenticatedImagePreviews === undefined)
+    && (source == null || (!Array.isArray(source) && typeof source === 'object' && Object.keys(source).length === 0));
+}
+
+function octaneReadError(code, source, rowNumber, role, attachmentKind) {
+  const details = { source, rowNumber, role, attachmentKind };
+  console.warn(JSON.stringify({ event: 'speaking_share_octane_row_rejected', code, ...details }));
+  return Object.assign(new Error(code), { code, stage: 'read_share', details });
+}
+
 function parseConversationHtml(html, source) {
   // Share hiện có cả React Router stream và Octane transcript JSON.
   // Chỉ lấy text/markdown gốc theo thứ tự rows; không lấy HTML đã render hay mẫu UI.
@@ -312,7 +335,9 @@ function parseConversationHtml(html, source) {
     const transcript = JSON.parse(octane[1]);
     if (!Array.isArray(transcript.rows)) throw new Error('OCTANE_TRANSCRIPT_INVALID');
     const messages = [];
-    for (const row of transcript.rows) {
+    const seenIds = new Set();
+    for (const [index, row] of transcript.rows.entries()) {
+      const rowNumber = index + 1;
       const role = row?.frame?.role;
       if (!['user', 'assistant'].includes(role)) continue;
       // DIL cung cấp bản văn bản đầy đủ riêng; không thực thi code hay lấy constants/UI.
@@ -325,10 +350,21 @@ function parseConversationHtml(html, source) {
         && row.frame.fileAttachments.some(attachment => attachment?.kind === 'file')) {
         throw shareReadError(SHARE_OPENING_ATTACHMENT, 'OCTANE_MESSAGE_INVALID');
       }
-      if (typeof id !== 'string' || !id || typeof text !== 'string' || !text.trim()) throw new Error('OCTANE_MESSAGE_INVALID');
+      if (typeof id !== 'string' || !id.trim() || typeof text !== 'string') {
+        throw octaneReadError('OCTANE_MESSAGE_INVALID', source, rowNumber, role);
+      }
+      if (seenIds.has(id)) throw octaneReadError('OCTANE_TRANSCRIPT_INVALID', source, rowNumber, role);
+      seenIds.add(id);
+      if (!text.trim()) {
+        if (isEmptyOctaneUserRow(row)) continue;
+        const files = Array.isArray(row.frame.fileAttachments) ? row.frame.fileAttachments : [];
+        const attachmentKind = files.some(file => file?.kind === 'image') ? 'image'
+          : files.some(file => file?.kind === 'file') ? 'file' : 'unknown';
+        throw octaneReadError('SHARE_NON_TEXT_TURN', source, rowNumber, role, attachmentKind);
+      }
       messages.push({ id, node_id: row.key || id, role, create_time: null, update_time: null, text });
     }
-    if (!messages.length || new Set(messages.map(m => m.id)).size !== messages.length) throw new Error('OCTANE_TRANSCRIPT_INVALID');
+    if (!messages.length) throw new Error('OCTANE_TRANSCRIPT_INVALID');
     return { source, conversationTitle: html.match(/<title>([^<]*)<\/title>/i)?.[1] || '',
       create_time: null, update_time: null, current_node: messages.at(-1).node_id,
       ordered_by: 'octane_transcript_rows', messages_count: messages.length, messages };
@@ -375,6 +411,8 @@ export async function readSpeakingShare(shareUrl, n8nOnly = false) {
         const html = await fetchDirectHtml(shareUrl, Math.min(deadline, Date.now() + 12_500));
         return parseConversationHtml(html, 'direct');
       } catch (error) {
+        // The source supplied a non-text turn, so another download cannot validate it as text.
+        if (error.code === 'SHARE_NON_TEXT_TURN') throw error;
         directError = error;
         if (error.code === SHARE_OPENING_ATTACHMENT) openingAttachment = true;
       }
@@ -383,6 +421,7 @@ export async function readSpeakingShare(shareUrl, n8nOnly = false) {
       const html = await fetchViaN8n(shareUrl,readDeadline);
       return parseConversationHtml(html, 'n8n_fallback');
     } catch (n8nError) {
+      if (n8nError.code === 'SHARE_NON_TEXT_TURN') throw n8nError;
       const code = openingAttachment ? SHARE_OPENING_ATTACHMENT : n8nError.code || 'SHARE_READ_UNAVAILABLE';
       throw shareReadError(code,
         `Đọc trực tiếp lỗi: ${directError?.message || 'SHARE_READ_LIMIT'} n8n fallback lỗi: ${n8nError.message}`,
