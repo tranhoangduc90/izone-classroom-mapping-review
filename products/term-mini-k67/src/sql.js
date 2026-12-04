@@ -419,6 +419,7 @@ SET
 WHERE id = $1::uuid
   AND test_slug = $2
   AND attempt_mode <> 'answer_sheet'
+  AND ($4::integer IS NULL OR generation = $4::integer)
   AND superseded_at IS NULL
   AND prepared_at >= now() - interval '8 hours'
 RETURNING

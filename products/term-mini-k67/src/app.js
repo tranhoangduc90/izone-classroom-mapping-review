@@ -20,6 +20,7 @@ import { mountMiniPaperOffline } from './mini-paper-offline.js';
 import { mountMiniCbtOffline } from './mini-cbt-offline.js';
 import { mountMiniCbtJourney, mountPretestCbtJourney, mountPretestPaperJourney, mountTerm1CbtJourney, mountTerm2CbtJourney, mountTerm1PaperJourney, mountTerm2PaperJourney } from './mini-cbt-journey.js';
 import { mountExamOrder, readOfficialAttempt, officialResultReady } from './exam-order.js';
+import {mountListeningImagePreparation} from './listening-images.js';
 import { mountTerm1ListeningRetake } from './term1-listening-retake.js';
 import { checkpointListeningAudio, AudioRecoveryError } from './audio-recovery.js';
 import {mountAudioIncidents,audioTransaction,activateListeningProtection,guardListeningStart,listeningAudioSnapshot} from './audio-incidents.js';
@@ -551,6 +552,8 @@ export function createApp({
 
   mountTerm1ListeningRetake(app,{pool,config,assets:termTestAssetService,requireContext,readStudent:readPreparedStudent,
     readLimiter:testReadLimiter,writeLimiter:testWriteLimiter});
+  mountListeningImagePreparation(app, {pool, assets:termTestAssetService, limiter:testReadLimiter,
+    wrap:asyncRoute, supports:supportsProtectedTest});
   mountExamOrder(app, {pool,config,assets:termTestAssetService,requireContext,readStudent:readPreparedStudent,readLimiter:testReadLimiter,
     writeLimiter:testWriteLimiter,draftLimiter:testDraftLimiter,logEvent:logTermTestEvent,
     syncComplete:(attempt,result)=>trySyncErpGrades(syncErpGrades,attempt,result)});
@@ -993,7 +996,8 @@ export function createApp({
       const result=await db.query(startTermTestListeningSessionSql, [
       parsed.data.examSessionToken,
       slug.data,
-      timing.listeningTotalSeconds
+      timing.listeningTotalSeconds,
+      req.body.listeningImageProtocolVersion === 1 ? req.body.generation : null
       ]);
       if(result.rowCount===1&&before&&config.audioIncidentEnabled)await guardListeningStart(db,parsed.data,slug.data,timing.listeningDurationSeconds,before);
       return result;
