@@ -510,6 +510,10 @@ export function mountExamOrder(app,{pool,config,assets,requireContext,readStuden
     let startedOwner=null;
     const out=await tx(async db=>{
       const r=await locked(db,row);clientCheck(data,r,paper);
+      if (action === 'listening/start' && req.body.listeningImageProtocolVersion === 1 &&
+          req.body.generation !== Number(r.generation)) {
+        throw error('STALE_GENERATION','Lượt bài đã được mở lại. Hãy kiểm tra ảnh Listening cho đúng lượt.');
+      }
       const state=orderState(r),section=action.startsWith('reading')?'reading':'listening';
       if(action==='result')return r;
       const continuation=term1ParallelEntryInUse(config)&&slug==='term-test-1'&&section==='reading'
