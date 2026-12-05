@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import request from 'supertest';
 import { createIndependentApp } from '../src/speaking-independent-server.js';
-import { createSpeakingClassroomSource } from '../src/speaking-classroom-source.js';
+import { createSpeakingClassroomSource, withSpeakingClassroomReadFallback } from '../src/speaking-classroom-source.js';
 import { createSpeakingClassroomRegistry } from '../src/speaking-classroom-registry.js';
 
 const assignmentCode='67-speaking-ly_do_hanh_vi';
@@ -30,6 +30,12 @@ function fixture() {
   const google={
     course:async id=>({id,name:'DEV lớp ngoài khóa',courseState:state.active?'ACTIVE':'ARCHIVED'}),
     teacher:async id=>({courseId:id,userId:state.teacher?'100000000000000000009':'unknown'}),
+    teacherByAccount:async (id,email)=>{
+      if(state.teacherAccount!==email)
+        throw Object.assign(Error(),{code:'CLASSROOM_SOURCE_FORBIDDEN'});
+      return {courseId:id,userId:'100000000000000000009',
+        profile:{id:'100000000000000000009',emailAddress:email}};
+    },
     coursework:async (id,work)=>({courseId:id,id:work,state:'PUBLISHED',workType:'ASSIGNMENT',title:state.title,
       assigneeMode:'INDIVIDUAL_STUDENTS',individualStudentsOptions:{studentIds:state.assigned},updateTime:state.sourceVersion,
       materials:state.templateIds.map(id=>({driveFile:{shareMode:'STUDENT_COPY',driveFile:{id}}}))}),
@@ -47,7 +53,13 @@ function fixture() {
     },
     context:async({assignmentCode})=>({template:{assignmentCode,digest:state.digest,title:'Speaking Lesson 6'}}),
   };
-  const documents={get:async id=>documentFixture(id,state.code)};
+  const documents={get:async id=>{
+    if(id===documentId && state.copyReadError)throw Object.assign(Error(),{code:state.copyReadError});
+    const checked=documentFixture(id,state.code);
+    if((id===templateDocumentId&&state.templateReadOnly)||(id===documentId&&state.copyReadOnly))
+      delete checked.revisionId;
+    return checked;
+  }};
   return {source:createSpeakingClassroomSource({google,documents,catalogue}),state,catalogue};
 }
 
@@ -127,4 +139,32 @@ test('Speaking mapped course keeps ambiguous and stale ERP identities in review'
   assert.deepEqual((await source.verifyCopy(copyInput,assignment)).erpIdentity,member);
   state.mapping='existing';
   await assert.rejects(source.inspect(event),{code:'CLASSROOM_SPEAKING_EXISTING_SOURCE'});
+});
+
+
+test('Speaking selects a second read grant only on permission denial and verifies the complete source again',async()=>{
+  const primary=fixture(),fallback=fixture(),logs=[];
+  primary.state.templateReadOnly=true;
+  fallback.state.templateReadOnly=true;
+  fallback.state.teacherAccount='teacher@example.test';
+  const source=withSpeakingClassroomReadFallback(primary.source,fallback.source,e=>logs.push(e));
+  const assignment=await source.inspect(event);
+  assert.equal(assignment.templateDocumentId,templateDocumentId);
+  assert.deepEqual(logs,[]);
+  primary.state.copyReadOnly=true;
+  assert.equal((await source.verifyCopy(copyInput,assignment)).revisionId,'rev-'+documentId);
+  assert.equal(logs[0].operation,'verifyCopy');
+  primary.state.copyReadOnly=false;
+  primary.state.copyReadError='DOC_READ_FORBIDDEN';
+  fallback.state.owner='other@example.test';
+  await assert.rejects(source.verifyCopy(copyInput,assignment),{code:'CLASSROOM_COPY_OWNER_CHANGED'});
+  primary.state.copyReadError='CLASSROOM_SOURCE_BUSY';
+  await assert.rejects(source.verifyCopy(copyInput,assignment),{code:'CLASSROOM_SOURCE_BUSY'});
+  primary.state.mapping='review';
+  await assert.rejects(source.verifyCopy(copyInput,assignment),{code:'CLASSROOM_ERP_REVIEW_REQUIRED'});
+  assert.equal(logs.length,2);
+  assert.equal(await source.verifyClassroomTeacher(courseId,'teacher@example.test'),true);
+  assert.equal(await source.verifyClassroomTeacher(courseId,'other@example.test'),false);
+  assert.equal(logs.length,4);
+  assert.ok(logs.every(e=>e.courseId===courseId&&!Object.hasOwn(e,'email')));
 });

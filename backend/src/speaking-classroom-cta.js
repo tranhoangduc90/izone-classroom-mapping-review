@@ -85,7 +85,20 @@ function plan(document,target,url) {
   return {digest,revisionId,requests:[...requests,...restore]};
 }
 
-export function createSpeakingClassroomCtaWriter({pool,copyBoundary,registry,gateway,log=()=>{}}) {
+export function createSpeakingClassroomCtaWriter({pool,copyBoundary,registry,gateway,fallbackGateway,log=()=>{}}) {
+  async function selectWriter(documentId) {
+    let document;
+    try {
+      document=await gateway.get(documentId);
+    } catch(error) {
+      if(!fallbackGateway || !['DOC_HTTP_403','DOC_HTTP_404'].includes(error.message))throw error;
+    }
+    if(document && document.documentId!==documentId)
+      fail('DOC_IDENTITY_MISMATCH','Nội dung Docs chưa khớp file đang mở.');
+    if(!fallbackGateway || document?.revisionId)return {writer:gateway,document};
+    return {writer:fallbackGateway,document:await fallbackGateway.get(documentId)};
+  }
+
   async function readState(documentId,db) {
     const {rows:[row]}=await db.query(
       'SELECT cta_before_digest,cta_verified_at,cta_url FROM speaking_independent.classroom_copy WHERE document_id=$1',[documentId]);
@@ -106,7 +119,10 @@ export function createSpeakingClassroomCtaWriter({pool,copyBoundary,registry,gat
     const result=await withTransaction(pool,async db=>{
       await copyBoundary.lockDocument(db,copy.documentId);
       const row=await readState(copy.documentId,db);
-      const current=plan(await gateway.get(copy.documentId),copy,url);
+      const {writer,document:currentDocument}=await selectWriter(copy.documentId);
+      if(writer!==gateway)log({event:'speaking_classroom_cta_write_account_fallback',
+        courseId:input.courseId,courseWorkId:input.courseWorkId,assignmentCode:input.assignmentCode});
+      const current=plan(currentDocument,copy,url);
       if(row.cta_verified_at) {
         if(row.cta_url!==url || current.requests.length)
           fail('CLASSROOM_CTA_NEEDS_REVIEW','Nút đã có biên nhận nhưng link hiện hành đã thay đổi.');
@@ -118,14 +134,14 @@ export function createSpeakingClassroomCtaWriter({pool,copyBoundary,registry,gat
       let wrote=false;
       if(current.requests.length) {
         try {
-          await gateway.write(copy.documentId,{requests:current.requests,writeControl:{requiredRevisionId:current.revisionId}});
+          await writer.write(copy.documentId,{requests:current.requests,writeControl:{requiredRevisionId:current.revisionId}});
           wrote=true;
         } catch (error) {
           log({event:'speaking_classroom_cta_write_response_unknown',courseId:input.courseId,
             courseWorkId:input.courseWorkId,assignmentCode:input.assignmentCode,
             errorCode:/^DOC_HTTP_[0-9]{3}$/.test(error.message)?error.message:'DOC_WRITE_UNCERTAIN'});
         }
-        observed=plan(await gateway.get(copy.documentId),copy,url);
+        observed=plan(await writer.get(copy.documentId),copy,url);
         if(observed.digest!==row.cta_before_digest)
           fail('CLASSROOM_CTA_BOUNDARY_CHANGED','Cần đối soát phần ngoài nút trên Docs sau lần ghi.');
         if(observed.requests.length)

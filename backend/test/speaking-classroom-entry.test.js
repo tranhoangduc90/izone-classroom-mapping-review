@@ -157,7 +157,8 @@ function copyDocument(){
   }]};
 }
 
-test('CTA writer checks the revision, restores Google punctuation style and reconciles a lost write response',async t=>{
+for(const route of ['primary','primary has read-only access','primary has no access'])
+test('CTA writer uses the selected account for write and readback after a lost response ('+route+')',async t=>{
   const {pool,state,registry,copyBoundary,post}=await fixture(t);
   state.document=copyDocument();
   const logs=[],writes=[];
@@ -189,7 +190,19 @@ test('CTA writer checks the revision, restores Google punctuation style and reco
       throw Error('deadline reached after Google committed');
     },
   };
-  const writer=createSpeakingClassroomCtaWriter({pool,copyBoundary,registry,gateway,log:e=>logs.push(e)});
+  const fallback=route!=='primary';
+  const writer=createSpeakingClassroomCtaWriter({pool,copyBoundary,registry,
+    gateway:fallback?{
+      get:async id=>{
+        assert.equal(id,target.documentId);
+        if(route==='primary has no access')throw Error('DOC_HTTP_403');
+        const document=structuredClone(state.document);
+        delete document.revisionId;
+        return document;
+      },
+      write:async()=>assert.fail('The primary account must not write'),
+    }:gateway,
+    fallbackGateway:fallback?gateway:undefined, log:e=>logs.push(e)});
   const input={...target,version};
   await post('/classroom-entry/challenge').send(scope).expect(404);
   const linked=await writer.write(input);
@@ -202,7 +215,8 @@ test('CTA writer checks the revision, restores Google punctuation style and reco
   const replay=await writer.write(input);
   assert.equal(replay.wrote,false);
   assert.equal(writes.length,1);
-  assert.equal(logs[0].event,'speaking_classroom_cta_write_response_unknown');
+  assert.equal(logs.filter(e=>e.event==='speaking_classroom_cta_write_response_unknown').length,1);
+  assert.equal(logs.filter(e=>e.event==='speaking_classroom_cta_write_account_fallback').length,fallback?2:0);
   const challenge=await post('/classroom-entry/challenge').send(scope).expect(200);
   state.account={sub:target.googleUserId,email:'qa@example.test',email_verified:true,nonce:challenge.body.nonce};
   const {session}=(await post('/classroom-entry/login').send({...scope,credential}).expect(200)).body;

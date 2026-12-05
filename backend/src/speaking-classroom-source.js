@@ -71,7 +71,7 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
       if (document?.documentId !== id)
         fail('CLASSROOM_DOCUMENT_SOURCE_CHANGED', 'Nội dung Google Docs không khớp file đã xác minh.');
       if (speakingDocumentCodes(document).includes(assignmentCode)) {
-        const region = validateIndependentDocument(document, { documentId: id, assignmentCode });
+        const region = validateIndependentDocument(document, { documentId: id, assignmentCode, allowReadOnly:true });
         matches.push({ file, region, document });
       }
     }
@@ -136,6 +136,8 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
     if (chosen.file.id !== documentId || chosen.file.owners?.length !== 1
         || chosen.file.owners[0].emailAddress?.toLowerCase() !== student.profile.emailAddress.toLowerCase())
       fail('CLASSROOM_COPY_OWNER_CHANGED', 'Chủ Google Drive chưa khớp học viên Classroom.');
+    if (!chosen.region.revision)
+      fail('CLASSROOM_CTA_REVISION_REQUIRED', 'Chưa xác minh được revision hiện hành của Docs.', 403);
     const fragments = findSpeakingCta(chosen.document).fragments;
     const ctaUrl = fragments.length && fragments.every(f=>f.url && f.url===fragments[0].url) ? fragments[0].url : null;
     return { courseId, courseWorkId, assignmentCode, documentId, submissionId: submitted, googleUserId,
@@ -164,6 +166,38 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
   }
 
   return { inspect, verifyCopy, inspectTeachingScope, verifyClassroomTeacher };
+}
+
+// Retry the entire source check with one account. Never join evidence from two grants.
+export function withSpeakingClassroomReadFallback(primary, fallback, log = () => {}) {
+  if (!fallback) return primary;
+  const accessErrors = new Set(['CLASSROOM_SOURCE_FORBIDDEN','DOC_READ_FORBIDDEN',
+    'DOC_READ_NOT_FOUND','CLASSROOM_CTA_REVISION_REQUIRED']);
+  function report(operation,target) {
+    log({event:'speaking_classroom_source_fallback',operation,courseId:target.courseId,
+      courseWorkId:target.courseWorkId,assignmentCode:target.assignmentCode});
+  }
+  function verified(operation) {
+    return async (...args) => {
+      try {
+        return await primary[operation](...args);
+      } catch (error) {
+        if (!accessErrors.has(error.code)) throw error;
+        report(operation,args[0]);
+        return fallback[operation](...args);
+      }
+    };
+  }
+  return {
+    inspect:verified('inspect'),
+    verifyCopy:verified('verifyCopy'),
+    inspectTeachingScope:verified('inspectTeachingScope'),
+    async verifyClassroomTeacher(courseId,email) {
+      if (await primary.verifyClassroomTeacher(courseId,email)) return true;
+      report('verifyClassroomTeacher',{courseId});
+      return fallback.verifyClassroomTeacher(courseId,email);
+    },
+  };
 }
 
 function observeBinding(assignment, input) {

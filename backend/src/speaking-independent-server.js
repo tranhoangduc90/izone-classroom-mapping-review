@@ -14,7 +14,7 @@ import { timingSafeEqual,createHash } from 'node:crypto';
 import { createIndependentDocuments,createDocsGateway,writeIndependentDocument } from './speaking-independent-documents.js';
 import { createOpeningDocsGateway,loadDocsReadCredentials,createDirectDocsReader } from './speaking-docs-read.js';
 import { startSpeakingProgressDocsWorker } from './speaking-progress-docs.js';
-import { createSpeakingClassroomSource,createSpeakingClassroomGoogle } from './speaking-classroom-source.js';
+import { createSpeakingClassroomSource,createSpeakingClassroomGoogle,withSpeakingClassroomReadFallback } from './speaking-classroom-source.js';
 import { createSpeakingClassroomRegistry } from './speaking-classroom-registry.js';
 import { createSpeakingClassroomEntry } from './speaking-classroom-entry.js';
 import { createSpeakingClassroomCtaWriter } from './speaking-classroom-cta.js';
@@ -209,11 +209,19 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const nativeReceipt = nativeDocs ? createNativeIndependentReceiptWriter({ pool, ...nativeDocs }) : null;
   const source=createIndependentSourceClient({base:env.SPEAKING_SOURCE_URL,secret:env.SPEAKING_SOURCE_SECRET});
   const classroomCopyBoundary=createSpeakingClassroomCopyBoundary(pool);
-  const classroomRegistry=env.SPEAKING_CLASSROOM_READ_CREDENTIALS_FILE?(()=>{
-    const credentials=loadDocsReadCredentials(env.SPEAKING_CLASSROOM_READ_CREDENTIALS_FILE);
-    const classroomSource=createSpeakingClassroomSource({
-      google:createSpeakingClassroomGoogle(credentials),documents:createDirectDocsReader({credentials}),catalogue:source,
+  const classroomReadFile=env.SPEAKING_CLASSROOM_READ_CREDENTIALS_FILE;
+  const fallbackReadFile=env.SPEAKING_CLASSROOM_FALLBACK_READ_CREDENTIALS_FILE;
+  if(fallbackReadFile&&!classroomReadFile)throw new Error('SPEAKING_CLASSROOM_PRIMARY_READ_REQUIRED');
+  const classroomRegistry=classroomReadFile?(()=>{
+    const primary=loadDocsReadCredentials(classroomReadFile);
+    const fallback=fallbackReadFile?loadDocsReadCredentials(fallbackReadFile):null;
+    if(fallback?.refreshToken===primary.refreshToken)throw new Error('SPEAKING_CLASSROOM_READ_ACCOUNTS_DUPLICATE');
+    const reader=credentials=>createSpeakingClassroomSource({
+      google:createSpeakingClassroomGoogle(credentials),
+      documents:createDirectDocsReader({credentials,allowReadOnly:true}),catalogue:source,
     });
+    const classroomSource=withSpeakingClassroomReadFallback(reader(primary),fallback?reader(fallback):null,
+      event=>console.info(JSON.stringify(event)));
     return createSpeakingClassroomRegistry({pool,source:classroomSource,catalogue:source});
   })():undefined;
   const googleClientId=env.SPEAKING_CLASSROOM_GOOGLE_CLIENT_ID;
@@ -226,10 +234,13 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     log:event=>console.info(JSON.stringify(event)),
   }):undefined;
   const classroomWriteCredentials=env.SPEAKING_CLASSROOM_DOCS_WRITE_CREDENTIALS_FILE;
+  const fallbackWriteFile=env.SPEAKING_CLASSROOM_FALLBACK_DOCS_WRITE_CREDENTIALS_FILE;
+  if(fallbackWriteFile&&!classroomWriteCredentials)throw new Error('SPEAKING_CLASSROOM_PRIMARY_WRITE_REQUIRED');
   if(classroomWriteCredentials && !classroomEntry) throw new Error('SPEAKING_CLASSROOM_ENTRY_REQUIRED_FOR_WRITES');
   const classroomCtaWriter=classroomWriteCredentials?createSpeakingClassroomCtaWriter({
     pool,copyBoundary:classroomCopyBoundary,registry:classroomRegistry,
     gateway:createSpeakingProgressGoogle({credentialFile:classroomWriteCredentials}),
+    fallbackGateway:fallbackWriteFile?createSpeakingProgressGoogle({credentialFile:fallbackWriteFile}):undefined,
     log:event=>console.info(JSON.stringify(event)),
   }):undefined;
   const gateway=env.SPEAKING_DOCS_GATEWAY_URL?createDocsGateway({url:env.SPEAKING_DOCS_GATEWAY_URL,secret:env.SPEAKING_DOCS_GATEWAY_SECRET}):null;
