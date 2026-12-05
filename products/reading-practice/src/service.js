@@ -3,6 +3,7 @@ import {CODE,TOTAL_MS,ReadingError,fail,hash,secret,uuid,emptyDraft,validateCont
 import {lessonFor} from './lessons.js';
 import {createTeacherProgress} from './teacher-progress.js';
 import {createEntryContext} from './entry-context.js';
+import {createClassroomPracticeEntry,classroomPreparation,requireClassroomStart} from './classroom-practice-entry.js';
 import {createJournalTransaction,readingDraftChanged} from './journal-observer.js';
 
 // Chỉ dùng pool của kho Reading. Mọi thay đổi lượt và job Docs cùng commit hoặc rollback.
@@ -13,11 +14,17 @@ export async function transaction(pool,fn){
 }
 const initialState=()=>({attempts:[],events:[],firstCompleted:null,sequence:0});
 const syncsHomework=b=>Boolean(b.document_id||b.owner_proof?.mode==='shared');
-export function createReadingService({pool,context,clock=Date.now,pageBase,resolveCurrentOwner,journal=null,verifyBinding=async()=>fail('OWNER_PROOF_REQUIRED','Chưa cấu hình đối chiếu chủ bản Docs.',503)}){
+export function createReadingService({pool,context,clock=Date.now,pageBase,resolveCurrentOwner,journal=null,verifyClassroomEntry,verifyBinding=async()=>fail('OWNER_PROOF_REQUIRED','Chưa cấu hình đối chiếu chủ bản Docs.',503)}){
  const observedTransaction=createJournalTransaction({pool,transaction,journal,clock});
  const entryContext=createEntryContext({pool,context,schema:'reading_practice',fail,lessonFor,resolveCurrentOwner});
  async function guardEntry({documentId,code,token,entryToken}){
-  const expected=await entryContext.resolve({documentId,code}),b=await binding(pool,{token,entryToken});
+  const b=await binding(pool,{token,entryToken});
+  if(b.classroom_delivery_id){
+   if(!token||b.document_id!==documentId||b.code!==code)
+    fail('ENTRY_OWNER_MISMATCH','Phiên đã lưu khác chủ link. Hãy xác nhận đúng người học.',403);
+   return {bindingId:b.id};
+  }
+  const expected=await entryContext.resolve({documentId,code});
   if(b.id!==expected.bindingId)fail('ENTRY_OWNER_MISMATCH','Phiên đã lưu khác chủ link. Hãy xác nhận đúng người học.',403);
   return expected;
  }
@@ -26,12 +33,18 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
   const params=[token?hash(token):entryToken?hash(entryToken):bindingId];
   const where=token?'b.id=(SELECT binding_id FROM reading_practice.student_session WHERE token_hash=$1 AND expires_at>now())'
    :entryToken?'b.entry_hash=$1':'b.id=$1';
-  const rows=(await db.query(`SELECT b.*,a.class_id,a.class_code,a.status AS assignment_status,a.content_id,
+  const rows=(await db.query(`SELECT b.*,a.class_id,COALESCE(a.class_code,d.class_name) AS class_code,CASE WHEN d.id IS NOT NULL THEN 'open' ELSE a.status END AS assignment_status,
+   d.course_id AS classroom_course_id,d.coursework_id AS classroom_coursework_id,d.classroom_release_at,
+   d.template_document_id,COALESCE(a.content_id,d.content_id) AS content_id,
    c.code,c.version,c.definition,c.answer_key,c.explanations FROM reading_practice.binding b
-   JOIN reading_practice.assignment a ON a.id=b.assignment_id JOIN reading_practice.content c ON c.id=a.content_id
+   LEFT JOIN reading_practice.assignment a ON a.id=b.assignment_id
+   LEFT JOIN reading_practice.classroom_delivery d ON d.id=b.classroom_delivery_id
+   JOIN reading_practice.content c ON c.id=COALESCE(a.content_id,d.content_id)
    WHERE ${where}`,params)).rows;
   if(rows.length!==1)fail('UNAUTHORIZED','Link hoặc phiên bài Reading không còn hợp lệ.',401);
-  const b=rows[0];b.member=await context.student(b.class_id,b.student_ref);
+  const b=rows[0];
+  b.member=b.classroom_delivery_id?(b.cta_verified_at&&b.owner_proof?.name?{name:b.owner_proof.name}:undefined):
+   await context.student(b.class_id,b.student_ref);
   if(!b.member&&!history)fail('STUDENT_NOT_ELIGIBLE','Hồ sơ học viên chưa có quyền mở bài này.',403);
   b.member??={name:'Học viên không còn trong danh sách đang học'};
   return b;
@@ -44,10 +57,11 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
    const waitingForWrite=job&&job.status!=='verified'&&head?.error_code==='DOC_WRITE_UNAVAILABLE';
    return {...event,docs:syncsHomework(b)?job?.status||'pending':'not_applicable',...(waitingForWrite?{docsIssue:'write_unavailable'}:{})};
   });
-  return{identity:{studentRef:b.student_ref,name:b.member.name,classCode:b.class_code,assignmentId:b.assignment_id,
-   bindingId:b.id,entryMode:b.document_id?'homework':'shared',documentId:b.document_id,documentUrl:b.document_id?`https://docs.google.com/document/d/${b.document_id}/edit?tab=${encodeURIComponent(b.tab_id)}`:null},
+  const preparation=classroomPreparation(b,clock);
+  return{identity:{studentRef:b.student_ref,name:b.member.name,classCode:b.class_code,assignmentId:b.assignment_id||b.classroom_delivery_id,
+   bindingId:b.id,entryMode:preparation?'classroom':b.document_id?'homework':'shared',documentId:b.document_id,documentUrl:b.document_id?`https://docs.google.com/document/d/${b.document_id}/edit?tab=${encodeURIComponent(b.tab_id)}`:null},
    lesson:lessonFor(b.code),attempts:state.attempts.map(publicAttempt),events,firstCompleted:state.firstCompleted,annotationLimit:READING_ANNOTATION_LIMIT,
-   ...(lease?{lease}:{}),...(definition?{definition:b.definition}:{})};
+   ...(preparation?{preparation,contentVersion:b.version}:{}),...(lease?{lease}:{}),...(definition?{definition:b.definition}:{})};
  }
  async function work(db,b){
   await db.query('INSERT INTO reading_practice.work(binding_id,state) VALUES($1,$2) ON CONFLICT DO NOTHING',[b.id,initialState()]);
@@ -311,6 +325,7 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
   });
  }
  const begin=input=>operation(input,'begin',async(db,b,state,record)=>{
+  requireClassroomStart(b,clock);
   if(b.assignment_status!=='open')fail('ASSIGNMENT_CLOSED','Bài chưa mở hoặc đã đóng.');
   if(state.attempts.length)fail('ATTEMPT_EXISTS','Bạn đã có lần làm bài. Dùng Tiếp tục hoặc Reset.');
   const{a,lease}=createAttempt(state,input.owner,b.code);await enqueue(db,b,state,a,record);return view(db,b,state,{lease,definition:true});
@@ -344,6 +359,7 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
   });
  }
  const reset=input=>operation(input,'reset',async(db,b,state,record)=>{
+  requireClassroomStart(b,clock);
   if(b.assignment_status!=='open')fail('ASSIGNMENT_CLOSED','Bài đã đóng, chưa thể tạo lượt mới.');
   const old=state.attempts.at(-1);if(!old||old.id!==input.attemptId)fail('ATTEMPT_CHANGED','Lần làm bài đã đổi.');
   if(old.status==='submitted'&&input.lease)fail('ATTEMPT_CLOSED','Lần này vừa được nộp. Xem kết quả trước khi reset.');
@@ -393,6 +409,7 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
   const row=(await pool.query("UPDATE reading_practice.doc_job SET status='pending',available_at=now(),attempts=0,lease_id=null,lease_until=null,error_code=null WHERE id=$1 AND status='blocked' RETURNING id",[jobId])).rows[0];
   if(!row)fail('JOB_NOT_BLOCKED','Chỉ gửi lại công việc đã bị chặn.',409);return{jobId,status:'pending'};
  }
- return{entryContext:entryContext.resolve,guardEntry,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,classroomDelivery,lessonCatalog,lessonRoster,sharedLogin,
+ const classroomEntry=createClassroomPracticeEntry({pool,transaction,clock,pageBase,verifyClassroomEntry,binding,view,initialState});
+ return{entryContext:entryContext.resolve,classroomCopy:classroomEntry.copy,classroomLogin:classroomEntry.login,guardEntry,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,classroomDelivery,lessonCatalog,lessonRoster,sharedLogin,
   teacherProgress:createTeacherProgress({pool,context})};
 }
