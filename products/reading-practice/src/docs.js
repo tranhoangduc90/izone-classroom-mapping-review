@@ -168,7 +168,7 @@ export function createDocsAdapter(auth){
  }};
 }
 // Hàng xử lý có thứ tự theo học viên. Ghi xong phải đọc lại chữ và link trước khi báo verified.
-export function createDocsWorker({pool,docs,resolveSharedHomework,journal=null,clock=Date.now,sharedDocs=null}){
+export function createDocsWorker({pool,docs,resolveSharedHomework,journal=null,clock=Date.now,sharedDocs=null,verifyClassroomDocument}){
  async function once(){
   const job=await transaction(pool,async db=>{
    const row=(await db.query(`SELECT j.* FROM reading_practice.doc_job j WHERE
@@ -184,6 +184,14 @@ export function createDocsWorker({pool,docs,resolveSharedHomework,journal=null,c
   try{
    let b=await readDocsBinding(pool,'reading_practice',job,journal);
    observer=createDocsObserver({journal,job,binding:b,clock});observer.emit('started');
+   if(b.classroom_delivery_id){
+    if(!verifyClassroomDocument||!b.cta_verified_at)fail('OWNER_SOURCE_UNAVAILABLE','Chưa đối chiếu được chủ Docs Classroom.');
+    await verifyClassroomDocument({
+     courseId:b.classroom_course_id,courseWorkId:b.classroom_coursework_id,code:b.code,version:b.version,
+     templateDocumentId:b.template_document_id,submissionId:b.classroom_submission_id,documentId:b.document_id,
+     tabId:b.tab_id,googleUserId:b.classroom_google_user_id,
+    });
+   }
    if(!b.document_id){
     if(b.owner_proof?.mode!=='shared'||!resolveSharedHomework)fail('DOC_OWNER_UNAVAILABLE','Chưa cấu hình đối chiếu Homework cho link chung.');
     const target=await resolveSharedHomework(b);
