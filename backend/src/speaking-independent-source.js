@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { SpeakingHomeworkError } from './speaking-homework.js';
+import { createSpeakingClassroomErp } from './speaking-classroom-erp.js';
 import { buildTeacherClassAccessPredicate } from './teacher-class-access-sql.js';
 
 const active = `m.status='approved' AND m.classroom_user_id IS NOT NULL AND EXISTS
@@ -75,6 +76,8 @@ export function createIndependentSource({ pool, independentBase='', workerSecret
         AND m.status='approved' AND m.classroom_user_id IS NOT NULL AND NOT(${active})`,[scope.class_id])).rows;
     return { template:t, scope, students, selectionStudents, excludedStudents, member, exercises, recommendations };
   }
+  const {classroomMapping,classroomMember}=createSpeakingClassroomErp({pool});
+
   async function teacher({ classId, reviewer }) {
     if (reviewer.canAccessAllClasses) return true;
     if (!classId || classId==='unlinked') return false;
@@ -97,11 +100,17 @@ export function createIndependentSource({ pool, independentBase='', workerSecret
     let independent=false;
     if(req.path==='/internal/assignments/register') {
       try {
-        const t=await template(req.body.assignmentCode);
-        // Nguồn mới đi theo bài web; nguồn đã đăng ký giữ ID và lịch sử cũ.
-        independent=t.lesson>=6 || !(await pool.query(`SELECT 1 FROM speaking_homework.assignment
-          WHERE course_id=$1 AND (course_work_id=$2 OR assignment_code=$3)`,
-          [req.body.courseId,req.body.courseWorkId,req.body.assignmentCode])).rows.length;
+        await template(req.body.assignmentCode);
+        const key=[req.body.courseId,req.body.courseWorkId];
+        const existing=await sourceRows(`SELECT assignment_code FROM speaking_independent.route_source
+          WHERE course_id=$1 AND course_work_id=$2`,key);
+        const {rows:legacy}=await pool.query(`SELECT assignment_code FROM speaking_homework.assignment
+          WHERE course_id=$1 AND course_work_id=$2`,key);
+        if(existing.length>1 || legacy.length>1 || (existing.length && legacy.length)
+          || [...existing,...legacy].some(row=>row.assignment_code!==req.body.assignmentCode))
+          throw new SpeakingHomeworkError('SOURCE_CONFLICT','Bài Classroom đã có đăng ký không khớp. Hãy đối soát trước khi tiếp tục.',409);
+        // Keep the engine of an existing Coursework. A repeated code on another Coursework is a new source.
+        independent=legacy.length===0;
       }
       catch(e){if(e.code!=='UNSUPPORTED_ASSIGNMENT')throw e;}
     } else if(req.path.startsWith('/internal/classroom-copies/')) {
@@ -119,5 +128,5 @@ export function createIndependentSource({ pool, independentBase='', workerSecret
     const data=await response.json();
     res.status(response.status).json(data);
   }
-  return { context, teacher, scopes, forward };
+  return { context, teacher, scopes, forward, classroomMapping, classroomMember };
 }

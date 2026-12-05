@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { PGlite } from '@electric-sql/pglite';
+import request from 'supertest';
+import { createIndependentApp } from '../src/speaking-independent-server.js';
+import { createSpeakingClassroomSource } from '../src/speaking-classroom-source.js';
+import { createSpeakingClassroomRegistry } from '../src/speaking-classroom-registry.js';
+
+const assignmentCode='67-speaking-ly_do_hanh_vi';
+const sourceVersion='2026-12-05T10:00:00.000Z';
+const courseId='910000000001', courseWorkId='910000000002', googleUserId='100000000000000000001';
+const templateDocumentId='fixture-template', documentId='fixture-copy', submissionId='fixture-submission';
+const event={courseId,courseWorkId,assignmentCode,sourceVersion,templateDocumentId};
+const copyInput={courseId,courseWorkId,assignmentCode,documentId,submissionId,googleUserId,version:'a'.repeat(64)};
+
+function documentFixture(id, code=assignmentCode) {
+  const line=(content,startIndex)=>({paragraph:{elements:[{startIndex,textRun:{content}}]}});
+  return {documentId:id,revisionId:'rev-'+id,tabs:[{tabProperties:{tabId:'t.0'},documentTab:{body:{content:[
+    line('SPEAKING - HOMEWORK\n'+code+'\n',1),
+    line('NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP SPEAKING\n',55),
+    line('TÌNH TRẠNG NỘP BÀI SPEAKING\n',99),
+  ]}}}]};
+}
+
+function fixture() {
+  const state={mapping:'unmapped', active:true, teacher:true, title:'Bài Speaking', digest:'a'.repeat(64),
+    templateIds:[templateDocumentId,'pdf-fixture'], copyIds:[documentId], owner:'student@example.test', code:assignmentCode,
+    sourceVersion, assigned:[googleUserId], submissionUser:googleUserId};
+  const google={
+    course:async id=>({id,name:'DEV lớp ngoài khóa',courseState:state.active?'ACTIVE':'ARCHIVED'}),
+    teacher:async id=>({courseId:id,userId:state.teacher?'100000000000000000009':'unknown'}),
+    coursework:async (id,work)=>({courseId:id,id:work,state:'PUBLISHED',workType:'ASSIGNMENT',title:state.title,
+      assigneeMode:'INDIVIDUAL_STUDENTS',individualStudentsOptions:{studentIds:state.assigned},updateTime:state.sourceVersion,
+      materials:state.templateIds.map(id=>({driveFile:{shareMode:'STUDENT_COPY',driveFile:{id}}}))}),
+    submission:async (id,work,submission)=>({courseId:id,courseWorkId:work,id:submission,userId:state.submissionUser,
+      assignmentSubmission:{attachments:state.copyIds.map(id=>({driveFile:{id}}))}}),
+    student:async (id,userId)=>({courseId:id,userId,profile:{id:userId,emailAddress:'student@example.test',name:{fullName:'Học viên thử'}}}),
+    file:async id=>({id,mimeType:id==='pdf-fixture'?'application/pdf':'application/vnd.google-apps.document',
+      owners:[{emailAddress:state.owner}]}),
+  };
+  const catalogue={
+    classroomMapping:async()=>({state:state.mapping,classId:'49621',classCode:'QA-MAPPED'}),
+    classroomMember:async input=>{
+      assert.equal(input.email,'student@example.test');
+      return state.member || {state:'review'};
+    },
+    context:async({assignmentCode})=>({template:{assignmentCode,digest:state.digest,title:'Speaking Lesson 6'}}),
+  };
+  const documents={get:async id=>documentFixture(id,state.code)};
+  return {source:createSpeakingClassroomSource({google,documents,catalogue}),state,catalogue};
+}
+
+test('Speaking Classroom verifies the managed, current Coursework and personal Drive owner',async()=>{
+  const {source,state}=fixture();
+  const assignment=await source.inspect(event);
+  assert.equal(assignment.templateDocumentId,templateDocumentId);
+  assert.equal((await source.verifyCopy(copyInput,assignment)).tabId,'t.0');
+  state.teacher=false;
+  await assert.rejects(source.inspect(event),{code:'CLASSROOM_COURSE_NOT_MANAGED'});
+  state.teacher=true; state.active=false;
+  await assert.rejects(source.inspect(event),{code:'CLASSROOM_COURSE_NOT_MANAGED'});
+  state.active=true; state.mapping='review';
+  await assert.rejects(source.inspect(event),{code:'CLASSROOM_ERP_REVIEW_REQUIRED'});
+  state.mapping='unmapped'; state.sourceVersion='2026-12-05T10:01:00.000Z';
+  await assert.rejects(source.inspect(event),{code:'CLASSROOM_COURSEWORK_CHANGED'});
+  state.sourceVersion=sourceVersion;
+  await assert.rejects(source.verifyCopy({...copyInput,documentId:templateDocumentId},assignment),{code:'CLASSROOM_COPY_NOT_ASSIGNED'});
+  await assert.rejects(source.verifyCopy({...copyInput,courseWorkId:'910000000009'},assignment),{code:'CLASSROOM_ASSIGNMENT_MISMATCH'});
+  state.assigned=[];
+  await assert.rejects(source.verifyCopy(copyInput,assignment),{code:'CLASSROOM_COPY_NOT_ASSIGNED'});
+  state.assigned=[googleUserId]; state.submissionUser='100000000000000000002';
+  await assert.rejects(source.verifyCopy(copyInput,assignment),{code:'CLASSROOM_COPY_OWNER_CHANGED'});
+  state.submissionUser=googleUserId; state.owner='another@example.test';
+  await assert.rejects(source.verifyCopy(copyInput,assignment),{code:'CLASSROOM_COPY_OWNER_CHANGED'});
+  state.owner='student@example.test'; state.copyIds=[];
+  await assert.rejects(source.verifyCopy(copyInput,assignment),{code:'CLASSROOM_COPY_ATTACHMENT_CHANGED'});
+  state.copyIds=[documentId,'another-copy'];
+  await assert.rejects(source.verifyCopy(copyInput,assignment),{code:'SPEAKING_CTA_SOURCE_AMBIGUOUS'});
+  state.copyIds=[documentId]; state.code='67-speaking-other';
+  await assert.rejects(source.inspect(event),{code:'SPEAKING_CTA_SOURCE_AMBIGUOUS'});
+});
+
+test('internal Speaking registry pins digest per Coursework and keeps read-only checks side effect free',async t=>{
+  const pool=new PGlite();t.after(()=>pool.close());
+  await pool.exec('CREATE SCHEMA speaking_independent; CREATE ROLE speaking_independent_api;');
+  await pool.exec(await readFile(new URL('../ops/migrations/202612050001_speaking_classroom_registry.sql',import.meta.url),'utf8'));
+  const {source,state,catalogue}=fixture();
+  const classroomRegistry=createSpeakingClassroomRegistry({pool,source,catalogue});
+  const app=createIndependentApp({service:{},classroomRegistry,workerSecret:'test-worker-secret'});
+  const route='/api/speaking-homework-independent/internal/classroom-native';
+  const post=path=>request(app).post(route+path).set('x-speaking-worker-secret','test-worker-secret');
+  await request(app).post(route+'/assignment').send(event).expect(401);
+  await post('/copy/check').send(copyInput).expect(409);
+  const dry=await post('/assignment').send(event).expect(200);
+  assert.equal(dry.body.result.status,'eligible');
+  const preflight=await post('/copy/check').send({...copyInput,sourceVersion,templateDocumentId,checkOnly:true}).expect(200);
+  assert.equal(preflight.body.result.status,'eligible');
+  assert.equal((await pool.query('SELECT count(*)::int n FROM speaking_independent.classroom_assignment')).rows[0].n,0);
+  const calls=await Promise.all([classroomRegistry.register(event),classroomRegistry.register(event)]);
+  assert.equal(calls.filter(receipt=>receipt.created).length,1);
+  assert.deepEqual(calls.map(receipt=>receipt.version),['a'.repeat(64),'a'.repeat(64)]);
+  state.digest='b'.repeat(64);
+  const repeated=await post('/assignment').send(event).expect(200);
+  assert.equal(repeated.body.result.version,'a'.repeat(64));
+  assert.equal(repeated.body.result.created,false);
+  const other=await post('/assignment').send({...event,courseWorkId:'910000000009',checkOnly:false}).expect(200);
+  assert.equal(other.body.result.version,'b'.repeat(64));
+  assert.equal((await pool.query('SELECT count(*)::int n FROM speaking_independent.classroom_assignment')).rows[0].n,2);
+  const copy=await post('/copy/check').send(copyInput).expect(200);
+  assert.equal(copy.body.result.status,'eligible');
+  assert.equal(copy.body.result.documentId,documentId);
+  assert.ok(!('googleUserId' in copy.body.result));
+  assert.ok(!('studentName' in copy.body.result));
+  await post('/copy/check').send({...copyInput,version:'b'.repeat(64)}).expect(409);
+});
+
+test('Speaking mapped course keeps ambiguous and stale ERP identities in review',async()=>{
+  const {source,state}=fixture();
+  state.mapping='mapped';
+  const assignment=await source.inspect(event);
+  await assert.rejects(source.verifyCopy(copyInput,assignment),{code:'CLASSROOM_ERP_REVIEW_REQUIRED'});
+  const member={state:'mapped',classId:'49621',classCode:'QA-MAPPED',studentRef:'f58b1f67-c98a-4d12-8ca3-90b3f1744971'};
+  state.member={...member,classId:'49622'};
+  await assert.rejects(source.verifyCopy(copyInput,assignment),{code:'CLASSROOM_ERP_REVIEW_REQUIRED'});
+  state.member=member;
+  assert.deepEqual((await source.verifyCopy(copyInput,assignment)).erpIdentity,member);
+  state.mapping='existing';
+  await assert.rejects(source.inspect(event),{code:'CLASSROOM_SPEAKING_EXISTING_SOURCE'});
+});
