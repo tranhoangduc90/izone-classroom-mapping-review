@@ -8,6 +8,7 @@ import {createDocsAdapter,createDocsWorker,planDocWrite} from './docs.js';
 import {createOwnerVerifier,createOwnerResolver,readOwnerSource} from './owner.js';
 import {createCtaRegistrar} from './cta-registration.js';
 import {createSharedHomeworkResolver} from './shared-homework.js';
+import {classroomPracticeSource} from './classroom-practice-source.js';
 import {publisherFromEnv,verifyClassroomCopy} from './cta-confirmation-client.js';
 import {startPracticeJournal,stopPracticeJournal} from './learning-journal-runtime.js';
 
@@ -25,7 +26,8 @@ if(c.GOOGLE_APPLICATION_CREDENTIALS)auth=await new GoogleAuth({scopes:['https://
 else{auth=new OAuth2Client(c.READING_DOCS_CLIENT_ID,c.READING_DOCS_CLIENT_SECRET);auth.setCredentials({refresh_token:c.READING_DOCS_REFRESH_TOKEN});}
 const docs=createDocsAdapter(auth);
 const verifyBinding=createOwnerVerifier({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY,auth,docs});
-const service=createReadingService({pool,context,pageBase:c.READING_PAGE_BASE,resolveCurrentOwner:input=>readOwnerSource({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY},input),verifyBinding,journal:journalRuntime?.metadata});
+const verifyClassroomEntry=classroomPracticeSource();
+const service=createReadingService({pool,context,pageBase:c.READING_PAGE_BASE,resolveCurrentOwner:input=>readOwnerSource({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY},input),verifyBinding,verifyClassroomEntry,journal:journalRuntime?.metadata});
 const registerCta=createCtaRegistrar({pool,service,context,docs,entryKey:c.READING_ADMIN_KEY,resolveOwner:createOwnerResolver({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY}),contentVersion:'legacy-unused',
  pageBase:c.READING_PAGE_BASE,verifyClassroomCopy:verifyClassroomCopy(auth),
  publishPending:publisherFromEnv(process.env,{product:'reading-practice',docs,planWrite:planDocWrite})});
@@ -36,7 +38,7 @@ const resolveSharedHomework=createSharedHomeworkResolver({url:c.READING_OWNER_SO
 const sharedDocsConfig=process.env.READING_PRACTICE_SHARED_DOCS_CONFIG;
 const sharedDocs=sharedDocsConfig?await (await import('/opt/izone-docs-write/leased-practice.js')).loadLeasedPracticeWriter(
  sharedDocsConfig,{Pool:pg.Pool,pool,product:'reading-practice'}):null;
-const worker=createDocsWorker({pool,docs,resolveSharedHomework,journal:journalRuntime?.metadata,sharedDocs});
+const worker=createDocsWorker({pool,docs,resolveSharedHomework,journal:journalRuntime?.metadata,sharedDocs,verifyClassroomDocument:verifyClassroomEntry});
 let stopping=false;
 const workerLoop=async()=>{while(!stopping){try{await worker.once();}catch(error){console.error(JSON.stringify({event:'reading_docs_worker_error',type:error.name}));}await new Promise(resolve=>setTimeout(resolve,1000));}};
 const workerDone=workerLoop();

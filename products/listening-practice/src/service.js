@@ -6,6 +6,7 @@ import {r2Eligible,R2_POLICY} from './audio-r2.js';
 import {lessonFor} from './lessons.js';
 import {createTeacherProgress} from './teacher-progress.js';
 import {createEntryContext} from './entry-context.js';
+import {createClassroomPracticeEntry,classroomPreparation,requireClassroomStart} from './classroom-practice-entry.js';
 import {createJournalTransaction} from './journal-observer.js';
 
 // Chỉ dùng pool của kho Reading. Mọi thay đổi lượt và job Docs cùng commit hoặc rollback.
@@ -15,11 +16,17 @@ export async function transaction(pool,fn){
  catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }
 const initialState=()=>({attempts:[],events:[],firstCompleted:null,sequence:0});
-export function createListeningService({pool,context,clock=Date.now,pageBase,resolveCurrentOwner,journal=null,verifyBinding=async()=>fail('OWNER_PROOF_REQUIRED','Chưa cấu hình đối chiếu chủ bản Docs.',503)}){
+export function createListeningService({pool,context,clock=Date.now,pageBase,resolveCurrentOwner,journal=null,verifyClassroomEntry,verifyBinding=async()=>fail('OWNER_PROOF_REQUIRED','Chưa cấu hình đối chiếu chủ bản Docs.',503)}){
  const observedTransaction=createJournalTransaction({pool,transaction,journal,clock});
  const entryContext=createEntryContext({pool,context,schema:'listening_practice',fail,lessonFor:code=>authoredLesson(code),resolveCurrentOwner});
  async function guardEntry({documentId,code,token,entryToken}){
-  const expected=await entryContext.resolve({documentId,code}),b=await binding(pool,{token,entryToken});
+  const b=await binding(pool,{token,entryToken});
+  if(b.classroom_delivery_id){
+   if(!token||b.document_id!==documentId||b.code!==code)
+    fail('ENTRY_OWNER_MISMATCH','Phiên đã lưu khác chủ link. Hãy xác nhận đúng người học.',403);
+   return {bindingId:b.id};
+  }
+  const expected=await entryContext.resolve({documentId,code});
   if(b.id!==expected.bindingId)fail('ENTRY_OWNER_MISMATCH','Phiên đã lưu khác chủ link. Hãy xác nhận đúng người học.',403);
   return expected;
  }
@@ -28,13 +35,19 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
   const params=[token?hash(token):entryToken?hash(entryToken):bindingId,CODE];
   const where=token?'b.id=(SELECT binding_id FROM listening_practice.student_session WHERE token_hash=$1 AND expires_at>now())'
    :entryToken?'b.entry_hash=$1':'b.id=$1';
-  const rows=(await db.query(`SELECT b.*,a.class_id,a.class_code,CASE WHEN shared.status='closed' THEN 'closed' ELSE a.status END AS assignment_status,a.content_id,
+  const rows=(await db.query(`SELECT b.*,a.class_id,COALESCE(a.class_code,d.class_name) AS class_code,CASE WHEN shared.status='closed' THEN 'closed' WHEN d.id IS NOT NULL THEN 'open' ELSE a.status END AS assignment_status,
+   d.course_id AS classroom_course_id,d.coursework_id AS classroom_coursework_id,d.classroom_release_at,
+   d.template_document_id,COALESCE(a.content_id,d.content_id) AS content_id,
    c.code,c.version,c.definition,c.answer_key,c.explanations FROM listening_practice.binding b
-   JOIN listening_practice.assignment a ON a.id=b.assignment_id JOIN listening_practice.content c ON c.id=a.content_id
+   LEFT JOIN listening_practice.assignment a ON a.id=b.assignment_id
+   LEFT JOIN listening_practice.classroom_delivery d ON d.id=b.classroom_delivery_id
+   JOIN listening_practice.content c ON c.id=COALESCE(a.content_id,d.content_id)
    LEFT JOIN listening_practice.shared_lesson shared ON shared.code=$2 AND shared.content_id=c.id
    WHERE ${where}`,params)).rows;
   if(rows.length!==1)fail('UNAUTHORIZED','Link hoặc phiên bài Reading không còn hợp lệ.',401);
-  const b=rows[0];b.member=await context.student(b.class_id,b.student_ref);
+  const b=rows[0];
+  b.member=b.classroom_delivery_id?(b.cta_verified_at&&b.owner_proof?.name?{name:b.owner_proof.name}:undefined):
+   await context.student(b.class_id,b.student_ref);
   if(!b.member&&!history)fail('STUDENT_NOT_ELIGIBLE','Hồ sơ học viên chưa có quyền mở bài này.',403);
   b.member??={name:'Học viên không còn trong danh sách đang học'};
   return b;
@@ -47,10 +60,11 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
    const waitingForWrite=job&&job.status!=='verified'&&head?.error_code==='DOC_WRITE_UNAVAILABLE';
    return {...event,docs:job?.status||'pending',...(waitingForWrite?{docsIssue:'write_unavailable'}:{})};
   });
-  return{identity:{studentRef:b.student_ref,name:b.member.name,classCode:b.class_code,assignmentId:b.assignment_id,
-   bindingId:b.id,entryMode:b.document_id?'homework':'shared',documentId:b.document_id||b.owner_proof?.homework?.documentId||null,documentUrl:(b.document_id||b.owner_proof?.homework?.documentId)?`https://docs.google.com/document/d/${b.document_id||b.owner_proof.homework.documentId}/edit?tab=${encodeURIComponent(b.tab_id||b.owner_proof.homework.tabId)}`:null},
+  const preparation=classroomPreparation(b,clock);
+  return{identity:{studentRef:b.student_ref,name:b.member.name,classCode:b.class_code,assignmentId:b.assignment_id||b.classroom_delivery_id,
+   bindingId:b.id,entryMode:preparation?'classroom':b.document_id?'homework':'shared',documentId:b.document_id||b.owner_proof?.homework?.documentId||null,documentUrl:(b.document_id||b.owner_proof?.homework?.documentId)?`https://docs.google.com/document/d/${b.document_id||b.owner_proof.homework.documentId}/edit?tab=${encodeURIComponent(b.tab_id||b.owner_proof.homework.tabId)}`:null},
    lesson:authoredLesson(b.code),attempts:state.attempts.map(publicAttempt),events,firstCompleted:state.firstCompleted,
-   ...(lease?{lease}:{}),...(definition?{definition:b.definition}:{})};
+   ...(preparation?{preparation,contentVersion:b.version}:{}),...(lease?{lease}:{}),...(definition?{definition:b.definition}:{})};
  }
  async function work(db,b){
   await db.query('INSERT INTO listening_practice.work(binding_id,state) VALUES($1,$2) ON CONFLICT DO NOTHING',[b.id,initialState()]);
@@ -178,6 +192,39 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
    return{code,version:contentVersion,status,url:url.href};
   });
  }
+ async function classroomDelivery(input){
+  const {courseId,courseWorkId,code,templateDocumentId,sourceVersion,className,classroomReleaseAt,checkOnly}=input;
+  lessonFor(code);
+  const key=[courseId,courseWorkId,code];
+  const read=async db=>(await db.query(`SELECT a.*,c.version,c.digest FROM listening_practice.classroom_delivery a
+    JOIN listening_practice.content c ON c.id=a.content_id WHERE a.course_id=$1 AND a.coursework_id=$2 AND a.code=$3`,key)).rows[0];
+  function receipt(row,created){
+   const release=row.classroom_release_at?new Date(row.classroom_release_at).toISOString():null;
+   if(row.template_document_id!==templateDocumentId||release!==classroomReleaseAt)
+    fail('CLASSROOM_PRACTICE_SOURCE_CHANGED','Mẫu hoặc lịch phát của bài đã đổi. Cần đối soát đăng ký đã ghim.',409);
+   return{ok:true,status:'registered',created,courseId,courseWorkId,code,templateDocumentId,
+    sourceVersion:row.source_version,className:row.class_name,classroomReleaseAt:release,version:row.version,digest:row.digest};
+  }
+  return transaction(pool,async db=>{
+   const known=await read(db);
+   if(known)return receipt(known,false);
+   const legacy=(await db.query(`SELECT 1 FROM listening_practice.assignment a JOIN listening_practice.content c ON c.id=a.content_id
+    WHERE c.code=$3 AND ((a.source_course_id=$1 AND a.source_work_id=$2) OR EXISTS(
+     SELECT 1 FROM listening_practice.binding b WHERE b.assignment_id=a.id
+     AND b.owner_proof->'homework'->>'courseId'=$1 AND b.owner_proof->'homework'->>'courseWorkId'=$2)) LIMIT 1`,key)).rows.length;
+   if(legacy)fail('CLASSROOM_PRACTICE_EXISTING_SOURCE','Bài này đã có đăng ký thực chiến. Giữ tuyến phục vụ hiện hành.',409);
+   const content=await sharedContent(db,code,{lock:!checkOnly});
+   if(checkOnly)return{ok:true,status:'eligible',created:false,courseId,courseWorkId,code,templateDocumentId,
+    sourceVersion,className,classroomReleaseAt,version:content.version,digest:content.digest};
+   const inserted=await db.query(`INSERT INTO listening_practice.classroom_delivery
+    (course_id,coursework_id,code,content_id,class_name,template_document_id,source_version,classroom_release_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING course_id`,
+    [...key,content.id,className,templateDocumentId,sourceVersion,classroomReleaseAt]);
+   const current=await read(db);
+   if(!current)fail('CLASSROOM_PRACTICE_UNVERIFIED','Chưa xác nhận được đăng ký từ kho thực chiến.',503);
+   return receipt(current,inserted.rows.length===1);
+  });
+ }
  async function lessonCatalog({code}){
   const content=await sharedContent(pool,code);
   return{lesson:lessonFor(code),version:content.version,classes:await context.classes()};
@@ -267,6 +314,7 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
   });
  }
  const begin=input=>operation(input,'begin',async(db,b,state,record)=>{
+  requireClassroomStart(b,clock);
   if(b.assignment_status!=='open')fail('ASSIGNMENT_CLOSED','Bài chưa mở hoặc đã đóng.');
   if(state.attempts.length)fail('ATTEMPT_EXISTS','Bạn đã có lần làm bài. Dùng Tiếp tục hoặc Reset.');
   const{a,lease}=createAttempt(state,input.owner,b.code);if(r2Eligible(b.definition.audio.sha256))a.audioDeliveryPolicy=R2_POLICY;await enqueue(db,b,state,a,record);return view(db,b,state,{lease,definition:true});
@@ -299,6 +347,7 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
   });
  }
  const reset=input=>operation(input,'reset',async(db,b,state,record)=>{
+  requireClassroomStart(b,clock);
   if(b.assignment_status!=='open')fail('ASSIGNMENT_CLOSED','Bài đã đóng, chưa thể tạo lượt mới.');
   const old=state.attempts.at(-1);if(!old||old.id!==input.attemptId)fail('ATTEMPT_CHANGED','Lần làm bài đã đổi.');
   if(old.status==='submitted'&&input.lease)fail('ATTEMPT_CLOSED','Lần này vừa được nộp. Xem kết quả trước khi reset.');
@@ -361,6 +410,7 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
   const row=(await pool.query("UPDATE listening_practice.doc_job SET status='pending',available_at=now(),attempts=0,lease_id=null,lease_until=null,error_code=null WHERE id=$1 AND status='blocked' RETURNING id",[jobId])).rows[0];
   if(!row)fail('JOB_NOT_BLOCKED','Chỉ gửi lại công việc đã bị chặn.',409);return{jobId,status:'pending'};
  }
- return{entryContext:entryContext.resolve,guardEntry,journalScopes,audioAccess,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,lessonCatalog,lessonRoster,sharedLogin,
+ const classroomEntry=createClassroomPracticeEntry({pool,transaction,clock,pageBase,verifyClassroomEntry,binding,view,initialState});
+ return{entryContext:entryContext.resolve,classroomCopy:classroomEntry.copy,classroomLogin:classroomEntry.login,guardEntry,journalScopes,audioAccess,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,classroomDelivery,lessonCatalog,lessonRoster,sharedLogin,
   teacherProgress:createTeacherProgress({pool,context})};
 }

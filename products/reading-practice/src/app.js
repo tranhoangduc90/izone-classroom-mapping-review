@@ -9,7 +9,7 @@ import {mountTeacherProgress} from './teacher-progress.js';
 import {lessonFor,LEGACY_CODE,ROBOTS_CODE} from './lessons.js';
 
 // API của Reading: kiểm đầu vào và quyền trước khi gọi dịch vụ. Lỗi chỉ trả mã và thông điệp an toàn.
-export function createApp({service,pool,origins,googleClientId,verifyGoogle,adminKey,registerCta,staticRoot,teacherCookiePath='/reading-practice-api/api',journal=null}){
+export function createApp({service,pool,origins,googleClientId,verifyGoogle,adminKey,registerCta,staticRoot,teacherCookiePath='/reading-practice-api/api',journal=null,classroomPracticeRegistrationEnabled=process.env.READING_PRACTICE_CLASSROOM_REGISTRATION_ENABLED==='true'}){
  const app=express();app.disable('x-powered-by');app.set('trust proxy',1);
  const teacherSessions=createTeacherSessions({pool,cookiePath:teacherCookiePath});
  app.use(helmet({contentSecurityPolicy:false,referrerPolicy:{policy:'no-referrer'}}));
@@ -36,6 +36,14 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
  if(journal)app.post('/api/journal-events',wrap(async(req,res)=>{
   const reply=await journal.collect({method:req.method,headers:req.headers,body:req.body});
   res.set(reply.headers).status(reply.status).json(reply.body);
+ }));
+ app.post('/api/classroom-login',wrap(async(req,res)=>{
+  const input=z.object({bindingId:z.uuid(),credential:z.string().min(10).max(10000)}).strict().parse(req.body);
+  let account;
+  try{account=await verifyGoogle(input.credential);}
+  catch{throw new ReadingError('GOOGLE_IDENTITY_INVALID','Phiên đăng nhập Google không hợp lệ. Hãy đăng nhập lại.',401);}
+  res.set('Cache-Control','no-store');
+  res.json(await service.classroomLogin({bindingId:input.bindingId,account}));
  }));
  const token=req=>/^Bearer ([\w-]{43})$/.exec(req.headers.authorization||'')?.[1];
  const entry=z.object({entryToken:z.string().regex(/^[\w-]{43}$/)}).strict();
@@ -107,6 +115,27 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   res.set('Cache-Control','no-store');next();
  });
  app.get('/api/admin/status',wrap(async(req,res)=>res.json(await service.operationsStatus())));
+ app.post('/api/admin/classroom-practice/assignment',wrap(async(req,res)=>{
+  const id=z.string().regex(/^[1-9][0-9]{0,19}$/);
+  const schema=z.object({courseId:id,courseWorkId:id,code:z.string().regex(/^67-practice-reading_[a-z0-9_-]+$/),
+   templateDocumentId:z.string().regex(/^[A-Za-z0-9_-]{20,200}$/),sourceVersion:z.iso.datetime({offset:true}),
+   className:z.string().trim().min(1).max(500),classroomReleaseAt:z.iso.datetime().nullable(),checkOnly:z.boolean().default(true)}).strict();
+  const input=schema.parse(req.body);
+  if(!input.checkOnly&&!classroomPracticeRegistrationEnabled)
+    throw new ReadingError('CLASSROOM_PRACTICE_REGISTRATION_DISABLED','Chưa mở tự đăng ký bài thực chiến.',503);
+  res.json(await service.classroomDelivery(input));
+ }));
+ app.post('/api/admin/classroom-practice/copy',wrap(async(req,res)=>{
+  if(!classroomPracticeRegistrationEnabled)
+   throw new ReadingError('CLASSROOM_PRACTICE_REGISTRATION_DISABLED','Chưa mở tự đăng ký bài thực chiến.',503);
+  const decimal=z.string().regex(/^[1-9][0-9]{0,19}$/),file=z.string().regex(/^[A-Za-z0-9_-]{20,200}$/);
+  const input=z.object({courseId:decimal,courseWorkId:decimal,code:z.string().regex(/^67-practice-reading_[a-z0-9_-]+$/),
+   version:z.string().min(1).max(80),templateDocumentId:file,documentId:file,tabId:z.string().regex(/^[\w.-]{1,120}$/),
+   submissionId:z.string().regex(/^[\w-]{1,200}$/),googleUserId:z.string().regex(/^[1-9][0-9]{0,39}$/),
+   observedUrl:z.string().url().max(1500).optional(),boundary:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+   revision:z.string().min(1).max(200).optional()}).strict().parse(req.body);
+  res.json(await service.classroomCopy(input));
+ }));
  app.post('/api/admin/register-cta',wrap(async(req,res)=>{
   if(!registerCta)throw new ReadingError('CTA_UNAVAILABLE','Chưa cấu hình đăng ký CTA.',503);
   const input=z.object({schema_version:z.enum(['course67_cta_registration_v1','course67_cta_registration_v2']),course:z.literal(67),
