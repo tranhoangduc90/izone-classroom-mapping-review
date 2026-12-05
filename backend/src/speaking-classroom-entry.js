@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { withTransaction } from './db.js';
 import { SpeakingHomeworkError } from './speaking-homework.js';
+import { erpIdentityMatches } from './speaking-classroom-erp.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const randomToken = () => randomBytes(32).toString('base64url');
@@ -48,7 +49,7 @@ export function createSpeakingClassroomEntry({pool, registry, catalogue, copyBou
       courseWorkId:row.course_work_id, submissionId:row.submission_id,
       assignmentCode:row.assignment_code, version:row.template_digest,
     });
-    if (verified.tabId !== row.tab_id || verified.ctaUrl !== row.cta_url) throw scopeChanged();
+    if (verified.tabId !== row.tab_id || verified.ctaUrl !== row.cta_url || !erpIdentityMatches(row,verified)) throw scopeChanged();
     if (account && (typeof account.email!=='string' || account.email.toLowerCase()!==verified.studentEmail.toLowerCase())) throw identityRejected();
     return verified;
   }
@@ -80,9 +81,11 @@ export function createSpeakingClassroomEntry({pool, registry, catalogue, copyBou
       if (claimed.length!==1) throw identityRejected();
       const key = bindingKey(row.document_id);
       const { rows:[person] } = await db.query('INSERT INTO speaking_independent.profile ' +
-        '(identity_ref,profile_key,kind,student_name,course_id) VALUES($1,$2,$3,$4,$5) ' +
-        'ON CONFLICT(profile_key) DO UPDATE SET student_name=EXCLUDED.student_name RETURNING id,identity_ref',
-        [randomUUID(),key,'document',verified.studentName.slice(0,300),row.course_id]);
+        '(identity_ref,profile_key,kind,student_name,course_id,class_id,class_code,student_ref) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ' +
+        'ON CONFLICT(profile_key) DO UPDATE SET student_name=EXCLUDED.student_name RETURNING id,identity_ref,class_id,class_code,student_ref',
+        [randomUUID(),key,'document',verified.studentName.slice(0,300),row.course_id,row.erp_class_id,row.erp_class_code,row.erp_student_ref]);
+      if(String(person.class_id)!==String(row.erp_class_id) || person.class_code!==row.erp_class_code || person.student_ref!==row.erp_student_ref)
+        throw scopeChanged();
       const storedUnit = await db.query('SELECT * FROM speaking_independent.work_unit ' +
         'WHERE profile_id=$1 AND assignment_code=$2 AND context_key=$3',[person.id,row.assignment_code,key]);
       const unit = storedUnit.rows[0] || (await db.query(
@@ -96,7 +99,7 @@ export function createSpeakingClassroomEntry({pool, registry, catalogue, copyBou
       await db.query('INSERT INTO speaking_independent.classroom_session VALUES($1,$2,$3,$4)',
         [hash(accessToken),row.document_id,unit.id,new Date(now+3600000)]);
       return {accessToken,studentRef:person.identity_ref,workUnitId:unit.id,documentId:unit.document_id,
-        studentName:verified.studentName,classCode:'DOCS',className:verified.className,courseId:row.course_id,tabId:row.tab_id,assignment:unit.template};
+        studentName:verified.studentName,classCode:row.erp_class_code||'DOCS',className:verified.className,courseId:row.course_id,tabId:row.tab_id,assignment:unit.template};
     });
     log({event:'speaking_classroom_student_verified',courseId:row.course_id,courseWorkId:row.course_work_id,
       assignmentCode:row.assignment_code,version:row.template_digest,workUnitId:session.workUnitId});
@@ -110,7 +113,8 @@ export function createSpeakingClassroomEntry({pool, registry, catalogue, copyBou
       'JOIN speaking_independent.profile p ON p.id=u.profile_id ' +
       'JOIN speaking_independent.classroom_copy c ON c.document_id=s.document_id AND c.document_id=u.document_id ' +
       'AND c.tab_id=u.tab_id AND c.assignment_code=u.assignment_code AND c.template_digest=u.template_digest ' +
-      'AND c.course_id=p.course_id WHERE s.token_hash=$1 AND p.identity_ref=$2 AND s.expires_at>$3 ' +
+      'AND c.course_id=p.course_id AND p.class_id IS NOT DISTINCT FROM c.erp_class_id ' +
+      'AND p.student_ref IS NOT DISTINCT FROM c.erp_student_ref WHERE s.token_hash=$1 AND p.identity_ref=$2 AND s.expires_at>$3 ' +
       'AND c.cta_verified_at IS NOT NULL AND u.revoked_at IS NULL' + (lock?' FOR UPDATE OF u':''),
       [hash(identity.accessToken),identity.studentRef,new Date(clock())]);
     return unit;

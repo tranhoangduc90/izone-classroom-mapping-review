@@ -17,7 +17,7 @@ const latestSql = `SELECT DISTINCT ON(kind,part) * FROM speaking_independent.lin
 // Đầu vào: danh tính đã đối soát và mẫu bài từ nguồn sở hữu, không cần bài giao.
 // Lưu bài/biên nhận/hàng xử lý riêng; phần kiểm hội thoại tiếp tục dùng bộ kiểm Speaking.
 // Lỗi trả mã rõ ràng, transaction giữ bài cũ khi không thể chốt bài mới.
-export function createIndependentSpeaking({pool,accessSecret,source,documents,classroomCopyBoundary,classroomEntry,progressDocsEnabled=process.env.SPEAKING_PROGRESS_DOCS_ENABLED==='true'}) {
+export function createIndependentSpeaking({pool,accessSecret,source,documents,classroomCopyBoundary,classroomEntry,classroomTeacher,progressDocsEnabled=process.env.SPEAKING_PROGRESS_DOCS_ENABLED==='true'}) {
   const enqueueSpeakingProgress=progressDocsEnabled?enqueueProgress:enqueueExistingSpeakingProgress;
   const readSpeakingDocsProgress=progressDocsEnabled?readDocsProgress:existingSpeakingDocsProgress;
   if (String(accessSecret).length < 32) throw new Error('INDEPENDENT_ACCESS_SECRET_REQUIRED');
@@ -375,11 +375,17 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
     const {rows:[u]}=await pool.query(`SELECT u.*,p.class_id,p.class_code,p.student_name,p.course_id,r.id AS receipt_id,r.created_at AS receipt_created
       FROM speaking_independent.receipt r JOIN speaking_independent.work_unit u ON u.id=r.work_unit_id
       JOIN speaking_independent.profile p ON p.id=u.profile_id WHERE r.id=$1`,[receiptId]);
-    if(!u||!await source.teacher(u.class_id,headers)) fail('RECEIPT_NOT_FOUND','Không thấy bài hoặc bạn chưa có quyền xem.',404);
+    const notFound=()=>fail('RECEIPT_NOT_FOUND','Không thấy bài hoặc bạn chưa có quyền xem.',404);
+    if(!u)notFound();
+    let classroomScope;
+    if(u.context_key?.startsWith('classroom-copy:')){
+      if(!classroomTeacher)notFound();
+      classroomScope=await classroomTeacher.authorizeUnit(u,headers);
+    }else if(!await source.teacher(u.class_id,headers))notFound();
     const all=await links(u.id);
     const {rows:jobs}=await pool.query('SELECT kind,status,result FROM speaking_independent.job WHERE work_unit_id=$1',[u.id]);
     return {receipt_id:u.receipt_id,created_at:u.receipt_created,submitted_at:u.submitted_at,title:u.template.title,
-      class_id:u.class_id,class_code:u.class_code,student_name:u.student_name,document_id:u.document_id,course_id:u.course_id,
+      class_id:u.class_id,class_code:classroomScope?.className||u.class_code,student_name:u.student_name,document_id:u.document_id,course_id:u.course_id,
       links:Object.fromEntries(all.filter(l=>l.kind==='main').map(l=>[l.part,{url:l.share_url,questionCount:l.question_count,evidence:l.evidence,checkedAt:l.checked_at}])),
       practice_links:all.filter(l=>l.kind==='practice').map(l=>({slot:l.slot,exerciseTitle:l.exercise_title,url:l.share_url,status:l.status,evidence:l.evidence})),
       processing:Object.fromEntries(jobs.map(j=>[j.kind,{status:j.status}])),

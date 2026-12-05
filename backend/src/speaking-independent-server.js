@@ -18,6 +18,7 @@ import { createSpeakingClassroomSource,createSpeakingClassroomGoogle } from './s
 import { createSpeakingClassroomRegistry } from './speaking-classroom-registry.js';
 import { createSpeakingClassroomEntry } from './speaking-classroom-entry.js';
 import { createSpeakingClassroomCtaWriter } from './speaking-classroom-cta.js';
+import { createSpeakingClassroomTeacher } from './speaking-classroom-teacher.js';
 import { createSpeakingClassroomCopyBoundary } from './speaking-classroom-copy-boundary.js';
 import { createSpeakingProgressGoogle } from './speaking-progress-google.js';
 import { isNativeDocsClass, loadSpeakingNativeDocs } from './speaking-native-docs-config.js';
@@ -166,10 +167,12 @@ export function createIndependentSourceClient({base,secret,call=fetch}) {
   return {legacyOpen:async input=>legacyCodes.has(input.assignmentCode)?(await request('/internal/independent/legacy-open',input)).assignment:null,
     legacySession:async input=>legacyCodes.has(input.assignmentCode)?(await request('/internal/independent/legacy-session',input)).session:null,
     context,
-    classroomMapping:courseId=>request('/internal/independent/classroom-mapping',{courseId}),
+    classroomMapping:(courseId,courseWorkId)=>request('/internal/independent/classroom-mapping',{courseId,courseWorkId}),
+    classroomMember:input=>request('/internal/independent/classroom-member',input),
     legacyProgress:async(method,input,headers)=>['students','entry'].includes(method)
       ?request('/internal/independent/teacher-progress/'+method+'?'+new URLSearchParams(input),null,headers)
       :request('/internal/independent/teacher-progress/units/'+encodeURIComponent(input.id),null,headers),
+    teacherIdentity:headers=>request('/internal/independent/classroom-teacher-identity',null,headers),
     teacher:async(classId,headers)=>(await request(`/internal/independent/teacher-access/${classId||'unlinked'}`,null,headers)).allowed===true};
 }
 
@@ -240,12 +243,14 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     eligibleDocuments:z.array(z.string().regex(/^[A-Za-z0-9_-]{5,120}$/)).max(100).parse(csv(env.SPEAKING_SELF_MATCH_DOCUMENT_IDS))}):null;
   const selfMatchMailer=startSpeakingSelfMatchMailer({pool,send:env.SPEAKING_SELF_MATCH_MAIL_ENABLED==='true'?speakingSelfMatchMailFromEnv(env):null});
   const documents=openingGateway?createIndependentDocuments({pool,source,accessSecret:env.INDEPENDENT_ACCESS_SECRET,gateway:openingGateway,selfMatch,classroomCopyBoundary}):null;
-  const service=createIndependentSpeaking({pool,accessSecret:env.INDEPENDENT_ACCESS_SECRET,source,documents,classroomCopyBoundary,classroomEntry});
+  const classroomTeacher=classroomRegistry?createSpeakingClassroomTeacher({pool,registry:classroomRegistry,portal:source}):undefined;
+  const service=createIndependentSpeaking({pool,accessSecret:env.INDEPENDENT_ACCESS_SECRET,source,documents,
+    classroomCopyBoundary,classroomEntry,classroomTeacher});
   const worker=startIndependentWorker({service,enabled:env.WORKER_ENABLED!=='false',dependencies:{
     writeDocument: gateway || nativeReceipt ? (service, job) => writeIndependentDocument(service, job, progressGateway || gateway,
       isNativeDocsClass(nativeDocs?.scope, job.u.class_id) ? nativeReceipt : undefined) : null,
   }});
-  const teacher=createSpeakingTeacherProgress({pool,source});
+  const teacher=createSpeakingTeacherProgress({pool,source,classroomTeacher});
   const server=createIndependentApp({service,teacher,documents,classroomRegistry,classroomEntry,classroomCtaWriter,workerSecret:env.SPEAKING_SOURCE_SECRET,
     docsReadMode:env.SPEAKING_DOCS_READ_CREDENTIALS_FILE?'direct':'queued'}).listen(Number(env.PORT||4338));
   for(const signal of ['SIGTERM','SIGINT']) process.on(signal,async()=>{server.close();await worker.stop();await progressWorker.stop();await selfMatchMailer.stop();await Promise.all([pool.end(),nativeDocs?.close()]);});

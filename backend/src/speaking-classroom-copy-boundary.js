@@ -1,8 +1,10 @@
 import { withTransaction } from './db.js';
 import { SpeakingHomeworkError } from './speaking-homework.js';
+import { erpIdentityMatches } from './speaking-classroom-erp.js';
 
-const fields = ['document_id','tab_id','course_id','course_work_id','assignment_code',
+const scopeFields = ['document_id','tab_id','course_id','course_work_id','assignment_code',
   'submission_id','google_user_id','template_digest'];
+const fields=[...scopeFields,'erp_class_id','erp_class_code','erp_student_ref'];
 
 export function createSpeakingClassroomCopyBoundary(pool) {
   async function requireLegacyDocument(documentId, db) {
@@ -29,16 +31,20 @@ export function createSpeakingClassroomCopyBoundary(pool) {
       if (previous.length)
         throw new SpeakingHomeworkError('CLASSROOM_COPY_LEGACY_REVIEW', 'Docs đã có bài làm hoặc đã được nối theo đường cũ. Cần đối soát trước khi gắn link.');
       const values = [copy.documentId,copy.tabId,copy.courseId,copy.courseWorkId,copy.assignmentCode,
-        copy.submissionId,copy.googleUserId,version];
+        copy.submissionId,copy.googleUserId,version,
+        copy.erpIdentity?.classId??null,copy.erpIdentity?.classCode??null,copy.erpIdentity?.studentRef??null];
       const { rows: inserted } = await db.query(
-        'INSERT INTO speaking_independent.classroom_copy (' + fields.join(',') + ',verified_revision) ' +
-        'SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 FROM speaking_independent.classroom_assignment ' +
+        'INSERT INTO speaking_independent.classroom_copy (' + fields.join(',') + ',verified_revision,classroom_student_name) ' +
+        'SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13 FROM speaking_independent.classroom_assignment ' +
         'WHERE course_id=$3 AND course_work_id=$4 AND assignment_code=$5 AND template_digest=$8 ' +
-        'ON CONFLICT DO NOTHING RETURNING document_id', [...values,copy.revisionId]);
+        'ON CONFLICT DO NOTHING RETURNING document_id', [...values,copy.revisionId,copy.studentName?.slice(0,300)??null]);
       const { rows: [claimed] } = await db.query(
         'SELECT ' + fields.join(',') + ' FROM speaking_independent.classroom_copy WHERE document_id=$1', [copy.documentId]);
-      if (!claimed || fields.some((field, index) => claimed[field] !== values[index]))
+      if (!claimed || scopeFields.some((field, index) => claimed[field] !== values[index]) || !erpIdentityMatches(claimed,copy))
         throw new SpeakingHomeworkError('CLASSROOM_COPY_SCOPE_CONFLICT', 'Docs hoặc bản nộp chưa khớp đúng bài và chủ đã xác minh.');
+      if(!inserted.length&&copy.studentName)
+        await db.query('UPDATE speaking_independent.classroom_copy SET classroom_student_name=$2 '+
+          'WHERE document_id=$1 AND classroom_student_name IS NULL',[copy.documentId,copy.studentName.slice(0,300)]);
       return { created: inserted.length === 1 };
     });
   }

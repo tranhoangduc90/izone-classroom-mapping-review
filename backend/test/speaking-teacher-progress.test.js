@@ -15,7 +15,7 @@ async function fixture() {
   await db.exec(`CREATE SCHEMA speaking_independent;
     CREATE TABLE speaking_independent.profile(id uuid,identity_ref uuid,student_ref uuid,student_name text,class_id bigint,class_code text);
     CREATE TABLE speaking_independent.work_unit(id uuid,profile_id uuid,assignment_code text,template jsonb,status text,
-      submitted_at timestamptz,document_id text,context_key text,created_at timestamptz DEFAULT now(),revoked_at timestamptz,token_hash text);
+      submitted_at timestamptz,document_id text,tab_id text,context_key text,created_at timestamptz DEFAULT now(),revoked_at timestamptz,token_hash text);
     CREATE TABLE speaking_independent.receipt(id uuid,work_unit_id uuid);
     CREATE TABLE speaking_independent.link(id uuid DEFAULT gen_random_uuid(),work_unit_id uuid,kind text,part text,slot integer,exercise_title text,
       share_url text,status text,question_count integer,check_code text,checked_at timestamptz,created_at timestamptz DEFAULT now(),revision integer);

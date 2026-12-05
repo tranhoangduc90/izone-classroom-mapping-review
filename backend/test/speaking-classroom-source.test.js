@@ -40,7 +40,11 @@ function fixture() {
       owners:[{emailAddress:state.owner}]}),
   };
   const catalogue={
-    classroomMapping:async()=>({state:state.mapping}),
+    classroomMapping:async()=>({state:state.mapping,classId:'49621',classCode:'QA-MAPPED'}),
+    classroomMember:async input=>{
+      assert.equal(input.email,'student@example.test');
+      return state.member || {state:'review'};
+    },
     context:async({assignmentCode})=>({template:{assignmentCode,digest:state.digest,title:'Speaking Lesson 6'}}),
   };
   const documents={get:async id=>documentFixture(id,state.code)};
@@ -109,4 +113,18 @@ test('internal Speaking registry pins digest per Coursework and keeps read-only 
   assert.ok(!('googleUserId' in copy.body.result));
   assert.ok(!('studentName' in copy.body.result));
   await post('/copy/check').send({...copyInput,version:'b'.repeat(64)}).expect(409);
+});
+
+test('Speaking mapped course keeps ambiguous and stale ERP identities in review',async()=>{
+  const {source,state}=fixture();
+  state.mapping='mapped';
+  const assignment=await source.inspect(event);
+  await assert.rejects(source.verifyCopy(copyInput,assignment),{code:'CLASSROOM_ERP_REVIEW_REQUIRED'});
+  const member={state:'mapped',classId:'49621',classCode:'QA-MAPPED',studentRef:'f58b1f67-c98a-4d12-8ca3-90b3f1744971'};
+  state.member={...member,classId:'49622'};
+  await assert.rejects(source.verifyCopy(copyInput,assignment),{code:'CLASSROOM_ERP_REVIEW_REQUIRED'});
+  state.member=member;
+  assert.deepEqual((await source.verifyCopy(copyInput,assignment)).erpIdentity,member);
+  state.mapping='existing';
+  await assert.rejects(source.inspect(event),{code:'CLASSROOM_SPEAKING_EXISTING_SOURCE'});
 });

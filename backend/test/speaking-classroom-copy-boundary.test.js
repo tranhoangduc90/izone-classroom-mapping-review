@@ -22,8 +22,9 @@ async function fixture(t) {
   await db.exec('CREATE SCHEMA speaking_independent; CREATE ROLE speaking_independent_api; ' +
     'CREATE TABLE speaking_independent.document_binding(document_id text); ' +
     'CREATE TABLE speaking_independent.source_binding(document_id text); CREATE SCHEMA speaking_homework; ' +
-    'CREATE TABLE speaking_homework.assignment_document(document_id text)');
-  for (const suffix of ['0001_speaking_classroom_registry.sql', '0002_speaking_classroom_copy.sql'])
+    'CREATE TABLE speaking_homework.assignment_document(document_id text); ' +
+    'CREATE TABLE speaking_independent.work_unit(id uuid PRIMARY KEY)');
+  for (const suffix of ['0001_speaking_classroom_registry.sql', '0002_speaking_classroom_copy.sql', '0003_speaking_classroom_entry.sql', '0005_speaking_classroom_erp_identity.sql', '0006_speaking_classroom_teacher_read.sql'])
     await db.exec(await readFile(new URL('../ops/migrations/20261205' + suffix, import.meta.url),'utf8'));
   await db.query('INSERT INTO speaking_independent.classroom_assignment VALUES ' +
     "($1,$2,$3,'DEV','Bài nói','template-qa','2026-12-05T10:00:00Z','{}'::jsonb,$4)",

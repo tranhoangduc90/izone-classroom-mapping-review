@@ -7,6 +7,8 @@ import { createSpeakingClassroomEntry } from '../src/speaking-classroom-entry.js
 import { createSpeakingClassroomCopyBoundary } from '../src/speaking-classroom-copy-boundary.js';
 import { createIndependentSpeaking } from '../src/speaking-independent.js';
 import { createIndependentApp } from '../src/speaking-independent-server.js';
+import {createSpeakingTeacherProgress} from '../src/speaking-teacher-progress.js';
+import {createSpeakingClassroomTeacher} from '../src/speaking-classroom-teacher.js';
 import { SpeakingHomeworkError } from '../src/speaking-homework.js';
 import { createSpeakingClassroomCtaWriter } from '../src/speaking-classroom-cta.js';
 
@@ -24,7 +26,7 @@ const credential='x'.repeat(100);
 const scope={documentId:target.documentId,assignmentCode,version};
 const prefix='/api/speaking-homework-independent';
 
-async function fixture(t) {
+async function fixture(t,erpIdentity=null) {
   const db=new PGlite();
   t.after(()=>db.close());
   await db.exec("CREATE SCHEMA mapping; CREATE SCHEMA speaking_homework; CREATE ROLE speaking_homework_api; " +
@@ -43,6 +45,8 @@ async function fixture(t) {
   await migration('202612050002_speaking_classroom_copy');
   await migration('202612050003_speaking_classroom_entry');
   await migration('202612050004_speaking_classroom_cta_write');
+  await migration('202612050005_speaking_classroom_erp_identity');
+  await migration('202612050006_speaking_classroom_teacher_read');
   const query=db.query.bind(db);
   const pool={query,connect:async()=>({query,release(){}})};
   const copyBoundary=createSpeakingClassroomCopyBoundary(pool);
@@ -50,8 +54,8 @@ async function fixture(t) {
     target.courseId,target.courseWorkId,assignmentCode,'DEV K56','Speaking ở lớp DEV','fixture-template',
     '2026-12-05T10:00:00Z',JSON.stringify(actualTemplate),version,
   ]);
-  await copyBoundary.reserveVerifiedCopy(target,version);
-  const state={ now:Date.parse('2026-12-05T12:00:00Z'),calls:0,active:true,url };
+  await copyBoundary.reserveVerifiedCopy({...target,erpIdentity,studentName:'Học viên QA'},version);
+  const state={ now:Date.parse('2026-12-05T12:00:00Z'),calls:0,active:true,url,erpIdentity };
   const catalogue={context:async()=>({template:{...actualTemplate,title:'Phiên bản danh mục mới',digest:'b'.repeat(64)},exercises:[]})};
   const registry={ async verifyRegisteredCopy(input,{includeDocument=false}={}) {
     state.calls++;
@@ -59,7 +63,7 @@ async function fixture(t) {
       assert.equal(input[field],target[field]);
     assert.equal(input.version,version);
     if(!state.active) throw new SpeakingHomeworkError('CLASSROOM_ERP_REVIEW_REQUIRED','Cần đối soát',403);
-    return {...target,revisionId:'rev-2',ctaUrl:state.url,studentName:'Học viên QA',className:'DEV K56',studentEmail:'qa@example.test',lesson:actualTemplate.lesson,
+    return {...target,revisionId:'rev-2',ctaUrl:state.url,studentName:'Học viên QA',className:'DEV K56',studentEmail:'qa@example.test',lesson:actualTemplate.lesson,erpIdentity:state.erpIdentity,
       ...(includeDocument?{document:structuredClone(state.document)}:{})};
   }};
   const events=[];
@@ -68,9 +72,24 @@ async function fixture(t) {
     verifyGoogle:async input=>{assert.equal(input,credential);return state.account;},
     clock:()=>state.now,log:event=>events.push(event),
   });
-  const service=createIndependentSpeaking({pool,source:catalogue,accessSecret:secret,classroomEntry});
-  const http=createIndependentApp({service,classroomEntry});
-  return {pool,state,events,registry,copyBoundary,post:path=>request(http).post(prefix+path)};
+  const portal={
+    async teacherIdentity(headers){
+      if(!headers.cookie)throw new SpeakingHomeworkError('UNAUTHORIZED','Cần đăng nhập',401);
+      return {email:headers.cookie==='teacher=allowed'?'teacher@school.example':'other@school.example',canAccessAllClasses:false};
+    },
+    async teacher(classId,headers){return classId===erpIdentity?.classId&&headers.cookie==='teacher=allowed';},
+  };
+  registry.inspectTeachingScope=async input=>{
+    if(input.courseId!==target.courseId || ![target.courseWorkId,'910000000099'].includes(input.courseWorkId))
+      throw new SpeakingHomeworkError('TEACHER_ENTRY_NOT_FOUND','Bài khác',404);
+    return {className:'DEV K56',title:'Speaking theo bài giao',mapping:erpIdentity||{state:'unmapped'},template:actualTemplate};
+  };
+  registry.verifyClassroomTeacher=async (courseId,email)=>courseId===target.courseId&&email==='teacher@school.example';
+  const classroomTeacher=createSpeakingClassroomTeacher({pool,registry,portal});
+  const teacher=createSpeakingTeacherProgress({pool,source:catalogue,classroomTeacher});
+  const service=createIndependentSpeaking({pool,source:catalogue,accessSecret:secret,classroomEntry,classroomTeacher});
+  const http=createIndependentApp({service,classroomEntry,teacher});
+  return {pool,state,events,registry,copyBoundary,post:path=>request(http).post(prefix+path),get:path=>request(http).get(prefix+path)};
 }
 
 test('Speaking opens the pinned Homework through the verified Docs and a single-use Google challenge',async t=>{
@@ -190,4 +209,63 @@ test('CTA writer checks the revision, restores Google punctuation style and reco
   const opened=await post('/open').send({accessToken:session.accessToken,studentRef:session.studentRef}).expect(200);
   assert.equal(opened.body.documentId,scope.documentId);
   assert.equal(opened.body.workUnitId,session.workUnitId);
+});
+
+test('Speaking keeps the approved ERP member on a mapped Docs delivery and denies a changed mapping',async t=>{
+  const approved={state:'mapped',classId:'49621',classCode:'QA-MAPPED',
+    studentRef:'f58b1f67-c98a-4d12-8ca3-90b3f1744971'};
+  const {pool,state,post}=await fixture(t,approved);
+  await pool.query('UPDATE speaking_independent.classroom_copy SET cta_url=$1,cta_verified_revision=$2,cta_verified_at=now() WHERE document_id=$3',
+    [url,'rev-2',target.documentId]);
+  const {body:{nonce}}=await post('/classroom-entry/challenge').send(scope).expect(200);
+  state.account={sub:target.googleUserId,nonce,email:'qa@example.test',email_verified:true};
+  state.erpIdentity=null;
+  await post('/classroom-entry/login').send({...scope,credential}).expect(403);
+  state.erpIdentity=approved;
+  const {body:{session}}=await post('/classroom-entry/login').send({...scope,credential}).expect(200);
+  assert.equal(session.classCode,approved.classCode);
+  const profile=(await pool.query('SELECT class_id,student_ref,class_code FROM speaking_independent.profile')).rows[0];
+  assert.equal(String(profile.class_id),approved.classId);
+  assert.equal(profile.student_ref,approved.studentRef);
+  assert.notEqual(session.studentRef,approved.studentRef);
+  const identity={accessToken:session.accessToken,studentRef:session.studentRef};
+  await post('/open').send(identity).expect(200);
+  state.erpIdentity={...approved,studentRef:'1ef73ba8-114b-448b-82d7-d9cd3bf37ce7'};
+  await post('/open').send(identity).expect(403);
+  assert.equal((await pool.query('SELECT student_ref FROM speaking_independent.profile')).rows[0].student_ref,approved.studentRef);
+});
+
+test('Speaking teacher portal is limited to the managed class and exact Coursework of the Docs',async t=>{
+  const {pool,state,post,get}=await fixture(t);
+  await pool.query('UPDATE speaking_independent.classroom_copy SET cta_url=$1,cta_verified_revision=$2,cta_verified_at=now() WHERE document_id=$3',
+    [url,'rev-2',target.documentId]);
+  const endpoint='/teacher/progress';
+  const entryPath=endpoint+'/entry?'+new URLSearchParams({assignmentCode,documentId:target.documentId});
+  await get(entryPath).expect(401);
+  await get(entryPath).set('Cookie','teacher=outsider').expect(403);
+  const {body:entry}=await get(entryPath).set('Cookie','teacher=allowed').expect(200);
+  assert.deepEqual(entry.classroom,{courseId:target.courseId,courseWorkId:target.courseWorkId,assignmentCode});
+  assert.deepEqual(entry.unitIds,[]);
+  const listPath=endpoint+'/classroom/students?';
+  await get(listPath+new URLSearchParams(entry.classroom)).set('Cookie','teacher=outsider').expect(403);
+  const {body:empty}=await get(listPath+new URLSearchParams(entry.classroom)).set('Cookie','teacher=allowed').expect(200);
+  assert.equal(empty.students.length,1);
+  assert.equal(empty.students[0].name,'Học viên QA');
+  assert.deepEqual(empty.students[0].units,[]);
+  const {body:{nonce}}=await post('/classroom-entry/challenge').send(scope).expect(200);
+  state.account={sub:target.googleUserId,nonce,email:'qa@example.test',email_verified:true};
+  const {body:{session}}=await post('/classroom-entry/login').send({...scope,credential}).expect(200);
+  const {body:active}=await get(listPath+new URLSearchParams(entry.classroom)).set('Cookie','teacher=allowed').expect(200);
+  assert.deepEqual(active.students[0].units.map(unit=>unit.id),[session.workUnitId]);
+  const {body:other}=await get(listPath+new URLSearchParams({...entry.classroom,courseWorkId:'910000000099'}))
+    .set('Cookie','teacher=allowed').expect(200);
+  assert.deepEqual(other.students,[]);
+  const detail=endpoint+'/units/'+session.workUnitId;
+  await get(detail).set('Cookie','teacher=outsider').expect(403);
+  const {body:allowed}=await get(detail).set('Cookie','teacher=allowed').expect(200);
+  assert.equal(allowed.id,session.workUnitId);
+  assert.equal(allowed.documentId,target.documentId);
+  assert.ok(allowed.documentUrl.endsWith('/edit?tab='+target.tabId));
+  for(const table of ['receipt','job','link'])
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM speaking_independent.'+table)).rows[0].n,0);
 });

@@ -65,5 +65,13 @@ export function createSpeakingClassroomRegistry({ pool, source, catalogue }) {
     return { documentId, tabId, revisionId, assignmentCode: assignment.assignmentCode, version: assignment.version, status: 'eligible' };
   }
 
-  return { register, inspectCopy, verifyRegisteredCopy };
+  async function inspectTeachingScope(input) {
+    const row=await read(input);
+    if(!row)throw new SpeakingHomeworkError('TEACHER_ENTRY_NOT_FOUND','Chưa tìm được bài Speaking Classroom.',404);
+    const scope=await source.inspectTeachingScope(input,published(input,row,false));
+    return {...scope,template:row.template};
+  }
+
+  return { register, inspectCopy, verifyRegisteredCopy, inspectTeachingScope,
+    verifyClassroomTeacher:source.verifyClassroomTeacher };
 }
