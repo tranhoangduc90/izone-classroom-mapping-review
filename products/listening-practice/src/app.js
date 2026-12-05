@@ -150,6 +150,16 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   res.set('Cache-Control','no-store');next();
  });
  app.get('/api/admin/status',wrap(async(req,res)=>res.json(await service.operationsStatus())));
+ app.post('/api/admin/classroom-practice/assignment',wrap(async(req,res)=>{
+  const id=z.string().regex(/^[1-9][0-9]{0,19}$/);
+  const schema=z.object({courseId:id,courseWorkId:id,code:z.string().regex(/^67-practice-listening_[a-z0-9_-]+$/),
+   templateDocumentId:z.string().regex(/^[A-Za-z0-9_-]{20,200}$/),sourceVersion:z.iso.datetime({offset:true}),
+   className:z.string().trim().min(1).max(500),classroomReleaseAt:z.iso.datetime().nullable(),checkOnly:z.boolean().default(true)}).strict();
+  const input=schema.parse(req.body);
+  if(!input.checkOnly&&process.env.LISTENING_PRACTICE_CLASSROOM_REGISTRATION_ENABLED!=='true')
+    throw new ListeningError('CLASSROOM_PRACTICE_REGISTRATION_DISABLED','Chưa mở tự đăng ký bài thực chiến.',503);
+  res.json(await service.classroomDelivery(input));
+ }));
  app.post('/api/admin/register-cta',wrap(async(req,res)=>{
   if(!registerCta)throw new ListeningError('CTA_UNAVAILABLE','Chưa cấu hình đăng ký CTA.',503);
   const input=z.object({schema_version:z.enum(['course67_cta_registration_v1','course67_cta_registration_v2']),course:z.literal(67),
