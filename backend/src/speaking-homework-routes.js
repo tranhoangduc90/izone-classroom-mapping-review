@@ -278,6 +278,10 @@ export function createSpeakingHomeworkRouter({ pool, workerSecret, accessSecret,
       studentRef:z.string().uuid().optional() }).strict(),req.body,res);
     if (input) res.json({ok:true,...await independentSource.context(input)});
   }));
+  router.post('/internal/independent/classroom-mapping',asyncRoute(async(req,res)=>{
+    const input=parseOrReply(z.object({courseId:z.string().regex(/^[1-9][0-9]{0,31}$/)}).strict(),req.body,res);
+    if(input) res.json({ok:true,...await independentSource.classroomMapping(input.courseId)});
+  }));
   const legacyBridge=createSpeakingLegacyBridge({pool,source:independentSource,catalog,service});
   router.post('/internal/independent/legacy-open',asyncRoute(async(req,res)=>{
     const input=parseOrReply(assignmentOpen,req.body,res);

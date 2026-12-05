@@ -13,13 +13,19 @@ function allText(value) {
   if(value?.paragraph) return (value.paragraph.elements||[]).map(allText).join('')+'\n';
   return value&&typeof value==='object'?Object.values(value).map(allText).join(''):'';
 }
+function codesIn(text) {
+  return [...new Set(text.normalize('NFKC').match(/(?<![a-z0-9_-])67-speaking-[a-z0-9_-]+/gi)||[])];
+}
+export function speakingDocumentCodes(document) {
+  return codesIn(allText(document.tabs||[]));
+}
 export function validateIndependentDocument(document,{documentId,assignmentCode}) {
   if(document.documentId!==documentId||!document.revisionId) error('DOCUMENT_IDENTITY_MISMATCH','Nội dung Docs chưa khớp file đang mở.');
   const cta=findSpeakingCta(document);
   const found=[];
   for(const tab of document.tabs||[]) {
     const text=allText(tab.documentTab?.body).normalize('NFKC');
-    const codes=[...new Set(text.match(/(?<![a-z0-9_-])67-speaking-[a-z0-9_-]+/gi)||[])];
+    const codes=codesIn(text);
     if(codes.length===1 && codes[0]===assignmentCode && /SPEAKING\s*[-–]/i.test(text)
       && cta && cta.tabId===tab.tabProperties?.tabId && text.includes('TÌNH TRẠNG NỘP BÀI SPEAKING')) found.push(tab.tabProperties?.tabId);
   }

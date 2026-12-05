@@ -11,8 +11,10 @@ import { runPracticeCheckJob,runPracticeAnalysisJob } from './speaking-practice-
 import { runSpeakingDoctorJob } from './speaking-doctor-worker.js';
 import { timingSafeEqual,createHash } from 'node:crypto';
 import { createIndependentDocuments,createDocsGateway,writeIndependentDocument } from './speaking-independent-documents.js';
-import { createOpeningDocsGateway } from './speaking-docs-read.js';
+import { createOpeningDocsGateway,loadDocsReadCredentials,createDirectDocsReader } from './speaking-docs-read.js';
 import { startSpeakingProgressDocsWorker } from './speaking-progress-docs.js';
+import { createSpeakingClassroomSource,createSpeakingClassroomGoogle } from './speaking-classroom-source.js';
+import { createSpeakingClassroomRegistry } from './speaking-classroom-registry.js';
 import { createSpeakingProgressGoogle } from './speaking-progress-google.js';
 import { isNativeDocsClass, loadSpeakingNativeDocs } from './speaking-native-docs-config.js';
 import { createNativeIndependentReceiptWriter } from './speaking-native-docs.js';
@@ -22,7 +24,7 @@ import {createSpeakingSelfMatch, speakingSelfMatchMailFromEnv, startSpeakingSelf
 // Đầu vào: cấu hình riêng và API nguồn chỉ đọc. Đường mới có container/pool/hàng việc riêng.
 // Chạy bộ kiểm hiện hành với giới hạn bốn việc đồng thời; lỗi không mất biên nhận.
 // Không khởi động các worker Writing, Progress Log hoặc Speaking bài cũ.
-export function createIndependentApp({service,teacher,documents,workerSecret='',origin='https://tranhoangduc90.github.io',docsReadMode='queued'}) {
+export function createIndependentApp({service,teacher,documents,classroomRegistry,workerSecret='',origin='https://tranhoangduc90.github.io',docsReadMode='queued'}) {
   const app=express();
   app.set('trust proxy',1);
   app.use(helmet());app.use(express.json({limit:'2mb'}));
@@ -87,6 +89,20 @@ export function createIndependentApp({service,teacher,documents,workerSecret='',
     next();
   });
   const native=z.object({courseId:z.string().regex(/^\d+$/),courseWorkId:z.string().regex(/^\d+$/)}).strict();
+  if(classroomRegistry) {
+    const googleId=z.string().regex(/^[1-9][0-9]{0,31}$/);
+    const fileId=z.string().regex(/^[A-Za-z0-9_-]{5,120}$/);
+    const sourceKey=z.object({courseId:googleId,courseWorkId:googleId,assignmentCode:code}).strict();
+    route('post','/internal/classroom-native/assignment',sourceKey.extend({
+      sourceVersion:z.iso.datetime(),templateDocumentId:fileId,checkOnly:z.boolean().default(true),
+    }),classroomRegistry.register,'result');
+    route('post','/internal/classroom-native/copy/check',sourceKey.extend({
+      submissionId:z.string().regex(/^[A-Za-z0-9_-]{1,200}$/),googleUserId:googleId,
+      documentId:fileId,version:z.string().regex(/^[a-f0-9]{64}$/),checkOnly:z.literal(true).optional(),
+      sourceVersion:z.iso.datetime().optional(),templateDocumentId:fileId.optional(),
+    }).refine(input=>!input.checkOnly||Boolean(input.sourceVersion&&input.templateDocumentId)),
+    classroomRegistry.inspectCopy,'result');
+  }
   route('get','/internal/assignments/scopes',z.object({}).strict(),()=>documents.scopes(),'assignments');
   route('post','/internal/assignments/register',native.extend({assignmentCode:code,title:z.string().max(500).optional(),classroomState:z.enum(['PUBLISHED','DRAFT','DELETED'])}),i=>documents.register(i),'result');
   route('post','/internal/classroom-copies/sync',native.extend({snapshotComplete:z.literal(true),submissions:z.array(z.object({id:z.string().min(1).max(200),userId:z.string().min(1).max(200),documentId:z.string().regex(/^[A-Za-z0-9_-]{5,120}$/).nullable()}).strict()).max(100)}),i=>documents.sync(i),'result');
@@ -133,6 +149,7 @@ export function createIndependentSourceClient({base,secret,call=fetch}) {
   return {legacyOpen:async input=>legacyCodes.has(input.assignmentCode)?(await request('/internal/independent/legacy-open',input)).assignment:null,
     legacySession:async input=>legacyCodes.has(input.assignmentCode)?(await request('/internal/independent/legacy-session',input)).session:null,
     context,
+    classroomMapping:courseId=>request('/internal/independent/classroom-mapping',{courseId}),
     legacyProgress:async(method,input,headers)=>['students','entry'].includes(method)
       ?request('/internal/independent/teacher-progress/'+method+'?'+new URLSearchParams(input),null,headers)
       :request('/internal/independent/teacher-progress/units/'+encodeURIComponent(input.id),null,headers),
@@ -171,6 +188,13 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const nativeDocs = await loadSpeakingNativeDocs(env.SPEAKING_DOCS_NATIVE_CONFIG);
   const nativeReceipt = nativeDocs ? createNativeIndependentReceiptWriter({ pool, ...nativeDocs }) : null;
   const source=createIndependentSourceClient({base:env.SPEAKING_SOURCE_URL,secret:env.SPEAKING_SOURCE_SECRET});
+  const classroomRegistry=env.SPEAKING_CLASSROOM_READ_CREDENTIALS_FILE?(()=>{
+    const credentials=loadDocsReadCredentials(env.SPEAKING_CLASSROOM_READ_CREDENTIALS_FILE);
+    const classroomSource=createSpeakingClassroomSource({
+      google:createSpeakingClassroomGoogle(credentials),documents:createDirectDocsReader({credentials}),catalogue:source,
+    });
+    return createSpeakingClassroomRegistry({pool,source:classroomSource,catalogue:source});
+  })():undefined;
   const gateway=env.SPEAKING_DOCS_GATEWAY_URL?createDocsGateway({url:env.SPEAKING_DOCS_GATEWAY_URL,secret:env.SPEAKING_DOCS_GATEWAY_SECRET}):null;
   const openingGateway=createOpeningDocsGateway({gateway,credentialFile:env.SPEAKING_DOCS_READ_CREDENTIALS_FILE});
   const progressGateway=env.SPEAKING_DOCS_READ_CREDENTIALS_FILE?createSpeakingProgressGoogle({credentialFile:env.SPEAKING_DOCS_READ_CREDENTIALS_FILE}):null;
@@ -188,7 +212,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
       isNativeDocsClass(nativeDocs?.scope, job.u.class_id) ? nativeReceipt : undefined) : null,
   }});
   const teacher=createSpeakingTeacherProgress({pool,source});
-  const server=createIndependentApp({service,teacher,documents,workerSecret:env.SPEAKING_SOURCE_SECRET,
+  const server=createIndependentApp({service,teacher,documents,classroomRegistry,workerSecret:env.SPEAKING_SOURCE_SECRET,
     docsReadMode:env.SPEAKING_DOCS_READ_CREDENTIALS_FILE?'direct':'queued'}).listen(Number(env.PORT||4338));
   for(const signal of ['SIGTERM','SIGINT']) process.on(signal,async()=>{server.close();await worker.stop();await progressWorker.stop();await selfMatchMailer.stop();await Promise.all([pool.end(),nativeDocs?.close()]);});
 }

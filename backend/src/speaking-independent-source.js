@@ -75,6 +75,13 @@ export function createIndependentSource({ pool, independentBase='', workerSecret
         AND m.status='approved' AND m.classroom_user_id IS NOT NULL AND NOT(${active})`,[scope.class_id])).rows;
     return { template:t, scope, students, selectionStudents, excludedStudents, member, exercises, recommendations };
   }
+  async function classroomMapping(courseId) {
+    const { rows }=await pool.query(`SELECT status FROM mapping.classroom_course_mapping
+      WHERE classroom_course_id=$1`,[courseId]);
+    if(!rows.length) return {state:'unmapped'};
+    return {state:rows.length===1 && rows[0].status==='approved'?'mapped':'review'};
+  }
+
   async function teacher({ classId, reviewer }) {
     if (reviewer.canAccessAllClasses) return true;
     if (!classId || classId==='unlinked') return false;
@@ -125,5 +132,5 @@ export function createIndependentSource({ pool, independentBase='', workerSecret
     const data=await response.json();
     res.status(response.status).json(data);
   }
-  return { context, teacher, scopes, forward };
+  return { context, teacher, scopes, forward, classroomMapping };
 }
