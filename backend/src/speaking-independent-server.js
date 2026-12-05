@@ -15,6 +15,7 @@ import { createOpeningDocsGateway,loadDocsReadCredentials,createDirectDocsReader
 import { startSpeakingProgressDocsWorker } from './speaking-progress-docs.js';
 import { createSpeakingClassroomSource,createSpeakingClassroomGoogle } from './speaking-classroom-source.js';
 import { createSpeakingClassroomRegistry } from './speaking-classroom-registry.js';
+import { createSpeakingClassroomCopyBoundary } from './speaking-classroom-copy-boundary.js';
 import { createSpeakingProgressGoogle } from './speaking-progress-google.js';
 import { isNativeDocsClass, loadSpeakingNativeDocs } from './speaking-native-docs-config.js';
 import { createNativeIndependentReceiptWriter } from './speaking-native-docs.js';
@@ -188,6 +189,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const nativeDocs = await loadSpeakingNativeDocs(env.SPEAKING_DOCS_NATIVE_CONFIG);
   const nativeReceipt = nativeDocs ? createNativeIndependentReceiptWriter({ pool, ...nativeDocs }) : null;
   const source=createIndependentSourceClient({base:env.SPEAKING_SOURCE_URL,secret:env.SPEAKING_SOURCE_SECRET});
+  const classroomCopyBoundary=createSpeakingClassroomCopyBoundary(pool);
   const classroomRegistry=env.SPEAKING_CLASSROOM_READ_CREDENTIALS_FILE?(()=>{
     const credentials=loadDocsReadCredentials(env.SPEAKING_CLASSROOM_READ_CREDENTIALS_FILE);
     const classroomSource=createSpeakingClassroomSource({
@@ -205,8 +207,8 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     eligibleRefs:z.array(z.string().uuid()).max(100).parse(csv(env.SPEAKING_SELF_MATCH_STUDENT_REFS)),
     eligibleDocuments:z.array(z.string().regex(/^[A-Za-z0-9_-]{5,120}$/)).max(100).parse(csv(env.SPEAKING_SELF_MATCH_DOCUMENT_IDS))}):null;
   const selfMatchMailer=startSpeakingSelfMatchMailer({pool,send:env.SPEAKING_SELF_MATCH_MAIL_ENABLED==='true'?speakingSelfMatchMailFromEnv(env):null});
-  const documents=openingGateway?createIndependentDocuments({pool,source,accessSecret:env.INDEPENDENT_ACCESS_SECRET,gateway:openingGateway,selfMatch}):null;
-  const service=createIndependentSpeaking({pool,accessSecret:env.INDEPENDENT_ACCESS_SECRET,source,documents});
+  const documents=openingGateway?createIndependentDocuments({pool,source,accessSecret:env.INDEPENDENT_ACCESS_SECRET,gateway:openingGateway,selfMatch,classroomCopyBoundary}):null;
+  const service=createIndependentSpeaking({pool,accessSecret:env.INDEPENDENT_ACCESS_SECRET,source,documents,classroomCopyBoundary});
   const worker=startIndependentWorker({service,enabled:env.WORKER_ENABLED!=='false',dependencies:{
     writeDocument: gateway || nativeReceipt ? (service, job) => writeIndependentDocument(service, job, progressGateway || gateway,
       isNativeDocsClass(nativeDocs?.scope, job.u.class_id) ? nativeReceipt : undefined) : null,

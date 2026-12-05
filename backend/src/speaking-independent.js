@@ -17,7 +17,7 @@ const latestSql = `SELECT DISTINCT ON(kind,part) * FROM speaking_independent.lin
 // Đầu vào: danh tính đã đối soát và mẫu bài từ nguồn sở hữu, không cần bài giao.
 // Lưu bài/biên nhận/hàng xử lý riêng; phần kiểm hội thoại tiếp tục dùng bộ kiểm Speaking.
 // Lỗi trả mã rõ ràng, transaction giữ bài cũ khi không thể chốt bài mới.
-export function createIndependentSpeaking({pool,accessSecret,source,documents,progressDocsEnabled=process.env.SPEAKING_PROGRESS_DOCS_ENABLED==='true'}) {
+export function createIndependentSpeaking({pool,accessSecret,source,documents,classroomCopyBoundary,progressDocsEnabled=process.env.SPEAKING_PROGRESS_DOCS_ENABLED==='true'}) {
   const enqueueSpeakingProgress=progressDocsEnabled?enqueueProgress:enqueueExistingSpeakingProgress;
   const readSpeakingDocsProgress=progressDocsEnabled?readDocsProgress:existingSpeakingDocsProgress;
   if (String(accessSecret).length < 32) throw new Error('INDEPENDENT_ACCESS_SECRET_REQUIRED');
@@ -51,6 +51,7 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,pr
   async function classes(input) { return (await loginClasses(input)).map(item=>item.value); }
   async function roster(input) {
     if(input.documentId) {
+      await classroomCopyBoundary?.requireLegacyDocument(input.documentId);
       const old=await source.legacyOpen?.(input);if(old)return old;
       if(documents)return documents.open(input);
       fail('DOCUMENT_INTAKE_PENDING','Chưa đọc được bản Docs; bạn có thể mở link web trực tiếp.');
@@ -66,6 +67,7 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,pr
     return matches.length===1 ? {status:'unique',classCode:matches[0]} : {status:matches.length?'ambiguous':'missing'};
   }
   async function startSelected(input) {
+    await classroomCopyBoundary?.requireLegacyDocument(input.documentId);
     if (input.selfMatchToken) {
       if (!input.documentId || !documents) fail('SELF_MATCH_UNAVAILABLE','Hãy mở đúng link Homework để xác nhận.');
       return documents.start(input);

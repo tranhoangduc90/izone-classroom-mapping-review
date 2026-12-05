@@ -35,7 +35,7 @@ export function validateIndependentDocument(document,{documentId,assignmentCode}
 
 // Đọc Docs thực qua cầu nối có quyền. File chưa nằm trong Classroom vẫn có hồ sơ riêng.
 // Tên tự chọn thuộc riêng bài Docs; chỉ nguồn Classroom đối soát mới nối hồ sơ cá nhân.
-export function createIndependentDocuments({pool,source,accessSecret,gateway,selfMatch,
+export function createIndependentDocuments({pool,source,accessSecret,gateway,selfMatch,classroomCopyBoundary,
   directDocEntryIds=(process.env.SPEAKING_DIRECT_DOC_ENTRY_IDS||'').split(',')}) {
   const directDocs = new Set(directDocEntryIds.map(id=>id.trim()).filter(Boolean));
   const mint=u=>createHmac('sha256',accessSecret).update(`${u.id}:${u.identity_ref}`).digest('base64url');
@@ -44,6 +44,7 @@ export function createIndependentDocuments({pool,source,accessSecret,gateway,sel
     const document=await gateway.get(documentId);
     const verified=validateIndependentDocument(document,{documentId,assignmentCode});
     const prepared=await withTransaction(pool,async db=>{
+      await classroomCopyBoundary?.requireLegacyDocument(documentId, db);
       await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`document:${documentId}:${verified.tabId}`]);
       let u=(await db.query(`SELECT u.*,p.identity_ref,p.student_name,p.class_id,p.class_code,p.student_ref,p.course_id
         FROM speaking_independent.document_binding b JOIN speaking_independent.work_unit u ON u.id=b.work_unit_id
@@ -74,6 +75,7 @@ export function createIndependentDocuments({pool,source,accessSecret,gateway,sel
     return {...prepared,document};
   }
   async function open(input) {
+    await classroomCopyBoundary?.requireLegacyDocument(input.documentId);
     const match = await selfMatch?.entry(input);
     const {u,template}=await ensure(input);
     const selectedClass = u.class_code || match?.classCode || input.classCode;
@@ -102,6 +104,7 @@ export function createIndependentDocuments({pool,source,accessSecret,gateway,sel
     return result;
   }
   async function start(input) {
+    await classroomCopyBoundary?.requireLegacyDocument(input.documentId);
     if (input.selfMatchToken && !selfMatch) error('SELF_MATCH_DISABLED','Tính năng xác nhận chưa được bật. Hãy tải lại màn chọn tên.');
     if (selfMatch) await selfMatch.entry(input);
     let {u,document}=await ensure(input);

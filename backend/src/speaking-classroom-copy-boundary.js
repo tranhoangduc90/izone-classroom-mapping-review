@@ -1,0 +1,47 @@
+import { withTransaction } from './db.js';
+import { SpeakingHomeworkError } from './speaking-homework.js';
+
+const fields = ['document_id','tab_id','course_id','course_work_id','assignment_code',
+  'submission_id','google_user_id','template_digest'];
+
+export function createSpeakingClassroomCopyBoundary(pool) {
+  async function requireLegacyDocument(documentId, db) {
+    if (!documentId) return;
+    if (db) await lockDocument(db, documentId);
+    const { rows } = await (db || pool).query(
+      'SELECT document_id FROM speaking_independent.classroom_copy WHERE document_id=$1', [documentId]);
+    if (rows.length)
+      throw new SpeakingHomeworkError('CLASSROOM_GOOGLE_REQUIRED', 'Hãy mở link từ Docs cá nhân và xác minh tài khoản Google Classroom.', 403);
+  }
+
+  function lockDocument(db, documentId) {
+    return db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['speaking-classroom-copy:' + documentId]);
+  }
+
+  async function reserveVerifiedCopy(copy, version) {
+    return withTransaction(pool, async db => {
+      await lockDocument(db, copy.documentId);
+      const { rows: previous } = await db.query(
+        'SELECT 1 FROM speaking_independent.document_binding WHERE document_id=$1 ' +
+        'UNION ALL SELECT 1 FROM speaking_independent.source_binding WHERE document_id=$1 ' +
+        'UNION ALL SELECT 1 FROM speaking_independent.legacy_classroom_document WHERE document_id=$1 LIMIT 1',
+        [copy.documentId]);
+      if (previous.length)
+        throw new SpeakingHomeworkError('CLASSROOM_COPY_LEGACY_REVIEW', 'Docs đã có bài làm hoặc đã được nối theo đường cũ. Cần đối soát trước khi gắn link.');
+      const values = [copy.documentId,copy.tabId,copy.courseId,copy.courseWorkId,copy.assignmentCode,
+        copy.submissionId,copy.googleUserId,version];
+      const { rows: inserted } = await db.query(
+        'INSERT INTO speaking_independent.classroom_copy (' + fields.join(',') + ',verified_revision) ' +
+        'SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 FROM speaking_independent.classroom_assignment ' +
+        'WHERE course_id=$3 AND course_work_id=$4 AND assignment_code=$5 AND template_digest=$8 ' +
+        'ON CONFLICT DO NOTHING RETURNING document_id', [...values,copy.revisionId]);
+      const { rows: [claimed] } = await db.query(
+        'SELECT ' + fields.join(',') + ' FROM speaking_independent.classroom_copy WHERE document_id=$1', [copy.documentId]);
+      if (!claimed || fields.some((field, index) => claimed[field] !== values[index]))
+        throw new SpeakingHomeworkError('CLASSROOM_COPY_SCOPE_CONFLICT', 'Docs hoặc bản nộp chưa khớp đúng bài và chủ đã xác minh.');
+      return { created: inserted.length === 1 };
+    });
+  }
+
+  return { requireLegacyDocument, reserveVerifiedCopy };
+}
