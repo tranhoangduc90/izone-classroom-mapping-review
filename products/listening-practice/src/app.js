@@ -72,13 +72,6 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   submit:z.object({operationId:z.uuid(),attemptId:z.uuid(),lease,snapshot:z.unknown(),method:z.enum(['manual','timeout'])}).strict()
  };
  app.get('/api/health',wrap(async(req,res)=>{await pool.query('SELECT 1');res.json({product:'PRODUCT-LISTENING-PRACTICE-K67',ready:true});}));
- app.get('/api/audio/:attemptId',wrap(async(req,res)=>{
-  const access=await service.audioAccess({token:token(req),attemptId:z.uuid().parse(req.params.attemptId)});
-  const file=mediaFor(access.sha256)?.audioFile;
-  if(!file)throw new ListeningError('AUDIO_UNAVAILABLE','Audio chưa sẵn sàng.',503);
-  if(sendPublicAudioMetadata(req,res,access.sha256,access.r2Direct))return;
-  res.set('Cache-Control','private, no-store');res.sendFile(file);
- }));
  app.get('/api/config',(req,res)=>res.json({googleClientId}));
  app.get('/api/library/:lessonId',wrap(async(req,res)=>{
   res.set('Cache-Control','no-store');res.json(await service.lessonCatalog({code:lessonFor(req.params.lessonId).code}));
@@ -99,6 +92,13 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   if(!req.headers['x-izone-document']||!/^\/(?:open|login|state|result(?:\/|$)|begin|resume|activate|pulse|pause|reset|submit|journal-context|audio(?:\/|$))/.test(req.path))return next();
   Promise.resolve().then(()=>service.guardEntry({...documentContext(req),token:token(req),entryToken:req.body?.entryToken})).then(()=>next(),next);
  });
+ app.get('/api/audio/:attemptId',wrap(async(req,res)=>{
+  const access=await service.audioAccess({token:token(req),attemptId:z.uuid().parse(req.params.attemptId)});
+  const file=mediaFor(access.sha256)?.audioFile;
+  if(!file)throw new ListeningError('AUDIO_UNAVAILABLE','Audio chưa sẵn sàng.',503);
+  if(sendPublicAudioMetadata(req,res,access.sha256,access.r2Direct))return;
+  res.set('Cache-Control','private, no-store');res.sendFile(file);
+ }));
  if(recoverJournal)app.post('/api/journal-context',wrap(async(req,res)=>{
   const value=token(req);
   if(!value)throw new ListeningError('UNAUTHORIZED','Phiên học viên không còn hợp lệ.',401);

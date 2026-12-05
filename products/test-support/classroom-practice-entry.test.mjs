@@ -105,6 +105,12 @@ for(const [product,fixture,createService,createApp] of [
   const began=(await request(app).post('/api/begin').set(headers).send(earliestStart).expect(200)).body;
   assert.equal(began.attempts.length,1);
   assert.equal(began.attempts[0].usedMs,0);
+  if(product==='listening'){
+   const uri='/api/audio/'+began.attempts[0].id;
+   await request(app).get(uri).set({...headers,'X-Izone-Document':secondCopy.documentId}).expect(403);
+   const blockedOwner=await request(app).get(uri).set('Authorization','Bearer '+secondSession.token);
+   assert.equal(blockedOwner.body.error.code,'ATTEMPT_CHANGED');
+  }
   assert.ok(began.definition);
   assert.equal(await count(),1);
   assert.equal((await request(app).get('/api/state').set('Authorization','Bearer '+secondSession.token).expect(200)).body.attempts.length,0);
