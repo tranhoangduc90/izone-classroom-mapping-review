@@ -18,5 +18,6 @@ export async function localPool(path){
  await db.exec(await readFile(new URL('../db/003-teacher-session.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../db/004-shared-entry.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../db/005-authored-time.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../db/007-classroom-delivery.sql',import.meta.url),'utf8'));
  return pool;
 }

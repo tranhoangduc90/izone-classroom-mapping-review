@@ -178,6 +178,39 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
    return{code,version:contentVersion,status,url:url.href};
   });
  }
+ async function classroomDelivery(input){
+  const {courseId,courseWorkId,code,templateDocumentId,sourceVersion,className,classroomReleaseAt,checkOnly}=input;
+  lessonFor(code);
+  const key=[courseId,courseWorkId,code];
+  const read=async db=>(await db.query(`SELECT a.*,c.version,c.digest FROM listening_practice.classroom_delivery a
+    JOIN listening_practice.content c ON c.id=a.content_id WHERE a.course_id=$1 AND a.coursework_id=$2 AND a.code=$3`,key)).rows[0];
+  function receipt(row,created){
+   const release=row.classroom_release_at?new Date(row.classroom_release_at).toISOString():null;
+   if(row.template_document_id!==templateDocumentId||release!==classroomReleaseAt)
+    fail('CLASSROOM_PRACTICE_SOURCE_CHANGED','Mẫu hoặc lịch phát của bài đã đổi. Cần đối soát đăng ký đã ghim.',409);
+   return{ok:true,status:'registered',created,courseId,courseWorkId,code,templateDocumentId,
+    sourceVersion:row.source_version,className:row.class_name,classroomReleaseAt:release,version:row.version,digest:row.digest};
+  }
+  return transaction(pool,async db=>{
+   const known=await read(db);
+   if(known)return receipt(known,false);
+   const legacy=(await db.query(`SELECT 1 FROM listening_practice.assignment a JOIN listening_practice.content c ON c.id=a.content_id
+    WHERE c.code=$3 AND ((a.source_course_id=$1 AND a.source_work_id=$2) OR EXISTS(
+     SELECT 1 FROM listening_practice.binding b WHERE b.assignment_id=a.id
+     AND b.owner_proof->'homework'->>'courseId'=$1 AND b.owner_proof->'homework'->>'courseWorkId'=$2)) LIMIT 1`,key)).rows.length;
+   if(legacy)fail('CLASSROOM_PRACTICE_EXISTING_SOURCE','Bài này đã có đăng ký thực chiến. Giữ tuyến phục vụ hiện hành.',409);
+   const content=await sharedContent(db,code,{lock:!checkOnly});
+   if(checkOnly)return{ok:true,status:'eligible',created:false,courseId,courseWorkId,code,templateDocumentId,
+    sourceVersion,className,classroomReleaseAt,version:content.version,digest:content.digest};
+   const inserted=await db.query(`INSERT INTO listening_practice.classroom_delivery
+    (course_id,coursework_id,code,content_id,class_name,template_document_id,source_version,classroom_release_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING course_id`,
+    [...key,content.id,className,templateDocumentId,sourceVersion,classroomReleaseAt]);
+   const current=await read(db);
+   if(!current)fail('CLASSROOM_PRACTICE_UNVERIFIED','Chưa xác nhận được đăng ký từ kho thực chiến.',503);
+   return receipt(current,inserted.rows.length===1);
+  });
+ }
  async function lessonCatalog({code}){
   const content=await sharedContent(pool,code);
   return{lesson:lessonFor(code),version:content.version,classes:await context.classes()};
@@ -361,6 +394,6 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
   const row=(await pool.query("UPDATE listening_practice.doc_job SET status='pending',available_at=now(),attempts=0,lease_id=null,lease_until=null,error_code=null WHERE id=$1 AND status='blocked' RETURNING id",[jobId])).rows[0];
   if(!row)fail('JOB_NOT_BLOCKED','Chỉ gửi lại công việc đã bị chặn.',409);return{jobId,status:'pending'};
  }
- return{entryContext:entryContext.resolve,guardEntry,journalScopes,audioAccess,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,lessonCatalog,lessonRoster,sharedLogin,
+ return{entryContext:entryContext.resolve,guardEntry,journalScopes,audioAccess,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,classroomDelivery,lessonCatalog,lessonRoster,sharedLogin,
   teacherProgress:createTeacherProgress({pool,context})};
 }
