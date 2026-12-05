@@ -35,8 +35,10 @@ export async function readDocsBinding(pool,schema,job,journal){
  const projection=observe?`,(SELECT jsonb_agg(jsonb_build_object('id',a->>'id','no',(a->>'no')::int))
   FROM ${schema}.work w,jsonb_array_elements(w.state->'events') e,jsonb_array_elements(w.state->'attempts') a
   WHERE w.binding_id=b.id AND e->>'sequence'=$2 AND a->>'no'=e->>'attempt') AS journal_attempts`:'';
- return(await pool.query(`SELECT b.*,a.class_id,a.class_code,c.code${projection} FROM ${schema}.binding b
-  JOIN ${schema}.assignment a ON a.id=b.assignment_id JOIN ${schema}.content c ON c.id=a.content_id WHERE b.id=$1`,
+ return(await pool.query(`SELECT b.*,a.class_id,COALESCE(a.class_code,d.class_name) AS class_code,c.code,c.version,
+  d.course_id AS classroom_course_id,d.coursework_id AS classroom_coursework_id,d.template_document_id${projection} FROM ${schema}.binding b
+  LEFT JOIN ${schema}.assignment a ON a.id=b.assignment_id LEFT JOIN ${schema}.classroom_delivery d ON d.id=b.classroom_delivery_id
+  JOIN ${schema}.content c ON c.id=COALESCE(a.content_id,d.content_id) WHERE b.id=$1`,
  [job.binding_id,...(observe?[String(job.sequence)]:[])])).rows[0];
 }
 export function createDocsObserver({journal,job,binding:b,clock=Date.now}){
