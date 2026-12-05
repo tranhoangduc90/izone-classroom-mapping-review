@@ -221,9 +221,13 @@ export function createIndependentDocuments({pool,source,accessSecret,gateway,sel
       await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`member:${b.class_id}:${b.student_ref}`]);
       const units=(await db.query(`SELECT u.*,p.identity_ref,p.kind AS profile_kind,p.course_id AS profile_course,p.class_id,p.student_ref
         FROM speaking_independent.work_unit u JOIN speaking_independent.profile p ON p.id=u.profile_id
-        WHERE u.assignment_code=$1 AND ((p.class_id=$2 AND p.student_ref=$3 AND u.revoked_at IS NULL)
-          OR u.document_id=$4) FOR UPDATE OF u,p`,
-      [b.assignment_code,b.class_id,b.student_ref,input.documentId])).rows;
+        WHERE u.assignment_code=$1 AND (u.document_id=$4 OR (
+          p.class_id=$2 AND p.student_ref=$3 AND u.revoked_at IS NULL AND NOT EXISTS (
+            SELECT 1 FROM speaking_independent.source_binding prior
+            WHERE prior.work_unit_id=u.id AND prior.document_id=u.document_id AND prior.status='linked'
+              AND (prior.course_id,prior.course_work_id)<>($5,$6)
+          ))) FOR UPDATE OF u,p`,
+      [b.assignment_code,b.class_id,b.student_ref,input.documentId,b.course_id,b.course_work_id])).rows;
       const unique=[...new Map(units.map(u=>[u.id,u])).values()];
       // A detached, revoked unit is history. A revoked unit still holding this Doc must not be reopened.
       if(unique.length>1||unique.some(u=>u.revoked_at||(u.document_id&&u.document_id!==input.documentId))) {
@@ -234,6 +238,16 @@ export function createIndependentDocuments({pool,source,accessSecret,gateway,sel
       if(u?.profile_kind==='document' && u.student_ref && (u.student_ref!==b.student_ref || String(u.class_id)!==String(b.class_id))) {
         await db.query("UPDATE speaking_independent.source_binding SET status='review' WHERE document_id=$1",[input.documentId]);
         return {documentId:input.documentId,verified:true,status:'review',reason:'SELECTED_IDENTITY_CONFLICT'};
+      }
+      if(u && !u.document_id) {
+        const other=(await db.query(`SELECT 1 FROM speaking_independent.source_assignment
+          WHERE class_id=$1 AND assignment_code=$2 AND state='PUBLISHED'
+            AND (course_id,course_work_id)<>($3,$4) LIMIT 1`,
+        [b.class_id,b.assignment_code,b.course_id,b.course_work_id])).rows.length;
+        if(other) {
+          await db.query("UPDATE speaking_independent.source_binding SET status='review' WHERE document_id=$1",[input.documentId]);
+          return {documentId:input.documentId,verified:true,status:'review',reason:'UNASSIGNED_WEB_PROGRESS'};
+        }
       }
       // Chưa làm bài: chỉ lưu nguồn. Khi mở lần đầu, bản Docs tự tạo hồ sơ rồi gắn lại.
       if(u) {
@@ -311,7 +325,11 @@ export function createIndependentDocuments({pool,source,accessSecret,gateway,sel
         const m=matches[0];turned.push(s.id);
         const receipt=await db.query(`SELECT 1 FROM speaking_independent.receipt r
           JOIN speaking_independent.work_unit u ON u.id=r.work_unit_id JOIN speaking_independent.profile p ON p.id=u.profile_id
-          WHERE u.assignment_code=$1 AND p.class_id=$2 AND p.student_ref=$3`,[a.assignment_code,a.class_id,m.student_ref]);
+          WHERE u.assignment_code=$1 AND p.class_id=$2 AND p.student_ref=$3
+            AND EXISTS (SELECT 1 FROM speaking_independent.source_binding b
+              WHERE b.work_unit_id=u.id AND b.document_id=u.document_id AND b.course_id=$4 AND b.course_work_id=$5
+                AND b.submission_id=$6 AND b.google_user_id=$7 AND b.status='linked')`,
+        [a.assignment_code,a.class_id,m.student_ref,a.course_id,a.course_work_id,s.id,s.userId]);
         if(receipt.rows.length) {
           await db.query("UPDATE speaking_independent.classroom_alert SET status='resolved' WHERE course_id=$1 AND course_work_id=$2 AND submission_id=$3 AND status='pending'",[input.courseId,input.courseWorkId,s.id]);
           continue;
