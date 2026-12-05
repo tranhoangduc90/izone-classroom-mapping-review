@@ -2,6 +2,8 @@ import { OAuth2Client } from 'google-auth-library';
 import { SpeakingHomeworkError } from './speaking-homework.js';
 import { speakingDocumentCodes, validateIndependentDocument } from './speaking-independent-documents.js';
 
+import { findSpeakingCta } from './speaking-classroom-copies.js';
+
 const nativeDoc = 'application/vnd.google-apps.document';
 const googleId = /^[1-9][0-9]{0,31}$/;
 const fileId = /^[A-Za-z0-9_-]{5,120}$/;
@@ -67,7 +69,7 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
         fail('CLASSROOM_DOCUMENT_SOURCE_CHANGED', 'Nội dung Google Docs không khớp file đã xác minh.');
       if (speakingDocumentCodes(document).includes(assignmentCode)) {
         const region = validateIndependentDocument(document, { documentId: id, assignmentCode });
-        matches.push({ file, region });
+        matches.push({ file, region, document });
       }
     }
     if (matches.length !== 1)
@@ -95,7 +97,7 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
       templateDocumentId, sourceVersion: work.updateTime };
   }
 
-  async function verifyCopy(input, assignment) {
+  async function verifyCopy(input, assignment, {includeDocument=false}={}) {
     const { courseId, courseWorkId, submissionId: submitted, googleUserId, documentId, assignmentCode } = input;
     if (!isId(submitted, submissionId) || !isId(googleUserId, googleId) || !isId(documentId, fileId))
       fail('CLASSROOM_COPY_INVALID', 'Mã bản nộp, người học hoặc Docs chưa hợp lệ.', 400);
@@ -122,9 +124,12 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
     if (chosen.file.id !== documentId || chosen.file.owners?.length !== 1
         || chosen.file.owners[0].emailAddress?.toLowerCase() !== student.profile.emailAddress.toLowerCase())
       fail('CLASSROOM_COPY_OWNER_CHANGED', 'Chủ Google Drive chưa khớp học viên Classroom.');
+    const fragments = findSpeakingCta(chosen.document).fragments;
+    const ctaUrl = fragments.length && fragments.every(f=>f.url && f.url===fragments[0].url) ? fragments[0].url : null;
     return { courseId, courseWorkId, assignmentCode, documentId, submissionId: submitted, googleUserId,
-      className: course.name, studentName: student.profile.name.fullName,
-      tabId: chosen.region.tabId, revisionId: chosen.region.revision };
+      className: course.name, studentName: student.profile.name.fullName, studentEmail:student.profile.emailAddress,ctaUrl,
+      tabId: chosen.region.tabId, revisionId: chosen.region.revision,
+      ...(includeDocument?{document:chosen.document}:{}) };
   }
 
   return { inspect, verifyCopy };

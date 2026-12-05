@@ -17,7 +17,7 @@ const latestSql = `SELECT DISTINCT ON(kind,part) * FROM speaking_independent.lin
 // Đầu vào: danh tính đã đối soát và mẫu bài từ nguồn sở hữu, không cần bài giao.
 // Lưu bài/biên nhận/hàng xử lý riêng; phần kiểm hội thoại tiếp tục dùng bộ kiểm Speaking.
 // Lỗi trả mã rõ ràng, transaction giữ bài cũ khi không thể chốt bài mới.
-export function createIndependentSpeaking({pool,accessSecret,source,documents,classroomCopyBoundary,progressDocsEnabled=process.env.SPEAKING_PROGRESS_DOCS_ENABLED==='true'}) {
+export function createIndependentSpeaking({pool,accessSecret,source,documents,classroomCopyBoundary,classroomEntry,progressDocsEnabled=process.env.SPEAKING_PROGRESS_DOCS_ENABLED==='true'}) {
   const enqueueSpeakingProgress=progressDocsEnabled?enqueueProgress:enqueueExistingSpeakingProgress;
   const readSpeakingDocsProgress=progressDocsEnabled?readDocsProgress:existingSpeakingDocsProgress;
   if (String(accessSecret).length < 32) throw new Error('INDEPENDENT_ACCESS_SECRET_REQUIRED');
@@ -30,6 +30,10 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
     JSON.stringify([input.assignmentCode,input.classCode||'',input.studentRef||'']),
     () => context(input));
   async function unitContext(u) {
+    if(u.context_key?.startsWith('classroom-copy:')) {
+      if(!classroomEntry) fail('CLASSROOM_ENTRY_UNAVAILABLE','Chưa mở được phiên Speaking Classroom. Hãy thử lại.',503);
+      return classroomEntry.context(u);
+    }
     // Tên tự chọn chỉ thuộc hồ sơ Docs; chưa nhập lịch sử của hồ sơ đã duyệt.
     const selected=u.profile_kind==='document' && !u.course_id && u.student_ref;
     const c=await context({assignmentCode:u.assignment_code,...(u.student_ref?{
@@ -122,15 +126,16 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
     });
   }
   async function grant(identity,db=pool,lock=false) {
-    const {rows:[u]}=await db.query(`SELECT u.*,p.identity_ref,p.kind AS profile_kind,p.class_id,p.class_code,p.student_ref,
+    const classroomUnit=await classroomEntry?.sessionUnit(identity,db,lock);
+    const u=classroomUnit || (await db.query(`SELECT u.*,p.identity_ref,p.kind AS profile_kind,p.class_id,p.class_code,p.student_ref,
       p.student_name,p.course_id FROM speaking_independent.work_unit u
       JOIN speaking_independent.profile p ON p.id=u.profile_id
       WHERE u.token_hash=$1 AND (p.identity_ref=$2 OR p.student_ref=$2) AND u.revoked_at IS NULL ${lock?'FOR UPDATE OF u':''}`,
-    [hash(identity.accessToken),identity.studentRef]);
+    [hash(identity.accessToken),identity.studentRef])).rows[0];
     if (!u) fail('SESSION_INVALID','Phiên làm bài không còn hợp lệ. Hãy mở lại bài.',403);
     // Danh sách đã nhớ không cấp quyền: kiểm đăng ký hiện hành ở mỗi lượt.
-    await unitContext(u);
-    return u;
+    const currentContext=await unitContext(u);
+    return classroomUnit ? {...u,currentContext} : u;
   }
   async function links(id,db=pool) { return (await db.query(latestSql,[id])).rows.map(l=>({...l,linkId:l.id})); }
   async function queue(db,u,kind,key,link=null) {
@@ -161,7 +166,7 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
         if (!p) fail('INVALID_PART','Phần bài chưa hợp lệ.',400);
         min=Number(p.min_questions);
       } else {
-        const c=await unitContext(u);
+        const c=u.currentContext || await unitContext(u);
         const e=c.exercises.find(e=>e.id===exerciseId);
         if (!e) fail('EXERCISE_NOT_FOUND','Bài luyện chưa có trong danh mục.',404);
         title=e.title;
@@ -217,7 +222,7 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
     });
   }
   async function catalog(u) {
-    const c=await unitContext(u);
+    const c=u.currentContext || await unitContext(u);
     return {exercises:c.exercises,digest:hash(JSON.stringify(c.exercises))};
   }
   async function listDoctor(identity) {

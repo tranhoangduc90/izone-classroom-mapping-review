@@ -1,6 +1,6 @@
 import { SpeakingHomeworkError } from './speaking-homework.js';
 
-const columns = 'class_name,title,template_document_id,classroom_update_time,template_digest';
+const columns = 'class_name,title,template_document_id,classroom_update_time,template_digest,template';
 const forKey = 'FROM speaking_independent.classroom_assignment WHERE course_id=$1 AND course_work_id=$2 AND assignment_code=$3';
 
 export function createSpeakingClassroomRegistry({ pool, source, catalogue }) {
@@ -47,6 +47,13 @@ export function createSpeakingClassroomRegistry({ pool, source, catalogue }) {
     return published(input, row, inserted.rows.length === 1);
   }
 
+  async function verifyRegisteredCopy(input,options) {
+    const row=await read(input);
+    if(!row || row.template_digest!==input.version)
+      throw new SpeakingHomeworkError('CLASSROOM_ASSIGNMENT_MISMATCH', 'Chưa đăng ký đúng phiên bản Speaking Classroom.');
+    return {...await source.verifyCopy(input,published(input,row,false),options),lesson:row.template.lesson};
+  }
+
   async function inspectCopy(input) {
     const row = await read(input);
     if (!row && !input.checkOnly)
@@ -58,5 +65,5 @@ export function createSpeakingClassroomRegistry({ pool, source, catalogue }) {
     return { documentId, tabId, revisionId, assignmentCode: assignment.assignmentCode, version: assignment.version, status: 'eligible' };
   }
 
-  return { register, inspectCopy };
+  return { register, inspectCopy, verifyRegisteredCopy };
 }

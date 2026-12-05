@@ -43,5 +43,5 @@ export function createSpeakingClassroomCopyBoundary(pool) {
     });
   }
 
-  return { requireLegacyDocument, reserveVerifiedCopy };
+  return { requireLegacyDocument, reserveVerifiedCopy, lockDocument };
 }
