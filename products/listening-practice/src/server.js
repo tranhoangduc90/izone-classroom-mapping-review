@@ -13,6 +13,7 @@ import {createCtaRegistrar} from './cta-registration.js';
 import {loadReview} from './review.js';
 import {loadMediaCatalog} from './media-catalog.js';
 import {createSharedHomeworkResolver} from './shared-homework.js';
+import {classroomPracticeSource} from './classroom-practice-source.js';
 import {publisherFromEnv,verifyClassroomCopy} from './cta-confirmation-client.js';
 import {startPracticeJournal,stopPracticeJournal} from './learning-journal-runtime.js';
 
@@ -30,7 +31,8 @@ if(c.GOOGLE_APPLICATION_CREDENTIALS)auth=await new GoogleAuth({scopes:['https://
 else{auth=new OAuth2Client(c.LISTENING_DOCS_CLIENT_ID,c.LISTENING_DOCS_CLIENT_SECRET);auth.setCredentials({refresh_token:c.LISTENING_DOCS_REFRESH_TOKEN});}
 const docs=createDocsAdapter(auth);
 const verifyBinding=createOwnerVerifier({url:c.LISTENING_OWNER_SOURCE_URL,key:c.LISTENING_OWNER_SOURCE_KEY,auth,docs});
-const service=createListeningService({pool,context,pageBase:c.LISTENING_PAGE_BASE,resolveCurrentOwner:input=>readOwnerSource({url:c.LISTENING_OWNER_SOURCE_URL,key:c.LISTENING_OWNER_SOURCE_KEY},input),verifyBinding,journal:journalRuntime?.metadata});
+const verifyClassroomEntry=classroomPracticeSource();
+const service=createListeningService({pool,context,pageBase:c.LISTENING_PAGE_BASE,resolveCurrentOwner:input=>readOwnerSource({url:c.LISTENING_OWNER_SOURCE_URL,key:c.LISTENING_OWNER_SOURCE_KEY},input),verifyBinding,verifyClassroomEntry,journal:journalRuntime?.metadata});
 const registerCta=createCtaRegistrar({pool,service,context,docs,entryKey:c.LISTENING_ADMIN_KEY,
  resolveOwner:createOwnerResolver({url:c.LISTENING_OWNER_SOURCE_URL,key:c.LISTENING_OWNER_SOURCE_KEY}),
  pageBase:c.LISTENING_PAGE_BASE,verifyClassroomCopy:verifyClassroomCopy(auth),
@@ -46,7 +48,7 @@ const resolveSharedHomework=createSharedHomeworkResolver({url:c.LISTENING_OWNER_
 const sharedDocsConfig=process.env.LISTENING_PRACTICE_SHARED_DOCS_CONFIG;
 const sharedDocs=sharedDocsConfig?await (await import('/opt/izone-docs-write/leased-practice.js')).loadLeasedPracticeWriter(
  sharedDocsConfig,{Pool:pg.Pool,pool,product:'listening-practice'}):null;
-const worker=createDocsWorker({pool,docs,resolveSharedHomework,journal:journalRuntime?.metadata,sharedDocs});
+const worker=createDocsWorker({pool,docs,resolveSharedHomework,journal:journalRuntime?.metadata,sharedDocs,verifyClassroomDocument:verifyClassroomEntry});
 let stopping=false;
 const workerLoop=async()=>{while(!stopping){try{await worker.once();}catch(error){console.error(JSON.stringify({event:'reading_docs_worker_error',type:error.name}));}await new Promise(resolve=>setTimeout(resolve,1000));}};
 const workerDone=workerLoop();

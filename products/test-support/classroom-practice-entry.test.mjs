@@ -56,8 +56,14 @@ for(const [product,fixture,createService,createApp] of [
   await send({...copy,tabId:'t.wrong'}).expect(409);
   await send({...copy,googleUserId:'110000000000000000002'}).expect(409);
   await send({...copy,version:'other-edition'}).expect(409);
-  await send({...copy,observedUrl:'https://fixture.invalid/wrong-url'}).expect(409);
-  assert.equal((await send({...copy,observedUrl:pending.entryUrl}).expect(200)).body.status,'verified');
+  const before={boundary:'a'.repeat(64),revision:'google-before-revision'};
+  await send({...copy,observedUrl:'https://fixture.invalid/wrong-url',...before}).expect(409);
+  await send({...copy,observedUrl:pending.entryUrl,...before}).expect(409);
+  assert.equal((await send({...copy,...before}).expect(200)).body.status,'reserved');
+  await send({...copy,boundary:'b'.repeat(64),revision:'google-after-revision',observedUrl:pending.entryUrl}).expect(409);
+  const verified=(await send({...copy,...before,revision:'google-after-revision',observedUrl:pending.entryUrl}).expect(200)).body;
+  assert.equal(verified.status,'verified');
+  assert.equal(verified.revision,'google-after-revision');
   await login(pending.bindingId,'wrong-google-subject').expect(403);
   assert.equal(attestations,0);
   sourceState='disputed';
@@ -85,7 +91,8 @@ for(const [product,fixture,createService,createApp] of [
   await send({...copy,courseWorkId:'192000009002'}).expect(409);
   const secondCopy={...copy,courseWorkId:'192000009002',documentId:'fixture-practice-client-9002',submissionId:'fixture-submission-9002'};
   const second=(await send(secondCopy).expect(200)).body;
-  await send({...secondCopy,observedUrl:second.entryUrl}).expect(200);
+  await send({...secondCopy,...before}).expect(200);
+  await send({...secondCopy,...before,observedUrl:second.entryUrl}).expect(200);
   const secondSession=(await login(second.bindingId).expect(200)).body;
   assert.notEqual(secondSession.identity.assignmentId,session.identity.assignmentId);
   assert.equal(secondSession.preparation.canBegin,true);

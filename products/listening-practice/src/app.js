@@ -175,7 +175,8 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   const input=z.object({courseId:decimal,courseWorkId:decimal,code:z.string().regex(/^67-practice-listening_[a-z0-9_-]+$/),
    version:z.string().min(1).max(80),templateDocumentId:file,documentId:file,tabId:z.string().regex(/^[\w.-]{1,120}$/),
    submissionId:z.string().regex(/^[\w-]{1,200}$/),googleUserId:z.string().regex(/^[1-9][0-9]{0,39}$/),
-   observedUrl:z.string().url().max(1500).optional()}).strict().parse(req.body);
+   observedUrl:z.string().url().max(1500).optional(),boundary:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+   revision:z.string().min(1).max(200).optional()}).strict().parse(req.body);
   res.json(await service.classroomCopy(input));
  }));
  app.post('/api/admin/register-cta',wrap(async(req,res)=>{

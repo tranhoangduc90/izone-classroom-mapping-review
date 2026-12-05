@@ -59,11 +59,24 @@ export function createClassroomPracticeEntry({pool,transaction,clock,pageBase,ve
     if(!current)fail('CLASSROOM_PRACTICE_COPY_CONFLICT','Chưa xác nhận được đích bản Docs.',409);
    }
    const entry=entryUrl(code,current.id);
+   const {boundary,revision}=input;
    if(observedUrl&&observedUrl!==entry)fail('CLASSROOM_PRACTICE_LINK_MISMATCH','Link đọc lại khác link của bản Docs.',409);
-   if(observedUrl&&!current.cta_verified_at)
-    await db.query('UPDATE '+schema+'.binding SET cta_verified_at=now() WHERE id=$1',[current.id]);
-   return {ok:true,status:observedUrl||current.cta_verified_at?'verified':'reserved',created,bindingId:current.id,
-    courseId,courseWorkId,code,version,submissionId,documentId,tabId,entryUrl:entry};
+   if(Boolean(boundary)!==Boolean(revision)||observedUrl&&!boundary)
+    fail('CLASSROOM_PRACTICE_READBACK_INVALID','Thiếu biên nhận nội dung hoặc revision của Docs.',409);
+   if(!current.cta_verified_at&&boundary){
+    const baseline=current.classroom_cta_boundary;
+    if(baseline&&baseline!==boundary)
+     fail('CLASSROOM_PRACTICE_BOUNDARY_CHANGED','Nội dung ngoài nút đã đổi trong lúc chờ đọc lại Docs.',409);
+    if(observedUrl&&!baseline)
+     fail('CLASSROOM_PRACTICE_READBACK_INVALID','Chưa lưu mốc trước khi đổi nút.',409);
+    const saved=(await db.query('UPDATE '+schema+'.binding SET classroom_cta_boundary=$2,classroom_cta_revision=$3,'+
+     'cta_verified_at=CASE WHEN $4 THEN now() ELSE NULL END WHERE id=$1 RETURNING *',
+     [current.id,boundary,revision,Boolean(observedUrl)])).rows[0];
+    current=saved;
+   }
+   return {ok:true,status:current.cta_verified_at?'verified':'reserved',created,bindingId:current.id,
+    courseId,courseWorkId,code,version,submissionId,documentId,tabId,entryUrl:entry,
+    boundary:current.classroom_cta_boundary,revision:current.classroom_cta_revision};
   });
  }
 
@@ -79,7 +92,7 @@ export function createClassroomPracticeEntry({pool,transaction,clock,pageBase,ve
   const verified=await verifyClassroomEntry({
    courseId:target.course_id,courseWorkId:target.coursework_id,code:target.code,version:target.version,
    templateDocumentId:target.template_document_id,submissionId:target.classroom_submission_id,documentId:target.document_id,
-   tabId:target.tab_id,googleUserId:target.classroom_google_user_id,
+   tabId:target.tab_id,googleUserId:target.classroom_google_user_id,entryUrl:entryUrl(target.code,bindingId),
   },account);
   if(!verified?.name?.trim())
    fail('CLASSROOM_PRACTICE_OWNER_MISMATCH','Classroom chưa xác nhận được chủ bài.',403);
