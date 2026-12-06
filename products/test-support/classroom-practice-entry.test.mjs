@@ -46,10 +46,23 @@ for(const [product,fixture,createService,createApp] of [
     request(app).post('/api/classroom-login').send({bindingId:id,credential});
 
   await request(app).post(path).send(copy).expect(403);
+  const foreign={...copy,checkOnly:true,observedUrl:'https://fixture.invalid/classroom-confirmation/#legacy'};
+  assert.equal((await send(foreign).expect(409)).body.error.code,'CLASSROOM_PRACTICE_COPY_UNRESERVED');
+  const countCopies=async()=> (await f.pool.query('SELECT count(*)::int AS n FROM '+schema+'.binding WHERE document_id=$1',
+    [copy.documentId])).rows[0].n;
+  assert.equal(await countCopies(),0);
   const pending=(await send(copy).expect(200)).body;
   assert.equal(pending.status,'reserved');
   assert.equal(pending.created,true);
   assert.equal((await send(copy).expect(200)).body.created,false);
+  const matched=(await send({...copy,checkOnly:true,observedUrl:pending.entryUrl}).expect(200)).body;
+  assert.equal(matched.status,'reserved');
+  assert.equal(matched.created,false);
+  assert.equal(matched.boundary,null);
+  assert.equal((await send(foreign).expect(409)).body.error.code,'CLASSROOM_PRACTICE_LINK_MISMATCH');
+  await send({...copy,checkOnly:true}).expect(409);
+  await send({...copy,checkOnly:true,observedUrl:pending.entryUrl,boundary:'a'.repeat(64),revision:'fixture-r'}).expect(409);
+  assert.equal(await countCopies(),1);
   assert.equal(new URL(pending.entryUrl).hash,'#classroom='+pending.bindingId);
   await login(pending.bindingId).expect(403);
   await send({...copy,documentId:copy.templateDocumentId}).expect(409);
