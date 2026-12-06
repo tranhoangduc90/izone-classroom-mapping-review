@@ -1,4 +1,5 @@
 import { createHash,createHmac,randomUUID } from 'node:crypto';
+import { createMultiCourseworkEntry } from './speaking-multi-coursework-entry.js';
 import { withTransaction } from './db.js';
 import { SpeakingHomeworkError } from './speaking-homework.js';
 import { findSpeakingCta,planSpeakingCopyCta,verifySpeakingCopyCta } from './speaking-classroom-copies.js';
@@ -36,7 +37,9 @@ export function validateIndependentDocument(document,{documentId,assignmentCode,
 // Đọc Docs thực qua cầu nối có quyền. File chưa nằm trong Classroom vẫn có hồ sơ riêng.
 // Tên tự chọn thuộc riêng bài Docs; chỉ nguồn Classroom đối soát mới nối hồ sơ cá nhân.
 export function createIndependentDocuments({pool,source,accessSecret,gateway,selfMatch,classroomCopyBoundary,
-  directDocEntryIds=(process.env.SPEAKING_DIRECT_DOC_ENTRY_IDS||'').split(',')}) {
+  directDocEntryIds=(process.env.SPEAKING_DIRECT_DOC_ENTRY_IDS||'').split(','),
+  multiCourseworkEnabled=process.env.SPEAKING_MULTI_COURSEWORK_ENTRY==='true'}) {
+  const multiCoursework=multiCourseworkEnabled?createMultiCourseworkEntry({pool,source,gateway,accessSecret,withTransaction}):null;
   const directDocs = new Set(directDocEntryIds.map(id=>id.trim()).filter(Boolean));
   const mint=u=>createHmac('sha256',accessSecret).update(`${u.id}:${u.identity_ref}`).digest('base64url');
   async function ensure({documentId,assignmentCode}) {
@@ -76,6 +79,8 @@ export function createIndependentDocuments({pool,source,accessSecret,gateway,sel
   }
   async function open(input) {
     await classroomCopyBoundary?.requireLegacyDocument(input.documentId);
+    const scoped=await multiCoursework?.open(input);
+    if(scoped)return scoped;
     const match = await selfMatch?.entry(input);
     const {u,template}=await ensure(input);
     const selectedClass = u.class_code || match?.classCode || input.classCode;
@@ -105,6 +110,8 @@ export function createIndependentDocuments({pool,source,accessSecret,gateway,sel
   }
   async function start(input) {
     await classroomCopyBoundary?.requireLegacyDocument(input.documentId);
+    const scoped=await multiCoursework?.start(input);
+    if(scoped)return scoped;
     if (input.selfMatchToken && !selfMatch) error('SELF_MATCH_DISABLED','Tính năng xác nhận chưa được bật. Hãy tải lại màn chọn tên.');
     if (selfMatch) await selfMatch.entry(input);
     let {u,document}=await ensure(input);
@@ -388,13 +395,13 @@ export async function writeIndependentDocument(service,job,gateway,nativeReceipt
     if(!service.progressDocsEnabled&&!tracksProgress){
       const document=await gateway.get(job.u.document_id);
       const linkUrl=`${teacherPage}?receipt=${job.receipt_id}&system=independent`;
-      if(!verifySpeakingStatusWrite({document,documentId:job.u.document_id,tabId:job.u.tab_id,linkUrl})){
-        const plan=planSpeakingStatusWrite({document,documentId:job.u.document_id,tabId:job.u.tab_id,receiptId:job.receipt_id,teacherBaseUrl:teacherPage});
+      if(!verifySpeakingStatusWrite({document,documentId:job.u.document_id,tabId:job.u.tab_id,assignmentCode:job.u.assignment_code,linkUrl})){
+        const plan=planSpeakingStatusWrite({document,documentId:job.u.document_id,tabId:job.u.tab_id,assignmentCode:job.u.assignment_code,receiptId:job.receipt_id,teacherBaseUrl:teacherPage});
         for(const r of plan.requests)if(r.updateTextStyle?.textStyle?.link)r.updateTextStyle.textStyle.link.url=linkUrl;
         await gateway.write(job.u.document_id,{requests:plan.requests,writeControl:{requiredRevisionId:plan.revisionId}});
       }
       const readback=await gateway.get(job.u.document_id);
-      if(!verifySpeakingStatusWrite({document:readback,documentId:job.u.document_id,tabId:job.u.tab_id,linkUrl}))throw new Error('DOC_READBACK_MISMATCH');
+      if(!verifySpeakingStatusWrite({document:readback,documentId:job.u.document_id,tabId:job.u.tab_id,assignmentCode:job.u.assignment_code,linkUrl}))throw new Error('DOC_READBACK_MISMATCH');
       await service.mutateJob(job,db=>db.query("UPDATE speaking_independent.job SET status='done',result=$2,lease_until=NULL WHERE id=$1",[job.job_id,JSON.stringify({documentId:job.u.document_id,revisionId:readback.revisionId})]));
       return;
     }

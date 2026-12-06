@@ -77,11 +77,11 @@ export function createNativeIndependentReceiptWriter({ pool, ...runtime }) {
         unit.document_id !== binding.documentId || unit.tab_id !== binding.tabId ||
         unit.receipt_id !== claim.receipt_id || unit.profile_id !== claim.u.profile_id) throw Error('DOC_IDENTITY_MISMATCH');
     };
-    const verify = document => verifySpeakingStatusWrite({ document, ...binding, linkUrl });
+    const verify = document => verifySpeakingStatusWrite({ document, ...binding, assignmentCode:claim.assignment_code || claim.u?.assignment_code, linkUrl });
     return writer({ ...runtime, attempts }, 'speaking_independent', jobId, claim.receipt_id, binding, {
       assert: () => service.mutateJob(claim, assertBinding),
       plan(document) {
-        const plan = planSpeakingStatusWrite({ document, ...binding, receiptId: claim.receipt_id, teacherBaseUrl: teacherPage });
+        const plan = planSpeakingStatusWrite({ document, ...binding, assignmentCode:claim.assignment_code || claim.u?.assignment_code, receiptId: claim.receipt_id, teacherBaseUrl: teacherPage });
         for (const item of plan.requests) {
           if (item.updateTextStyle?.textStyle?.link) item.updateTextStyle.textStyle.link.url = linkUrl;
         }

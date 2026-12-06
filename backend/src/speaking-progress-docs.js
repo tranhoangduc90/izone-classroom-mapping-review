@@ -90,14 +90,14 @@ export async function restoreSpeakingDocsProgress(pool,schema,unitId){
 // Reuse the guarded Speaking cell planner. Metadata is server owned, not inferred from cell text.
 export function planProgressWrite(document,row) {
   checkProgressDocument(document,row);
-  return planSpeakingStatusWrite({document,documentId:row.document_id,tabId:row.tab_id,receiptId:row.payload.receiptId,
+  return planSpeakingStatusWrite({document,documentId:row.document_id,tabId:row.tab_id,assignmentCode:row.assignment_code,receiptId:row.payload.receiptId,
     teacherBaseUrl:teacherBase+'teacher.html',progress:{...row.payload,lastText:row.last_text,lastLink:row.last_link,
       attemptText:row.attempt_text,attemptLink:row.attempt_link,
       initialStatus:Number(row.applied_sequence)===0&&!row.payload.receiptId}});
 }
 export function verifyProgressWrite(document,row) {
   checkProgressDocument(document,row);
-  return verifySpeakingStatusWrite({document,documentId:row.document_id,tabId:row.tab_id,linkUrl:row.payload.link,expectedText:row.payload.text});
+  return verifySpeakingStatusWrite({document,documentId:row.document_id,tabId:row.tab_id,assignmentCode:row.assignment_code,linkUrl:row.payload.link,expectedText:row.payload.text});
 }
 
 function checkProgressDocument(document,row){
