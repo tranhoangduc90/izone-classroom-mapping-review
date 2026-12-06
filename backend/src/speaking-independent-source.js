@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { SpeakingHomeworkError } from './speaking-homework.js';
+import { createSpeakingClassroomErp } from './speaking-classroom-erp.js';
 import { buildTeacherClassAccessPredicate } from './teacher-class-access-sql.js';
 
 const active = `m.status='approved' AND m.classroom_user_id IS NOT NULL AND EXISTS
@@ -75,6 +76,8 @@ export function createIndependentSource({ pool, independentBase='', workerSecret
         AND m.status='approved' AND m.classroom_user_id IS NOT NULL AND NOT(${active})`,[scope.class_id])).rows;
     return { template:t, scope, students, selectionStudents, excludedStudents, member, exercises, recommendations };
   }
+  const {classroomMapping,classroomMember}=createSpeakingClassroomErp({pool});
+
   async function teacher({ classId, reviewer }) {
     if (reviewer.canAccessAllClasses) return true;
     if (!classId || classId==='unlinked') return false;
@@ -125,5 +128,5 @@ export function createIndependentSource({ pool, independentBase='', workerSecret
     const data=await response.json();
     res.status(response.status).json(data);
   }
-  return { context, teacher, scopes, forward };
+  return { context, teacher, scopes, forward, classroomMapping, classroomMember };
 }

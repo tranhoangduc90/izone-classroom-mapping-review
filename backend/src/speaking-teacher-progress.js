@@ -4,7 +4,7 @@ const fail = (code, message, status = 403) => { throw new SpeakingHomeworkError(
 
 // Nhận quyền Google từ nguồn sở hữu và đọc tiến trình Speaking, kể cả chưa có biên nhận.
 // Chỉ SELECT: không mở phiên học viên, kiểm hội thoại, nộp bài hoặc phát sinh job.
-export function createSpeakingTeacherProgress({ pool, source }) {
+export function createSpeakingTeacherProgress({ pool, source, classroomTeacher }) {
   async function authorize(classId, headers) {
     if (!await source.teacher(String(classId), headers)) {
       fail('TEACHER_ACCESS_DENIED', 'Tài khoản Google này chưa được cấp quyền xem lớp.');
@@ -12,6 +12,8 @@ export function createSpeakingTeacherProgress({ pool, source }) {
   }
 
   async function entry({assignmentCode,documentId},headers){
+    const classroom=await classroomTeacher?.entry({assignmentCode,documentId},headers);
+    if(classroom)return classroom;
     const legacy=await source.legacyProgress('entry',{assignmentCode,documentId},headers);
     if(legacy.entry)return legacy.entry;
     const {rows}=await pool.query(`SELECT p.class_id,p.class_code,p.student_ref,u.id AS unit_id
@@ -95,7 +97,7 @@ export function createSpeakingTeacherProgress({ pool, source }) {
   async function detail({ id }, headers) {
     if(id.startsWith('legacy_'))return source.legacyProgress('detail',{id:id.slice(7)},headers);
     const { rows: [unit] } = await pool.query(`SELECT u.id,u.assignment_code,u.template,u.status,
-      u.document_id,u.submitted_at,p.class_id,p.class_code,p.student_ref,p.student_name,
+      u.document_id,u.tab_id,u.submitted_at,u.context_key,p.class_id,p.class_code,p.student_ref,p.identity_ref,p.student_name,
       receipt.id AS receipt_id,
       (SELECT max(created_at) FROM speaking_independent.link WHERE work_unit_id=u.id) AS saved_at
       FROM speaking_independent.work_unit u
@@ -103,9 +105,14 @@ export function createSpeakingTeacherProgress({ pool, source }) {
       LEFT JOIN speaking_independent.receipt receipt ON receipt.work_unit_id=u.id
       WHERE u.id=$1 AND u.revoked_at IS NULL`, [id]);
     if (!unit) fail('TEACHER_WORK_NOT_FOUND', 'Không tìm thấy bài hoặc bạn chưa có quyền xem.', 404);
-    await authorize(unit.class_id, headers);
-    // Kiểm lại bài/lớp hiện hành. Không dùng đường mở bài hoặc token của học viên.
-    await source.context({ assignmentCode: unit.assignment_code, classCode: unit.class_code });
+    let classroomScope;
+    if(unit.context_key?.startsWith('classroom-copy:')){
+      if(!classroomTeacher)fail('TEACHER_ACCESS_DENIED','Chưa mở được tuyến giảng viên Classroom.');
+      classroomScope=await classroomTeacher.authorizeUnit(unit,headers);
+    }else{
+      await authorize(unit.class_id,headers);
+      await source.context({assignmentCode:unit.assignment_code,classCode:unit.class_code});
+    }
     const { rows: links } = await pool.query(`SELECT DISTINCT ON (l.kind,l.part)
       l.kind,l.part,l.slot,l.exercise_title,l.share_url,
       CASE WHEN review.required THEN 'rejected' ELSE l.status END AS status,
@@ -120,14 +127,16 @@ export function createSpeakingTeacherProgress({ pool, source }) {
       WHERE work_unit_id=$1 AND link_id IS NULL ORDER BY created_at,id`, [id]);
     return { id: unit.id, assignment: { code: unit.assignment_code, title: unit.template.title,
       parts: unit.template.parts, requiredPracticeCount: unit.template.requiredPracticeCount },
-    student: { studentRef: unit.student_ref, name: unit.student_name, classCode: unit.class_code },
+    student: { studentRef: unit.student_ref||unit.identity_ref, name: unit.student_name, classCode: classroomScope?.className||unit.class_code },
     status: unit.status, savedAt: unit.saved_at, submittedAt: unit.submitted_at, receiptId: unit.receipt_id, documentId: unit.document_id,
+    ...(classroomScope?{documentUrl:'https://docs.google.com/document/d/'+encodeURIComponent(unit.document_id)+
+      '/edit?tab='+encodeURIComponent(unit.tab_id)}:{}),
     links: links.map(link => ({ kind: link.kind, part: link.part, slot: link.slot, title: link.exercise_title,
       url: link.share_url, status: link.status, questionCount: link.question_count, checkCode: link.check_code,
       checkedAt: link.checked_at, savedAt: link.created_at, revision: link.revision })),
     processing: jobs.map(job => ({ kind: job.kind, status: job.status })) };
   }
-  return { classes, students, detail, entry };
+  return { classes, students, detail, entry, classroomStudents:classroomTeacher?.students };
 }
 
 // Giao diện gọi đường đọc riêng; nguồn vẫn kiểm cookie/Google và quyền lớp ở mỗi lần đọc.
@@ -140,6 +149,11 @@ export function mountSpeakingTeacherProgress(router, { teacher, z }) {
     ['/teacher/progress/students', z.object({ assignmentCode: code, classCode: z.string().regex(/^[A-Za-z0-9_-]{2,32}$/) }).strict(), 'students'],
     ['/teacher/progress/units/:id', z.object({ id: z.string().regex(/^(legacy_)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i) }).strict(), 'detail']
   ];
+  if(teacher.classroomStudents) {
+    const classroomScope=z.object({assignmentCode:code,courseId:z.string().regex(/^[1-9][0-9]{0,31}$/),
+      courseWorkId:z.string().regex(/^[1-9][0-9]{0,31}$/)}).strict();
+    routes.push(['/teacher/progress/classroom/students',classroomScope,'classroomStudents']);
+  }
   for (const [path, schema, method] of routes) router.get(path, async (req, res, next) => {
     try {
       res.set('Cache-Control', 'private, no-store');

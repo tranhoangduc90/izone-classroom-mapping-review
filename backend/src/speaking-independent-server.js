@@ -4,6 +4,7 @@ import pg from 'pg';
 import { rateLimit,ipKeyGenerator } from 'express-rate-limit';
 import { z } from 'zod';
 import { pathToFileURL } from 'node:url';
+import { OAuth2Client } from 'google-auth-library';
 import { createIndependentSpeaking } from './speaking-independent.js';
 import { SpeakingHomeworkError } from './speaking-homework.js';
 import { runSpeakingCheckJob } from './speaking-check-worker.js';
@@ -11,8 +12,14 @@ import { runPracticeCheckJob,runPracticeAnalysisJob } from './speaking-practice-
 import { runSpeakingDoctorJob } from './speaking-doctor-worker.js';
 import { timingSafeEqual,createHash } from 'node:crypto';
 import { createIndependentDocuments,createDocsGateway,writeIndependentDocument } from './speaking-independent-documents.js';
-import { createOpeningDocsGateway } from './speaking-docs-read.js';
+import { createOpeningDocsGateway,loadDocsReadCredentials,createDirectDocsReader } from './speaking-docs-read.js';
 import { startSpeakingProgressDocsWorker } from './speaking-progress-docs.js';
+import { createSpeakingClassroomSource,createSpeakingClassroomGoogle,withSpeakingClassroomReadFallback } from './speaking-classroom-source.js';
+import { createSpeakingClassroomRegistry } from './speaking-classroom-registry.js';
+import { createSpeakingClassroomEntry } from './speaking-classroom-entry.js';
+import { createSpeakingClassroomCtaWriter } from './speaking-classroom-cta.js';
+import { createSpeakingClassroomTeacher } from './speaking-classroom-teacher.js';
+import { createSpeakingClassroomCopyBoundary } from './speaking-classroom-copy-boundary.js';
 import { createSpeakingProgressGoogle } from './speaking-progress-google.js';
 import { isNativeDocsClass, loadSpeakingNativeDocs } from './speaking-native-docs-config.js';
 import { createNativeIndependentReceiptWriter } from './speaking-native-docs.js';
@@ -22,7 +29,7 @@ import {createSpeakingSelfMatch, speakingSelfMatchMailFromEnv, startSpeakingSelf
 // Đầu vào: cấu hình riêng và API nguồn chỉ đọc. Đường mới có container/pool/hàng việc riêng.
 // Chạy bộ kiểm hiện hành với giới hạn bốn việc đồng thời; lỗi không mất biên nhận.
 // Không khởi động các worker Writing, Progress Log hoặc Speaking bài cũ.
-export function createIndependentApp({service,teacher,documents,workerSecret='',origin='https://tranhoangduc90.github.io',docsReadMode='queued'}) {
+export function createIndependentApp({service,teacher,documents,classroomRegistry,classroomEntry,classroomCtaWriter,classroomWriteScopes,workerSecret='',origin='https://tranhoangduc90.github.io',docsReadMode='queued'}) {
   const app=express();
   app.set('trust proxy',1);
   app.use(helmet());app.use(express.json({limit:'2mb'}));
@@ -62,6 +69,16 @@ export function createIndependentApp({service,teacher,documents,workerSecret='',
       res.status(status).json(key?{ok:true,[key]:result}:{ok:true,...result});
     }catch(e){next(e);}});
   }
+  if(classroomEntry) {
+    router.use('/classroom-entry',(_req,res,next)=>{res.set('Cache-Control','no-store');next();});
+    const classroomInput=z.object({
+      documentId:selected.shape.documentId.unwrap(),assignmentCode:code,
+      version:z.string().regex(/^[a-f0-9]{64}$/),
+    }).strict();
+    route('post','/classroom-entry/challenge',classroomInput,classroomEntry.challenge);
+    route('post','/classroom-entry/login',classroomInput.extend({credential:z.string().min(50).max(10000)}),classroomEntry.login,'session');
+    route('post','/classroom-entry/logout',identity,classroomEntry.logout);
+  }
   route('get','/classes',z.object({assignmentCode:code}).strict(),service.classes,'classes');
   route('post','/assignment/roster',selected,service.roster,'assignment');
   route('post','/assignment/open',selected.omit({classCode:true}).extend({classCode:selected.shape.classCode.optional(),documentId:selected.shape.documentId.unwrap()}),service.roster,'assignment');
@@ -87,6 +104,36 @@ export function createIndependentApp({service,teacher,documents,workerSecret='',
     next();
   });
   const native=z.object({courseId:z.string().regex(/^\d+$/),courseWorkId:z.string().regex(/^\d+$/)}).strict();
+  if(classroomRegistry) {
+    const googleId=z.string().regex(/^[1-9][0-9]{0,31}$/);
+    const fileId=z.string().regex(/^[A-Za-z0-9_-]{5,120}$/);
+    const sourceKey=z.object({courseId:googleId,courseWorkId:googleId,assignmentCode:code}).strict();
+    const bounded=classroomWriteScopes===undefined||classroomWriteScopes==='all'?null:
+      new Set(z.array(sourceKey.pick({courseId:true,courseWorkId:true})).parse(classroomWriteScopes)
+        .map(({courseId,courseWorkId})=>`${courseId}/${courseWorkId}`));
+    function requireClassroomWrite({courseId,courseWorkId}) {
+      if(bounded&&!bounded.has(`${courseId}/${courseWorkId}`))
+        throw new SpeakingHomeworkError('SPEAKING_CLASSROOM_WRITE_SCOPE_DISABLED','Bài Classroom này chưa bật tự đăng ký hoặc gắn link Speaking.',403);
+    }
+    route('post','/internal/classroom-native/assignment',sourceKey.extend({
+      sourceVersion:z.iso.datetime(),templateDocumentId:fileId,checkOnly:z.boolean().default(true),
+    }),input=>{
+      if(!input.checkOnly)requireClassroomWrite(input);
+      return classroomRegistry.register(input);
+    },'result');
+    const copyKey=sourceKey.extend({
+      submissionId:z.string().regex(/^[A-Za-z0-9_-]{1,200}$/),googleUserId:googleId,
+      documentId:fileId,version:z.string().regex(/^[a-f0-9]{64}$/),
+    });
+    route('post','/internal/classroom-native/copy/check',copyKey.extend({
+      checkOnly:z.literal(true).optional(),sourceVersion:z.iso.datetime().optional(),templateDocumentId:fileId.optional(),
+    }).refine(input=>!input.checkOnly||Boolean(input.sourceVersion&&input.templateDocumentId)),classroomRegistry.inspectCopy,'result');
+    if(classroomCtaWriter)
+      route('post','/internal/classroom-native/copy/write',copyKey,input=>{
+        requireClassroomWrite(input);
+        return classroomCtaWriter.write(input);
+      },'result');
+  }
   route('get','/internal/assignments/scopes',z.object({}).strict(),()=>documents.scopes(),'assignments');
   route('post','/internal/assignments/register',native.extend({assignmentCode:code,title:z.string().max(500).optional(),classroomState:z.enum(['PUBLISHED','DRAFT','DELETED'])}),i=>documents.register(i),'result');
   route('post','/internal/classroom-copies/sync',native.extend({snapshotComplete:z.literal(true),submissions:z.array(z.object({id:z.string().min(1).max(200),userId:z.string().min(1).max(200),documentId:z.string().regex(/^[A-Za-z0-9_-]{5,120}$/).nullable()}).strict()).max(100)}),i=>documents.sync(i),'result');
@@ -133,9 +180,12 @@ export function createIndependentSourceClient({base,secret,call=fetch}) {
   return {legacyOpen:async input=>legacyCodes.has(input.assignmentCode)?(await request('/internal/independent/legacy-open',input)).assignment:null,
     legacySession:async input=>legacyCodes.has(input.assignmentCode)?(await request('/internal/independent/legacy-session',input)).session:null,
     context,
+    classroomMapping:(courseId,courseWorkId)=>request('/internal/independent/classroom-mapping',{courseId,courseWorkId}),
+    classroomMember:input=>request('/internal/independent/classroom-member',input),
     legacyProgress:async(method,input,headers)=>['students','entry'].includes(method)
       ?request('/internal/independent/teacher-progress/'+method+'?'+new URLSearchParams(input),null,headers)
       :request('/internal/independent/teacher-progress/units/'+encodeURIComponent(input.id),null,headers),
+    teacherIdentity:headers=>request('/internal/independent/classroom-teacher-identity',null,headers),
     teacher:async(classId,headers)=>(await request(`/internal/independent/teacher-access/${classId||'unlinked'}`,null,headers)).allowed===true};
 }
 
@@ -171,6 +221,45 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const nativeDocs = await loadSpeakingNativeDocs(env.SPEAKING_DOCS_NATIVE_CONFIG);
   const nativeReceipt = nativeDocs ? createNativeIndependentReceiptWriter({ pool, ...nativeDocs }) : null;
   const source=createIndependentSourceClient({base:env.SPEAKING_SOURCE_URL,secret:env.SPEAKING_SOURCE_SECRET});
+  const classroomCopyBoundary=createSpeakingClassroomCopyBoundary(pool);
+  const classroomReadFile=env.SPEAKING_CLASSROOM_READ_CREDENTIALS_FILE;
+  const fallbackReadFile=env.SPEAKING_CLASSROOM_FALLBACK_READ_CREDENTIALS_FILE;
+  if(fallbackReadFile&&!classroomReadFile)throw new Error('SPEAKING_CLASSROOM_PRIMARY_READ_REQUIRED');
+  const classroomRegistry=classroomReadFile?(()=>{
+    const primary=loadDocsReadCredentials(classroomReadFile);
+    const fallback=fallbackReadFile?loadDocsReadCredentials(fallbackReadFile):null;
+    if(fallback?.refreshToken===primary.refreshToken)throw new Error('SPEAKING_CLASSROOM_READ_ACCOUNTS_DUPLICATE');
+    const reader=credentials=>createSpeakingClassroomSource({
+      google:createSpeakingClassroomGoogle(credentials),
+      documents:createDirectDocsReader({credentials,allowReadOnly:true}),catalogue:source,
+    });
+    const classroomSource=withSpeakingClassroomReadFallback(reader(primary),fallback?reader(fallback):null,
+      event=>console.info(JSON.stringify(event)));
+    return createSpeakingClassroomRegistry({pool,source:classroomSource,catalogue:source});
+  })():undefined;
+  const googleClientId=env.SPEAKING_CLASSROOM_GOOGLE_CLIENT_ID;
+  if(googleClientId && (!classroomRegistry || !/^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(googleClientId)))
+    throw new Error('SPEAKING_CLASSROOM_OAUTH_CONFIG_INVALID');
+  const studentOAuth=googleClientId?new OAuth2Client(googleClientId):undefined;
+  const classroomEntry=studentOAuth?createSpeakingClassroomEntry({
+    pool,registry:classroomRegistry,catalogue:source,copyBoundary:classroomCopyBoundary,googleClientId,
+    verifyGoogle:async idToken=>(await studentOAuth.verifyIdToken({idToken,audience:googleClientId})).getPayload(),
+    log:event=>console.info(JSON.stringify(event)),
+  }):undefined;
+  const classroomWriteCredentials=env.SPEAKING_CLASSROOM_DOCS_WRITE_CREDENTIALS_FILE;
+  const configuredWriteScopes=env.SPEAKING_CLASSROOM_WRITE_SCOPES;
+  const classroomWriteScopes=configuredWriteScopes==='all'?'all':JSON.parse(configuredWriteScopes||'[]');
+  if(!classroomWriteCredentials&&(classroomWriteScopes==='all'||classroomWriteScopes?.length))
+    throw new Error('SPEAKING_CLASSROOM_WRITE_CREDENTIALS_REQUIRED');
+  const fallbackWriteFile=env.SPEAKING_CLASSROOM_FALLBACK_DOCS_WRITE_CREDENTIALS_FILE;
+  if(fallbackWriteFile&&!classroomWriteCredentials)throw new Error('SPEAKING_CLASSROOM_PRIMARY_WRITE_REQUIRED');
+  if(classroomWriteCredentials && !classroomEntry) throw new Error('SPEAKING_CLASSROOM_ENTRY_REQUIRED_FOR_WRITES');
+  const classroomCtaWriter=classroomWriteCredentials?createSpeakingClassroomCtaWriter({
+    pool,copyBoundary:classroomCopyBoundary,registry:classroomRegistry,
+    gateway:createSpeakingProgressGoogle({credentialFile:classroomWriteCredentials}),
+    fallbackGateway:fallbackWriteFile?createSpeakingProgressGoogle({credentialFile:fallbackWriteFile}):undefined,
+    log:event=>console.info(JSON.stringify(event)),
+  }):undefined;
   const gateway=env.SPEAKING_DOCS_GATEWAY_URL?createDocsGateway({url:env.SPEAKING_DOCS_GATEWAY_URL,secret:env.SPEAKING_DOCS_GATEWAY_SECRET}):null;
   const openingGateway=createOpeningDocsGateway({gateway,credentialFile:env.SPEAKING_DOCS_READ_CREDENTIALS_FILE});
   const progressGateway=env.SPEAKING_DOCS_READ_CREDENTIALS_FILE?createSpeakingProgressGoogle({credentialFile:env.SPEAKING_DOCS_READ_CREDENTIALS_FILE}):null;
@@ -181,14 +270,16 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     eligibleRefs:z.array(z.string().uuid()).max(100).parse(csv(env.SPEAKING_SELF_MATCH_STUDENT_REFS)),
     eligibleDocuments:z.array(z.string().regex(/^[A-Za-z0-9_-]{5,120}$/)).max(100).parse(csv(env.SPEAKING_SELF_MATCH_DOCUMENT_IDS))}):null;
   const selfMatchMailer=startSpeakingSelfMatchMailer({pool,send:env.SPEAKING_SELF_MATCH_MAIL_ENABLED==='true'?speakingSelfMatchMailFromEnv(env):null});
-  const documents=openingGateway?createIndependentDocuments({pool,source,accessSecret:env.INDEPENDENT_ACCESS_SECRET,gateway:openingGateway,selfMatch}):null;
-  const service=createIndependentSpeaking({pool,accessSecret:env.INDEPENDENT_ACCESS_SECRET,source,documents});
+  const documents=openingGateway?createIndependentDocuments({pool,source,accessSecret:env.INDEPENDENT_ACCESS_SECRET,gateway:openingGateway,selfMatch,classroomCopyBoundary}):null;
+  const classroomTeacher=classroomRegistry?createSpeakingClassroomTeacher({pool,registry:classroomRegistry,portal:source}):undefined;
+  const service=createIndependentSpeaking({pool,accessSecret:env.INDEPENDENT_ACCESS_SECRET,source,documents,
+    classroomCopyBoundary,classroomEntry,classroomTeacher});
   const worker=startIndependentWorker({service,enabled:env.WORKER_ENABLED!=='false',dependencies:{
     writeDocument: gateway || nativeReceipt ? (service, job) => writeIndependentDocument(service, job, progressGateway || gateway,
       isNativeDocsClass(nativeDocs?.scope, job.u.class_id) ? nativeReceipt : undefined) : null,
   }});
-  const teacher=createSpeakingTeacherProgress({pool,source});
-  const server=createIndependentApp({service,teacher,documents,workerSecret:env.SPEAKING_SOURCE_SECRET,
+  const teacher=createSpeakingTeacherProgress({pool,source,classroomTeacher});
+  const server=createIndependentApp({service,teacher,documents,classroomRegistry,classroomEntry,classroomCtaWriter,classroomWriteScopes,workerSecret:env.SPEAKING_SOURCE_SECRET,
     docsReadMode:env.SPEAKING_DOCS_READ_CREDENTIALS_FILE?'direct':'queued'}).listen(Number(env.PORT||4338));
   for(const signal of ['SIGTERM','SIGINT']) process.on(signal,async()=>{server.close();await worker.stop();await progressWorker.stop();await selfMatchMailer.stop();await Promise.all([pool.end(),nativeDocs?.close()]);});
 }
