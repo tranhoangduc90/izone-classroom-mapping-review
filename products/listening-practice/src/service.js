@@ -6,7 +6,7 @@ import {r2Eligible,R2_POLICY} from './audio-r2.js';
 import {lessonFor} from './lessons.js';
 import {createTeacherProgress} from './teacher-progress.js';
 import {createEntryContext} from './entry-context.js';
-import {createClassroomPracticeEntry,classroomPreparation,requireClassroomStart} from './classroom-practice-entry.js';
+import {createClassroomPracticeEntry,lockPracticeDocument,classroomPreparation,requireClassroomStart} from './classroom-practice-entry.js';
 import {createJournalTransaction} from './journal-observer.js';
 
 // Chỉ dùng pool của kho Reading. Mọi thay đổi lượt và job Docs cùng commit hoặc rollback.
@@ -129,6 +129,7 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
   if(!await context.student(input.classId,input.studentRef))fail('STUDENT_NOT_ELIGIBLE','UUID không thuộc hồ sơ đang học của lớp.',403);
   const proof=await verifyBinding(input);
   return observedTransaction(async(db,record)=>{
+   await lockPracticeDocument(db,input.documentId);
    const content=(await db.query('SELECT id FROM listening_practice.content WHERE code=$1 AND version=$2',[input.code||CODE,input.contentVersion])).rows[0];
    if(!content)fail('CONTENT_NOT_FOUND','Chưa nạp nội dung của bài.',404);
    const assignment=(await db.query(`INSERT INTO listening_practice.assignment(id,class_id,class_code,content_id,status,source_course_id,source_work_id)
@@ -138,9 +139,12 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
     AND listening_practice.assignment.source_work_id IS NOT DISTINCT FROM EXCLUDED.source_work_id RETURNING id`,
     [uuid(),input.classId,input.classCode,content.id,input.courseId||null,input.courseWorkId||null])).rows[0];
    if(!assignment)fail('ASSIGNMENT_CONFLICT','Mã lớp không khớp bài đã đăng ký.');
+   const native=(await db.query('SELECT 1 FROM listening_practice.binding WHERE document_id=$1 AND classroom_delivery_id IS NOT NULL LIMIT 1',
+    [input.documentId])).rows[0];
+   if(native)fail('DOCUMENT_BINDING_CONFLICT','Docs đã gắn với một lần giao Classroom.');
    const token=input.entryToken||secret();
    const b=(await db.query(`INSERT INTO listening_practice.binding(id,assignment_id,student_ref,document_id,tab_id,entry_hash,owner_proof)
-    VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(document_id) DO UPDATE SET document_id=EXCLUDED.document_id
+    VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(document_id) WHERE classroom_delivery_id IS NULL DO UPDATE SET document_id=EXCLUDED.document_id
     WHERE listening_practice.binding.assignment_id=EXCLUDED.assignment_id AND listening_practice.binding.student_ref=EXCLUDED.student_ref
     AND listening_practice.binding.tab_id=EXCLUDED.tab_id AND listening_practice.binding.entry_hash=EXCLUDED.entry_hash RETURNING id`,
     [uuid(),assignment.id,input.studentRef,input.documentId,input.tabId,hash(token),proof])).rows[0];
@@ -242,6 +246,7 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
   if(!selected||!await context.student(input.classId,input.studentRef))fail('STUDENT_NOT_ELIGIBLE','Học viên không thuộc lớp đã đối chiếu.',403);
   const proof=await verifyBinding(input);
   return observedTransaction(async(db,record)=>{
+   await lockPracticeDocument(db,input.documentId);
    const content=await sharedContent(db,input.code,{lock:true});
    const assignment=(await db.query(`INSERT INTO listening_practice.assignment(id,class_id,class_code,content_id,status)
     VALUES($1,$2,$3,$4,'open') ON CONFLICT(class_id,content_id) DO UPDATE SET class_code=EXCLUDED.class_code

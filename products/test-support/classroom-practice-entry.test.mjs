@@ -129,5 +129,33 @@ for(const [product,fixture,createService,createApp] of [
   assert.equal((await request(app).get('/api/state').set('Authorization','Bearer '+secondSession.token).expect(200)).body.attempts.length,0);
   const work=(await f.pool.query('SELECT count(*)::int AS n FROM '+schema+'.assignment')).rows[0].n;
   assert.equal(work,1);
+
+  const secondCode=product==='reading'?'67-practice-reading_matching_names_sentence_endings_mcq':
+   '67-practice-listening_c20_t3_p4_inclusive_design';
+  // Content is synthetic. This check uses the real SQL reservation path and keeps prior attempts intact.
+  const contentId=randomUUID();
+  await f.pool.query('INSERT INTO '+schema+'.content(id,code,version,digest,definition,answer_key,explanations,total_ms) '+
+   'SELECT $1,$2,version,digest,definition,answer_key,explanations,total_ms FROM '+schema+'.content WHERE code=$3 AND version=$4',
+   [contentId,secondCode,code,version]);
+  await f.pool.query('INSERT INTO '+schema+'.classroom_delivery(course_id,coursework_id,code,content_id,class_name,template_document_id,source_version) '+
+   'VALUES($1,$2,$3,$4,$5,$6,$7)',[scope.courseId,scope.courseWorkId,secondCode,contentId,
+   registry.className,scope.templateDocumentId,registry.sourceVersion]);
+
+  const siblingCopy={...copy,code:secondCode};
+  await send({...siblingCopy,documentId:f.registration.documentId}).expect(409);
+  await send({...siblingCopy,submissionId:'different-submission'}).expect(409);
+  await send({...siblingCopy,googleUserId:'110000000000000000002'}).expect(409);
+  const siblings=await Promise.all([send(siblingCopy).expect(200),send(siblingCopy).expect(200)]);
+  assert.deepEqual(siblings.map(r=>r.body.created).sort(),[false,true]);
+  const sibling=siblings[0].body;
+  assert.notEqual(sibling.bindingId,pending.bindingId);
+  assert.equal(await countCopies(),2);
+  await send({...siblingCopy,...before}).expect(200);
+  await send({...siblingCopy,...before,observedUrl:sibling.entryUrl}).expect(200);
+  const siblingSession=(await login(sibling.bindingId).expect(200)).body;
+  assert.equal(siblingSession.identity.documentId,copy.documentId);
+  assert.equal(siblingSession.lesson.code,secondCode);
+  assert.deepEqual(siblingSession.attempts,[]);
+  assert.equal((await request(app).get('/api/state').set(headers).expect(200)).body.attempts[0].id,began.attempts[0].id);
  });
 }
