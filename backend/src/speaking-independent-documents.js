@@ -39,7 +39,7 @@ export function validateIndependentDocument(document,{documentId,assignmentCode,
 export function createIndependentDocuments({pool,source,accessSecret,gateway,selfMatch,classroomCopyBoundary,
   directDocEntryIds=(process.env.SPEAKING_DIRECT_DOC_ENTRY_IDS||'').split(','),
   multiCourseworkEnabled=process.env.SPEAKING_MULTI_COURSEWORK_ENTRY==='true'}) {
-  const multiCoursework=multiCourseworkEnabled?createMultiCourseworkEntry({pool,source,gateway,accessSecret}):null;
+  const multiCoursework=multiCourseworkEnabled?createMultiCourseworkEntry({pool,source,gateway,accessSecret,withTransaction}):null;
   const directDocs = new Set(directDocEntryIds.map(id=>id.trim()).filter(Boolean));
   const mint=u=>createHmac('sha256',accessSecret).update(`${u.id}:${u.identity_ref}`).digest('base64url');
   async function ensure({documentId,assignmentCode}) {

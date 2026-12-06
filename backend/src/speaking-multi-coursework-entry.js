@@ -1,6 +1,5 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { SpeakingHomeworkError } from './speaking-homework.js';
-import { withSpeakingTransaction } from './speaking-work-runtime.js';
 import { speakingStatusScope } from './speaking-independent-status.js';
 
 const error=(code,message)=>{throw new SpeakingHomeworkError(code,message);};
@@ -32,7 +31,7 @@ function requireLiveCard(document,row) {
     .every(item=>item.textRun.textStyle?.link?.url===row.entry_url)) conflict();
 }
 
-export function createMultiCourseworkEntry({pool,source,gateway,accessSecret}) {
+export function createMultiCourseworkEntry({pool,source,gateway,accessSecret,withTransaction}) {
   const mint=u=>createHmac('sha256',accessSecret).update(`${u.id}:${u.identity_ref}`).digest('base64url');
   async function scope(input) {
     const {rows:[row]}=await pool.query(`SELECT * FROM speaking_independent.multi_coursework_copy
@@ -83,7 +82,7 @@ export function createMultiCourseworkEntry({pool,source,gateway,accessSecret}) {
     const c=await member(row);
     const document=await gateway.get(row.document_id);
     requireLiveCard(document,row);
-    return withSpeakingTransaction(pool,async db=>{
+    return withTransaction(pool,async db=>{
       await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`member:${row.class_id}:${row.student_ref}`]);
       const {rows:[confirmed]}=await db.query(`SELECT * FROM speaking_independent.multi_coursework_copy
         WHERE document_id=$1 AND assignment_code=$2 AND verified_at IS NOT NULL FOR SHARE`,[row.document_id,row.assignment_code]);

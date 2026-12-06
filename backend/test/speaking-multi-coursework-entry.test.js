@@ -51,7 +51,7 @@ function fixture({wrongGoogle=false,wrongLink=false}={}) {
  const source={context:async()=>({member:{name:'QA learner',student_ref:owner,google_user_id:wrongGoogle?'another-google':'verified-google'},
     scope:{course_id:'course',class_id:11},template})};
  const gateway={get:async()=>document([card(codes[0],10,wrongLink?href(codes[1]):href(codes[0])),card(codes[1],250)])};
- return {entry:createMultiCourseworkEntry({pool,source,gateway,accessSecret:'test-only'}),statements};
+ return {entry:createMultiCourseworkEntry({pool,source,gateway,accessSecret:'test-only',withTransaction:(db,work)=>work(db)}),statements};
 }
 test('scoped entry exposes exactly its verified member and resumes the same work unit',async()=>{
  const {entry,statements}=fixture();
