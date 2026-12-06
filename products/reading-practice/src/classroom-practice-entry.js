@@ -7,6 +7,11 @@ const ownerRef=(courseId,googleUserId)=>{
 };
 const timeOf=value=>value==null?null:new Date(value).toISOString();
 
+export async function lockPracticeDocument(db,documentId){
+ await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[documentId]);
+}
+
+
 export function classroomPreparation(b,clock){
  if(!b.classroom_delivery_id)return undefined;
  const opensAt=timeOf(b.classroom_release_at),now=clock();
@@ -40,16 +45,26 @@ export function createClassroomPracticeEntry({pool,transaction,clock,pageBase,ve
    if(!delivery||delivery.version!==version||delivery.template_document_id!==templateDocumentId||documentId===templateDocumentId)
     fail('CLASSROOM_PRACTICE_SOURCE_CHANGED','Nguồn Classroom không khớp với đăng ký thực chiến.',409);
 
-   const read=async()=>(await db.query('SELECT * FROM '+schema+'.binding WHERE document_id=$1 OR '+
-    "(classroom_delivery_id=$2 AND (classroom_google_user_id=$3 OR classroom_submission_id=$4)) "+
-    "OR owner_proof->'homework'->>'documentId'=$1"+(checkOnly?'':' FOR UPDATE'),
+   if(!checkOnly)await lockPracticeDocument(db,documentId);
+   const read=async()=>(await db.query('SELECT b.*,d.course_id AS source_course_id,d.coursework_id AS source_work_id,d.template_document_id FROM '+schema+'.binding b '+
+    'LEFT JOIN '+schema+'.classroom_delivery d ON d.id=b.classroom_delivery_id WHERE b.document_id=$1 OR '+
+    "(b.classroom_delivery_id=$2 AND (b.classroom_google_user_id=$3 OR b.classroom_submission_id=$4)) "+
+    "OR b.owner_proof->'homework'->>'documentId'=$1"+(checkOnly?'':' FOR UPDATE OF b'),
     [documentId,delivery.id,googleUserId,submissionId])).rows;
+
+   const conflict=()=>fail('CLASSROOM_PRACTICE_COPY_CONFLICT','Docs hoặc bản nộp đã gắn với bài hoặc học viên khác.',409);
    function exact(rows){
-    const [row]=rows;
-    if(rows.length>1||row&&(row.classroom_delivery_id!==delivery.id||row.document_id!==documentId||row.tab_id!==tabId||
-       row.classroom_google_user_id!==googleUserId||row.classroom_submission_id!==submissionId))
-     fail('CLASSROOM_PRACTICE_COPY_CONFLICT','Docs hoặc bản nộp đã gắn với bài hoặc học viên khác.',409);
-    return row;
+    let current;
+    for(const row of rows){
+     if(row.document_id!==documentId||row.source_course_id!==courseId||row.source_work_id!==courseWorkId||
+       row.template_document_id!==templateDocumentId||row.classroom_google_user_id!==googleUserId||
+       row.classroom_submission_id!==submissionId)conflict();
+     if(row.classroom_delivery_id===delivery.id){
+      if(current||row.tab_id!==tabId)conflict();
+      current=row;
+     }
+    }
+    return current;
    }
    let current=exact(await read()),created=false;
    if(!current){
