@@ -10,39 +10,69 @@ function cellRuns(cell) {
     }));
 }
 function cellText(cell) { return cellRuns(cell).map(run => run.text).join('').trim(); }
-function statusCell(document, tabId) {
+export function speakingStatusScope(document, tabId, assignmentCode) {
   const flatten=list=>(list||[]).flatMap(t=>[t,...flatten(t.childTabs)]);
   const tab = flatten(document.tabs).find(item => item.tabProperties?.tabId === tabId);
   if (!tab) throw new Error('DOC_TAB_NOT_FOUND');
   const matches = [];
-  function walk(content) {
+  function walk(content, ancestors = []) {
     for (const element of content || []) {
       if (!element.table) continue;
+      const scope = [...ancestors, element.table];
       const rows = element.table.tableRows || [];
       for (let i = 0; i < rows.length - 1; i += 1) {
         const heading = rows[i].tableCells?.[0];
         if (cellText(heading) === STATUS_HEADING) {
           const target = rows[i + 1].tableCells?.[0];
-          if (target) matches.push(target);
+          if (target) matches.push({target, scope});
         }
       }
-      for (const row of rows) for (const cell of row.tableCells || []) walk(cell.content);
+      for (const row of rows) for (const cell of row.tableCells || []) walk(cell.content, scope);
     }
   }
   walk(tab.documentTab?.body?.content);
-  if (matches.length !== 1) throw new Error('DOC_STATUS_CELL_AMBIGUOUS');
-  return matches[0];
+  if (matches.length === 1) return {cell:matches[0].target,table:matches[0].scope[0]};
+  if (!/^67-speaking-[a-z0-9_-]+$/.test(assignmentCode || '')) throw new Error('DOC_STATUS_CELL_AMBIGUOUS');
+  const markers = new Map();
+  function codes(table) {
+    if (markers.has(table)) return markers.get(table);
+    const result = new Set();
+    function collect(value) {
+      if (value?.paragraph) {
+        const line = (value.paragraph.elements || []).map(item => item.textRun?.content || '').join('').trim();
+        if (/^67-speaking-[a-z0-9_-]+$/.test(line)) result.add(line);
+      } else if (value && typeof value === 'object') {
+        for (const child of Object.values(value)) collect(child);
+      }
+    }
+    collect(table);
+    markers.set(table, result);
+    return result;
+  }
+  const scoped = matches.flatMap(match => {
+    const table = match.scope.findLast(candidate => {
+      const known = codes(candidate);
+      return known.size === 1 && known.has(assignmentCode);
+    });
+    return table ? [{cell:match.target,table}] : [];
+  });
+  if (scoped.length !== 1) throw new Error('DOC_STATUS_CELL_AMBIGUOUS');
+  return scoped[0];
+}
+
+export function speakingStatusCell(document,tabId,assignmentCode) {
+  return speakingStatusScope(document,tabId,assignmentCode).cell;
 }
 
 // Dữ liệu vào: Docs JSON đã đọc, đúng Doc ID, receipt và URL màn giáo viên.
 // Việc chính: chỉ nhắm ô vàng dưới heading, gắn link lên đúng hai từ, khóa revision.
 // Kết quả: batchUpdate có thể chạy một lần; khi đã ghi đúng thì trả no-op.
-export function planSpeakingStatusWrite({ document, documentId, tabId = 't.0', receiptId, teacherBaseUrl, progress }) {
+export function planSpeakingStatusWrite({ document, documentId, tabId = 't.0', assignmentCode, receiptId, teacherBaseUrl, progress }) {
   if (document.documentId !== documentId) throw new Error('DOC_IDENTITY_MISMATCH');
   // A readable Doc can omit its revision when Google does not allow this caller to edit it.
   // Keep the real revision guard: Drive writer permissions alone do not prove Docs is writable.
   if (!document.revisionId) throw new Error('DOC_WRITE_UNAVAILABLE');
-  if (progress) return planProgressCell(document,tabId,progress);
+  if (progress) return planProgressCell(document,tabId,progress,assignmentCode);
   if (!/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(receiptId)) throw new Error('RECEIPT_ID_INVALID');
   const teacherUrl = new URL(teacherBaseUrl);
   if (teacherUrl.protocol !== 'https:' || teacherUrl.origin !== 'https://tranhoangduc90.github.io'
@@ -52,7 +82,7 @@ export function planSpeakingStatusWrite({ document, documentId, tabId = 't.0', r
   teacherUrl.search = '';
   teacherUrl.searchParams.set('receipt', receiptId);
   const linkUrl = teacherUrl.href;
-  const cell = statusCell(document, tabId);
+  const cell = speakingStatusCell(document, tabId, assignmentCode);
   const existing = cellText(cell);
   if (existing === STATUS_TEXT) {
     const runs = cellRuns(cell);
@@ -77,9 +107,9 @@ export function planSpeakingStatusWrite({ document, documentId, tabId = 't.0', r
   };
 }
 
-export function verifySpeakingStatusWrite({ document, documentId, tabId = 't.0', linkUrl, expectedText = STATUS_TEXT }) {
+export function verifySpeakingStatusWrite({ document, documentId, tabId = 't.0', assignmentCode, linkUrl, expectedText = STATUS_TEXT }) {
   if (document.documentId !== documentId) return false;
-  const cell = statusCell(document, tabId);
+  const cell = speakingStatusCell(document, tabId, assignmentCode);
   const text=cellText(cell),runs=cellRuns(cell);
   return text === expectedText && linkedLabel(runs,text,linkUrl);
 }
@@ -95,8 +125,8 @@ function linkedLabel(runs,text,url) {
   return covered>=end;
 }
 
-function planProgressCell(document,tabId,progress) {
-  const cell=statusCell(document,tabId),runs=cellRuns(cell),existing=cellText(cell);
+function planProgressCell(document,tabId,progress,assignmentCode) {
+  const cell=speakingStatusCell(document,tabId,assignmentCode),runs=cellRuns(cell),existing=cellText(cell);
   const url=new URL(progress.link);
   if(url.origin!=='https://tranhoangduc90.github.io'||!/^\/izone-ai-team-pages\/speaking-homework\/teacher(?:-progress)?\.html$/.test(url.pathname))throw new Error('DOC_LINK_INVALID');
   if(existing===progress.text&&linkedLabel(runs,existing,progress.link))return {requests:[],revisionId:document.revisionId,status:'already_current'};
