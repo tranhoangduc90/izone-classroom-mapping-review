@@ -28,7 +28,7 @@ function ctaMatches(text) {
 }
 
 // A CTA can cross adjacent paragraphs, but stays inside one body or table cell.
-export function findSpeakingCta(document) {
+export function findSpeakingCta(document, region) {
   const matches = [];
   function walk(content, tabId) {
     let text = '';
@@ -74,7 +74,8 @@ export function findSpeakingCta(document) {
     }
     flush();
   }
-  for (const tab of document.tabs || []) {
+  if (region) walk([{table:region.table}],region.tabId);
+  else for (const tab of document.tabs || []) {
     walk(tab.documentTab?.body?.content, tab.tabProperties?.tabId);
   }
   if (matches.length !== 1 || !matches[0].tabId) return null;

@@ -30,6 +30,11 @@ export function createSpeakingClassroomCopyBoundary(pool) {
         [copy.documentId]);
       if (previous.length)
         throw new SpeakingHomeworkError('CLASSROOM_COPY_LEGACY_REVIEW', 'Docs đã có bài làm hoặc đã được nối theo đường cũ. Cần đối soát trước khi gắn link.');
+      const {rows:siblings}=await db.query('SELECT '+fields.join(',')+
+        ' FROM speaking_independent.classroom_copy WHERE document_id=$1',[copy.documentId]);
+      if(siblings.some(row=>row.course_id!==copy.courseId || row.course_work_id!==copy.courseWorkId ||
+        row.submission_id!==copy.submissionId || row.google_user_id!==copy.googleUserId || !erpIdentityMatches(row,copy)))
+        throw new SpeakingHomeworkError('CLASSROOM_COPY_SCOPE_CONFLICT','Một nút trên Docs đã thuộc bản nộp hoặc chủ khác.');
       const values = [copy.documentId,copy.tabId,copy.courseId,copy.courseWorkId,copy.assignmentCode,
         copy.submissionId,copy.googleUserId,version,
         copy.erpIdentity?.classId??null,copy.erpIdentity?.classCode??null,copy.erpIdentity?.studentRef??null];
@@ -39,12 +44,12 @@ export function createSpeakingClassroomCopyBoundary(pool) {
         'WHERE course_id=$3 AND course_work_id=$4 AND assignment_code=$5 AND template_digest=$8 ' +
         'ON CONFLICT DO NOTHING RETURNING document_id', [...values,copy.revisionId,copy.studentName?.slice(0,300)??null]);
       const { rows: [claimed] } = await db.query(
-        'SELECT ' + fields.join(',') + ' FROM speaking_independent.classroom_copy WHERE document_id=$1', [copy.documentId]);
+        'SELECT ' + fields.join(',') + ' FROM speaking_independent.classroom_copy WHERE document_id=$1 AND assignment_code=$2', [copy.documentId,copy.assignmentCode]);
       if (!claimed || scopeFields.some((field, index) => claimed[field] !== values[index]) || !erpIdentityMatches(claimed,copy))
         throw new SpeakingHomeworkError('CLASSROOM_COPY_SCOPE_CONFLICT', 'Docs hoặc bản nộp chưa khớp đúng bài và chủ đã xác minh.');
       if(!inserted.length&&copy.studentName)
         await db.query('UPDATE speaking_independent.classroom_copy SET classroom_student_name=$2 '+
-          'WHERE document_id=$1 AND classroom_student_name IS NULL',[copy.documentId,copy.studentName.slice(0,300)]);
+          'WHERE document_id=$1 AND assignment_code=$3 AND classroom_student_name IS NULL',[copy.documentId,copy.studentName.slice(0,300),copy.assignmentCode]);
       return { created: inserted.length === 1 };
     });
   }

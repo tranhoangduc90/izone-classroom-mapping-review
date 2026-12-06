@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { withTransaction } from './db.js';
 import { SpeakingHomeworkError } from './speaking-homework.js';
-import { validateIndependentDocument } from './speaking-independent-documents.js';
-import { findSpeakingCta } from './speaking-classroom-copies.js';
+import { classroomSpeakingCard } from './speaking-independent-documents.js';
 
 const styleKeys=['link','foregroundColor','underline'];
 const ctaStyle=url=>({link:{url},foregroundColor:{color:{rgbColor:{red:1,green:1,blue:1}}},underline:false});
@@ -18,8 +17,8 @@ export function classroomSpeakingUrl({documentId,assignmentCode,version,lesson})
 }
 
 function plan(document,target,url) {
-  const range=validateIndependentDocument(document,target);
-  const {fragments}=findSpeakingCta(document);
+  const range=classroomSpeakingCard(document,target);
+  const {fragments}=range;
   if(range.tabId!==target.tabId || !fragments.length ||
       fragments.some(f=>!Number.isSafeInteger(f.startIndex) || (f.url&&f.url!==url)))
     fail('CLASSROOM_CTA_NEEDS_REVIEW','Vùng nút hoặc link sẵn có trên Docs cần được đối soát.');
@@ -99,9 +98,9 @@ export function createSpeakingClassroomCtaWriter({pool,copyBoundary,registry,gat
     return {writer:fallbackGateway,document:await fallbackGateway.get(documentId)};
   }
 
-  async function readState(documentId,db) {
-    const {rows:[row]}=await db.query(
-      'SELECT cta_before_digest,cta_verified_at,cta_url FROM speaking_independent.classroom_copy WHERE document_id=$1',[documentId]);
+  async function readState(copy,db) {
+    const {rows:[row]}=await db.query('SELECT cta_verified_at,cta_url FROM speaking_independent.classroom_copy '+
+      'WHERE document_id=$1 AND assignment_code=$2',[copy.documentId,copy.assignmentCode]);
     return row;
   }
 
@@ -111,14 +110,10 @@ export function createSpeakingClassroomCtaWriter({pool,copyBoundary,registry,gat
     const original=plan(document,copy,url);
     if(!original.revisionId)fail('CLASSROOM_CTA_REVISION_REQUIRED','Chưa xác minh được revision hiện hành của Docs.');
     await copyBoundary.reserveVerifiedCopy(copy,input.version);
-    await withTransaction(pool,async db=>{
-      await copyBoundary.lockDocument(db,copy.documentId);
-      await db.query('UPDATE speaking_independent.classroom_copy SET cta_before_digest=$2 '+
-        'WHERE document_id=$1 AND cta_before_digest IS NULL',[copy.documentId,original.digest]);
-    });
     const result=await withTransaction(pool,async db=>{
       await copyBoundary.lockDocument(db,copy.documentId);
-      const row=await readState(copy.documentId,db);
+      const row=await readState(copy,db);
+      if(!row)fail('CLASSROOM_COPY_SCOPE_CONFLICT','Chưa giữ được đúng bản sao và mã bài.');
       const {writer,document:currentDocument}=await selectWriter(copy.documentId);
       if(writer!==gateway)log({event:'speaking_classroom_cta_write_account_fallback',
         courseId:input.courseId,courseWorkId:input.courseWorkId,assignmentCode:input.assignmentCode});
@@ -128,8 +123,9 @@ export function createSpeakingClassroomCtaWriter({pool,copyBoundary,registry,gat
           fail('CLASSROOM_CTA_NEEDS_REVIEW','Nút đã có biên nhận nhưng link hiện hành đã thay đổi.');
         return {wrote:false,revisionId:current.revisionId};
       }
-      if(row.cta_before_digest!==current.digest)
-        fail('CLASSROOM_CTA_BOUNDARY_CHANGED','Nội dung hoặc định dạng ngoài nút đã thay đổi. Cần đối soát.');
+      // Re-baseline after each proved read. Another valid card may have changed
+      // between attempts. The revision guard and immediate outside-card digest
+      // still protect this batch and prevent a repeated write after a lost reply.
       let observed=current;
       let wrote=false;
       if(current.requests.length) {
@@ -142,18 +138,28 @@ export function createSpeakingClassroomCtaWriter({pool,copyBoundary,registry,gat
             errorCode:/^DOC_HTTP_[0-9]{3}$/.test(error.message)?error.message:'DOC_WRITE_UNCERTAIN'});
         }
         observed=plan(await writer.get(copy.documentId),copy,url);
-        if(observed.digest!==row.cta_before_digest)
+        if(observed.digest!==current.digest)
           fail('CLASSROOM_CTA_BOUNDARY_CHANGED','Cần đối soát phần ngoài nút trên Docs sau lần ghi.');
         if(observed.requests.length)
           fail('CLASSROOM_CTA_RETRY','Chưa xác minh được link sau lần ghi. Lượt quét sau sẽ đọc lại.',503);
       }
       await db.query('UPDATE speaking_independent.classroom_copy SET cta_url=$2,cta_verified_revision=$3,cta_verified_at=now() '+
-        'WHERE document_id=$1 AND cta_verified_at IS NULL',[copy.documentId,url,observed.revisionId]);
+        'WHERE document_id=$1 AND assignment_code=$4 AND cta_verified_at IS NULL',[copy.documentId,url,observed.revisionId,copy.assignmentCode]);
       return {wrote:wrote||current.revisionId!==observed.revisionId,revisionId:observed.revisionId};
     });
     log({event:'speaking_classroom_cta_verified',courseId:input.courseId,courseWorkId:input.courseWorkId,
       assignmentCode:input.assignmentCode,version:input.version,documentId:copy.documentId,wrote:result.wrote});
     return {...result,url,status:'verified',assignmentCode:input.assignmentCode,version:input.version,documentId:copy.documentId};
   }
-  return {write};
+  async function verify(input) {
+    const copy=await registry.verifyRegisteredCopy(input);
+    const row=await readState(copy,pool);
+    if(!row?.cta_verified_at)
+      fail('CTA_PENDING','Nút Speaking chưa có biên nhận gắn link.',409);
+    if(row.cta_url!==copy.ctaUrl)
+      fail('CLASSROOM_CTA_NEEDS_REVIEW','Nút Speaking không còn khớp biên nhận đã gắn.');
+    return {wrote:false,revisionId:copy.revisionId,url:row.cta_url,status:'verified',
+      assignmentCode:input.assignmentCode,version:input.version,documentId:copy.documentId};
+  }
+  return {write,verify};
 }

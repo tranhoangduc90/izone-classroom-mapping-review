@@ -26,6 +26,7 @@ async function fixture(t) {
     'CREATE TABLE speaking_independent.work_unit(id uuid PRIMARY KEY)');
   for (const suffix of ['0001_speaking_classroom_registry.sql', '0002_speaking_classroom_copy.sql', '0003_speaking_classroom_entry.sql', '0005_speaking_classroom_erp_identity.sql', '0006_speaking_classroom_teacher_read.sql'])
     await db.exec(await readFile(new URL('../ops/migrations/20261205' + suffix, import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../ops/migrations/202612070001_speaking_classroom_multi_card.sql',import.meta.url),'utf8'));
   await db.query('INSERT INTO speaking_independent.classroom_assignment VALUES ' +
     "($1,$2,$3,'DEV','Bài nói','template-qa','2026-12-05T10:00:00Z','{}'::jsonb,$4)",
     [copy.courseId,copy.courseWorkId,copy.assignmentCode,version]);
@@ -34,7 +35,7 @@ async function fixture(t) {
   return { pool, boundary: createSpeakingClassroomCopyBoundary(pool) };
 }
 
-test('Classroom copy reservation keeps one exact source, Docs, owner, and version', async t => {
+test('Classroom copy reservation pins the source, Docs, owner and version per assignment', async t => {
   const { pool, boundary } = await fixture(t);
   await boundary.requireLegacyDocument(copy.documentId);
   await assert.rejects(boundary.reserveVerifiedCopy(copy,'b'.repeat(64)), { code:'CLASSROOM_COPY_SCOPE_CONFLICT' });
