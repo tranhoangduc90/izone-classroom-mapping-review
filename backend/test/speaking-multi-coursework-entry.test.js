@@ -10,7 +10,7 @@ const tab='t.0';
 const owner='dd694f5b-4030-428b-9cf2-b7fb330a9c4c';
 const other='9dcc4af5-8d9e-4f5d-87f3-487e55badba8';
 const href=code=>'https://tranhoangduc90.github.io/izone-ai-team-pages/speaking-homework/lesson-13.html?assignmentCode='+code+'&documentId='+docId+'&class=QA67';
-const cell=(content,position,url)=>({content:[{paragraph:{startIndex:position,elements:[
+const cell=(content,position,url)=>({content:[{startIndex:position,paragraph:{elements:[
  {startIndex:position,endIndex:position+content.length,textRun:{content,textStyle:url?{link:{url}}:{}}}
 ]}}]});
 function card(code,position,link=href(code)) {
