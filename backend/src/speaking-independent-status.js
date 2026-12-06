@@ -10,7 +10,7 @@ function cellRuns(cell) {
     }));
 }
 function cellText(cell) { return cellRuns(cell).map(run => run.text).join('').trim(); }
-export function speakingStatusScope(document, tabId, assignmentCode) {
+export function speakingStatusScope(document, tabId, assignmentCode, {requireCode=false}={}) {
   const flatten=list=>(list||[]).flatMap(t=>[t,...flatten(t.childTabs)]);
   const tab = flatten(document.tabs).find(item => item.tabProperties?.tabId === tabId);
   if (!tab) throw new Error('DOC_TAB_NOT_FOUND');
@@ -31,16 +31,14 @@ export function speakingStatusScope(document, tabId, assignmentCode) {
     }
   }
   walk(tab.documentTab?.body?.content);
-  if (matches.length === 1) return {cell:matches[0].target,table:matches[0].scope[0]};
-  if (!/^67-speaking-[a-z0-9_-]+$/.test(assignmentCode || '')) throw new Error('DOC_STATUS_CELL_AMBIGUOUS');
   const markers = new Map();
   function codes(table) {
     if (markers.has(table)) return markers.get(table);
-    const result = new Set();
+    const result = [];
     function collect(value) {
       if (value?.paragraph) {
         const line = (value.paragraph.elements || []).map(item => item.textRun?.content || '').join('').trim();
-        if (/^67-speaking-[a-z0-9_-]+$/.test(line)) result.add(line);
+        if (/^67-speaking-[a-z0-9_-]+$/.test(line)) result.push(line);
       } else if (value && typeof value === 'object') {
         for (const child of Object.values(value)) collect(child);
       }
@@ -49,10 +47,17 @@ export function speakingStatusScope(document, tabId, assignmentCode) {
     markers.set(table, result);
     return result;
   }
+  const tabMarkers = codes(tab.documentTab?.body);
+  if (matches.length === 1 && !requireCode && tabMarkers.length <= 1 &&
+      (!assignmentCode || !tabMarkers.length || tabMarkers[0]===assignmentCode))
+    return {cell:matches[0].target,table:matches[0].scope[0]};
+  if (!/^67-speaking-[a-z0-9_-]+$/.test(assignmentCode || '') ||
+    tabMarkers.filter(code => code === assignmentCode).length !== 1)
+    throw new Error('DOC_STATUS_CELL_AMBIGUOUS');
   const scoped = matches.flatMap(match => {
     const table = match.scope.findLast(candidate => {
       const known = codes(candidate);
-      return known.size === 1 && known.has(assignmentCode);
+      return known.length === 1 && known[0] === assignmentCode;
     });
     return table ? [{cell:match.target,table}] : [];
   });

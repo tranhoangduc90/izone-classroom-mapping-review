@@ -8,7 +8,7 @@ export function createSpeakingClassroomTeacher({pool,registry,portal}) {
     const {rows:[row]}=await pool.query(
       'SELECT c.course_id,c.course_work_id,c.assignment_code,c.document_id,c.cta_verified_at,c.erp_class_id,c.erp_student_ref,'+
       'CASE WHEN p.id IS NOT NULL THEN u.id END AS unit_id,p.identity_ref FROM speaking_independent.classroom_copy c '+
-      'LEFT JOIN speaking_independent.work_unit u ON u.document_id=c.document_id AND u.tab_id=c.tab_id '+
+      'LEFT JOIN speaking_independent.work_unit u ON u.document_id=c.document_id AND u.tab_id=c.tab_id AND u.assignment_code=c.assignment_code '+
       "AND u.context_key='classroom-copy:'||c.document_id AND u.template_digest=c.template_digest AND u.revoked_at IS NULL "+
       'LEFT JOIN speaking_independent.profile p ON p.id=u.profile_id AND p.course_id=c.course_id ' +
       'AND p.class_id IS NOT DISTINCT FROM c.erp_class_id AND p.student_ref IS NOT DISTINCT FROM c.erp_student_ref WHERE c.document_id=$1 AND c.assignment_code=$2',

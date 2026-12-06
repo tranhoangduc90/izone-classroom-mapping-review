@@ -1,8 +1,7 @@
 import { OAuth2Client } from 'google-auth-library';
 import { SpeakingHomeworkError } from './speaking-homework.js';
-import { speakingDocumentCodes, validateIndependentDocument } from './speaking-independent-documents.js';
+import { classroomSpeakingCard, speakingDocumentCodes } from './speaking-independent-documents.js';
 
-import { findSpeakingCta } from './speaking-classroom-copies.js';
 
 const nativeDoc = 'application/vnd.google-apps.document';
 const googleId = /^[1-9][0-9]{0,31}$/;
@@ -71,7 +70,7 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
       if (document?.documentId !== id)
         fail('CLASSROOM_DOCUMENT_SOURCE_CHANGED', 'Nội dung Google Docs không khớp file đã xác minh.');
       if (speakingDocumentCodes(document).includes(assignmentCode)) {
-        const region = validateIndependentDocument(document, { documentId: id, assignmentCode, allowReadOnly:true });
+        const region = classroomSpeakingCard(document, { documentId: id, assignmentCode, allowReadOnly:true });
         matches.push({ file, region, document });
       }
     }
@@ -138,7 +137,7 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
       fail('CLASSROOM_COPY_OWNER_CHANGED', 'Chủ Google Drive chưa khớp học viên Classroom.');
     if (!chosen.region.revision)
       fail('CLASSROOM_CTA_REVISION_REQUIRED', 'Chưa xác minh được revision hiện hành của Docs.', 403);
-    const fragments = findSpeakingCta(chosen.document).fragments;
+    const fragments = chosen.region.fragments;
     const ctaUrl = fragments.length && fragments.every(f=>f.url && f.url===fragments[0].url) ? fragments[0].url : null;
     return { courseId, courseWorkId, assignmentCode, documentId, submissionId: submitted, googleUserId,
       className: course.name, studentName: student.profile.name.fullName, studentEmail:student.profile.emailAddress,ctaUrl,erpIdentity,

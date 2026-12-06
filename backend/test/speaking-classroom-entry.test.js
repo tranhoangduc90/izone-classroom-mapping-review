@@ -10,6 +10,8 @@ import { createIndependentApp } from '../src/speaking-independent-server.js';
 import {createSpeakingTeacherProgress} from '../src/speaking-teacher-progress.js';
 import {createSpeakingClassroomTeacher} from '../src/speaking-classroom-teacher.js';
 import { SpeakingHomeworkError } from '../src/speaking-homework.js';
+import { classroomSpeakingCard,writeIndependentDocument } from '../src/speaking-independent-documents.js';
+import { speakingStatusCell } from '../src/speaking-independent-status.js';
 import { createSpeakingClassroomCtaWriter } from '../src/speaking-classroom-cta.js';
 
 const assignmentCode='67-speaking-ly_do_hanh_vi';
@@ -26,7 +28,7 @@ const credential='x'.repeat(100);
 const scope={documentId:target.documentId,assignmentCode,version};
 const prefix='/api/speaking-homework-independent';
 
-async function fixture(t,erpIdentity=null) {
+async function fixture(t,erpIdentity=null,{multi=false}={}) {
   const db=new PGlite();
   t.after(()=>db.close());
   await db.exec("CREATE SCHEMA mapping; CREATE SCHEMA speaking_homework; CREATE ROLE speaking_homework_api; " +
@@ -47,6 +49,7 @@ async function fixture(t,erpIdentity=null) {
   await migration('202612050004_speaking_classroom_cta_write');
   await migration('202612050005_speaking_classroom_erp_identity');
   await migration('202612050006_speaking_classroom_teacher_read');
+  await migration('202612070001_speaking_classroom_multi_card');
   const query=db.query.bind(db);
   const pool={query,connect:async()=>({query,release(){}})};
   const copyBoundary=createSpeakingClassroomCopyBoundary(pool);
@@ -55,15 +58,21 @@ async function fixture(t,erpIdentity=null) {
     '2026-12-05T10:00:00Z',JSON.stringify(actualTemplate),version,
   ]);
   await copyBoundary.reserveVerifiedCopy({...target,erpIdentity,studentName:'Học viên QA'},version);
-  const state={ now:Date.parse('2026-12-05T12:00:00Z'),calls:0,active:true,url,erpIdentity };
+  const state={ templates:new Map([[assignmentCode,actualTemplate]]),now:Date.parse('2026-12-05T12:00:00Z'),calls:0,active:true,url,erpIdentity };
   const catalogue={context:async()=>({template:{...actualTemplate,title:'Phiên bản danh mục mới',digest:'b'.repeat(64)},exercises:[]})};
   const registry={ async verifyRegisteredCopy(input,{includeDocument=false}={}) {
     state.calls++;
-    for(const field of ['documentId','googleUserId','courseId','courseWorkId','submissionId','assignmentCode'])
+    for(const field of ['documentId','courseId','courseWorkId','submissionId'])
       assert.equal(input[field],target[field]);
-    assert.equal(input.version,version);
+    if(input.googleUserId!==target.googleUserId)
+      throw new SpeakingHomeworkError('CLASSROOM_COPY_OWNER_CHANGED','Invalid owner',403);
+    const cardTemplate=state.templates.get(input.assignmentCode);
+    assert.equal(input.version,cardTemplate.digest);
     if(!state.active) throw new SpeakingHomeworkError('CLASSROOM_ERP_REVIEW_REQUIRED','Cần đối soát',403);
-    return {...target,revisionId:'rev-2',ctaUrl:state.url,studentName:'Học viên QA',className:'DEV K56',studentEmail:'qa@example.test',lesson:actualTemplate.lesson,erpIdentity:state.erpIdentity,
+    const card=multi && classroomSpeakingCard(state.document,input);
+    return {...target,assignmentCode:input.assignmentCode,revisionId:card?.revision||'rev-2',
+      ctaUrl:card?card.fragments.every(f=>f.url&&f.url===card.fragments[0].url)?card.fragments[0].url:null:state.url,
+      studentName:'Học viên QA',className:'DEV K56',studentEmail:'qa@example.test',lesson:cardTemplate.lesson,erpIdentity:state.erpIdentity,
       ...(includeDocument?{document:structuredClone(state.document)}:{})};
   }};
   const events=[];
@@ -89,7 +98,7 @@ async function fixture(t,erpIdentity=null) {
   const teacher=createSpeakingTeacherProgress({pool,source:catalogue,classroomTeacher});
   const service=createIndependentSpeaking({pool,source:catalogue,accessSecret:secret,classroomEntry,classroomTeacher});
   const http=createIndependentApp({service,classroomEntry,teacher});
-  return {pool,state,events,registry,copyBoundary,post:path=>request(http).post(prefix+path),get:path=>request(http).get(prefix+path)};
+  return {pool,state,events,registry,copyBoundary,service,post:path=>request(http).post(prefix+path),get:path=>request(http).get(prefix+path)};
 }
 
 test('Speaking opens the pinned Homework through the verified Docs and a single-use Google challenge',async t=>{
@@ -282,4 +291,139 @@ test('Speaking teacher portal is limited to the managed class and exact Coursewo
   assert.ok(allowed.documentUrl.endsWith('/edit?tab='+target.tabId));
   for(const table of ['receipt','job','link'])
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM speaking_independent.'+table)).rows[0].n,0);
+});
+
+test('same-tab cards keep independent sessions, draft and receipts through lost replies and repeat scans',async t=>{
+  const {pool,state,registry,copyBoundary,post,get,service}=await fixture(t,null,{multi:true});
+  const otherCode='67-speaking-cach_lam_mot_viec';
+  const otherVersion='d'.repeat(64);
+  const otherScope={...scope,assignmentCode:otherCode,version:otherVersion};
+  const second={...actualTemplate,lesson:7,title:'Bài Speaking thứ hai',assignmentCode:otherCode,digest:otherVersion};
+  state.templates.set(otherCode,second);
+  await pool.query('INSERT INTO speaking_independent.classroom_assignment VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[
+    target.courseId,target.courseWorkId,otherCode,'DEV K56','Speaking ở lớp DEV','fixture-template',
+    '2026-12-05T10:00:00Z',JSON.stringify(second),otherVersion,
+  ]);
+  const baseLabel='NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP SPEAKING';
+  const scopeByCode=new Map([[assignmentCode,scope],[otherCode,otherScope]]);
+  const links=new Map(),statuses=new Map();
+  let batchCount=0,reverse=true;
+  const table=code=>{
+    let index=code===assignmentCode?200:800;
+    const line=(text,textStyle={})=>{
+      const run={startIndex:index,endIndex:index+text.length,textRun:{content:text,textStyle}};
+      index=run.endIndex;
+      return run;
+    };
+    const para=elements=>({startIndex:elements[0].startIndex,paragraph:{elements}});
+    const row=(...content)=>({tableCells:[{content}]});
+    const entryParts=[baseLabel.slice(0,11),baseLabel.slice(11)];
+    const button=para([...entryParts.map(text=>line(text,links.get(code)||{})),line('\n')]);
+    const status=statuses.get(code);
+    return {table:{tableRows:[
+      row(para([line('SPEAKING - HOMEWORK\n')]),para([line(code+'\n')]),{table:{tableRows:[row(button)]}}),
+      row(para([line('TÌNH TRẠNG NỘP BÀI SPEAKING\n')])),
+      row(para(status?[
+        line(status.text.slice(0,status.offset)),line('link này',{link:{url:status.url}}),
+        line(status.text.slice(status.offset+'link này'.length)+'\n'),
+      ]:[line('\n')])),
+    ]}};
+  };
+  function redraw() {
+    const codes=reverse?[otherCode,assignmentCode]:[assignmentCode,otherCode];
+    state.document={documentId:target.documentId,revisionId:'r'+batchCount,tabs:[{
+      tabProperties:{tabId:target.tabId},documentTab:{body:{content:codes.map(table)}},
+    }]};
+  }
+  redraw();
+  const gateway={
+    get:async id=>{assert.equal(id,target.documentId);return structuredClone(state.document);},
+    async write(id,{requests,writeControl}) {
+      assert.equal(id,target.documentId);
+      assert.equal(writeControl.requiredRevisionId,state.document.revisionId);
+      const insert=requests[0].insertText;
+      if(insert) {
+        const code=[...scopeByCode].find(([code])=>
+          speakingStatusCell(state.document,target.tabId,code).content[0].startIndex===insert.location.index)[0];
+        const {range,textStyle}=requests[1].updateTextStyle;
+        statuses.set(code,{text:insert.text,offset:range.startIndex-insert.location.index,url:textStyle.link.url});
+      }else{
+        const linked=requests.filter(request=>request.updateTextStyle.textStyle.link);
+        const code=new URL(linked[0].updateTextStyle.textStyle.link.url).searchParams.get('assignmentCode');
+        const fragments=classroomSpeakingCard(state.document,scopeByCode.get(code)).fragments;
+        assert.deepEqual(linked.map(request=>request.updateTextStyle.range.startIndex),fragments.map(f=>f.startIndex));
+        links.set(code,linked[0].updateTextStyle.textStyle);
+      }
+      batchCount++;
+      redraw();
+      if(!insert)throw Error('fixture response lost after commit');
+    },
+  };
+  const writer=createSpeakingClassroomCtaWriter({pool,copyBoundary,registry,gateway});
+  const input={...target,version};
+  const otherInput={...target,assignmentCode:otherCode,version:otherVersion};
+  await assert.rejects(()=>writer.write({...otherInput,googleUserId:'100000000000000000002'}),
+    {code:'CLASSROOM_COPY_OWNER_CHANGED'});
+  assert.equal(batchCount,0);
+  links.set(otherCode,{link:{url:'https://example.test/unrelated'}});
+  redraw();
+  await assert.rejects(()=>writer.write(otherInput),{code:'CLASSROOM_CTA_NEEDS_REVIEW'});
+  assert.equal((await writer.write(input)).wrote,true);
+  links.delete(otherCode);
+  reverse=false;
+  redraw();
+  assert.equal((await writer.write(otherInput)).wrote,true);
+  for(const write of [input,otherInput])assert.equal((await writer.write(write)).wrote,false);
+  assert.equal(batchCount,2);
+  assert.equal(Number((await pool.query('SELECT count(*) FROM speaking_independent.classroom_copy')).rows[0].count),2);
+
+  async function challenge(s) {
+    return (await post('/classroom-entry/challenge').send(s).expect(200)).body.nonce;
+  }
+  function account(nonce) {
+    state.account={sub:target.googleUserId,nonce,email:'qa@example.test',email_verified:true};
+  }
+  async function openCard(s) {
+    account(await challenge(s));
+    const {body:{session}}=await post('/classroom-entry/login').send({...s,credential}).expect(200);
+    const identity={accessToken:session.accessToken,studentRef:session.studentRef};
+    const {body:opened}=await post('/open').send(identity).expect(200);
+    assert.equal(opened.workUnitId,session.workUnitId);
+    assert.equal(session.assignment.assignmentCode,s.assignmentCode);
+    return {session,identity};
+  }
+  account(await challenge(scope));
+  await post('/classroom-entry/login').send({...otherScope,credential}).expect(401);
+  const first=await openCard(scope);
+  const secondSession=await openCard(otherScope);
+  assert.notEqual(first.session.workUnitId,secondSession.session.workUnitId);
+  const finish=async identity=>(await post('/finish').send(identity).expect(200)).body.receipt.id;
+  const firstReceipt=await finish(first.identity);
+  assert.equal(await finish(first.identity),firstReceipt);
+  const reopened=await openCard(otherScope);
+  assert.equal(reopened.session.workUnitId,secondSession.session.workUnitId);
+  const {rows:drafts}=await pool.query('SELECT status FROM speaking_independent.work_unit WHERE id=$1',[reopened.session.workUnitId]);
+  assert.equal(drafts[0].status,'draft');
+  const secondReceipt=await finish(secondSession.identity);
+  assert.notEqual(firstReceipt,secondReceipt);
+
+  // Fixture has no external AI analysis. The real Docs worker still claims and
+  // completes the two final writes through the production job contract.
+  await pool.query("UPDATE speaking_independent.job SET status='done' WHERE kind='analyze_homework'");
+  for(let i=0;i<2;i++){
+    const job=await service.claimJob();
+    assert.equal(job.kind,'write_doc');
+    await writeIndependentDocument(service,job,gateway);
+  }
+  assert.equal(await service.claimJob(),null);
+  assert.equal(batchCount,4);
+  for(const [s,id,title] of [[scope,firstReceipt,actualTemplate.title],[otherScope,secondReceipt,second.title]]) {
+    const status=statuses.get(s.assignmentCode);
+    assert.equal(new URL(status.url).searchParams.get('receipt'),id);
+    const route='/teacher/receipts/'+id;
+    await get(route).set('Cookie','teacher=outsider').expect(403);
+    const {body:{receipt}}=await get(route).set('Cookie','teacher=allowed').expect(200);
+    assert.equal(receipt.title,title);
+    assert.equal(receipt.document_id,target.documentId);
+  }
 });

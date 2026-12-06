@@ -3,7 +3,7 @@ import { createMultiCourseworkEntry } from './speaking-multi-coursework-entry.js
 import { withTransaction } from './db.js';
 import { SpeakingHomeworkError } from './speaking-homework.js';
 import { findSpeakingCta,planSpeakingCopyCta,verifySpeakingCopyCta } from './speaking-classroom-copies.js';
-import { planSpeakingStatusWrite,verifySpeakingStatusWrite } from './speaking-independent-status.js';
+import { planSpeakingStatusWrite,speakingStatusScope,verifySpeakingStatusWrite } from './speaking-independent-status.js';
 import { enqueueSpeakingProgress,enqueueExistingSpeakingProgress,existingSpeakingDocsProgress,createSpeakingProgressDocsWorker,readSpeakingDocsProgress } from './speaking-progress-docs.js';
 
 const hash=s=>createHash('sha256').update(s).digest('hex');
@@ -32,6 +32,26 @@ export function validateIndependentDocument(document,{documentId,assignmentCode,
   }
   if(found.length!==1||!found[0]) error('DOCUMENT_CONTENT_INVALID','Docs cần đúng mã và cấu trúc Homework Speaking; hãy kiểm lại bản sao.');
   return {tabId:found[0],revision:document.revisionId};
+}
+
+export function classroomSpeakingCard(document,{documentId,assignmentCode,allowReadOnly=false}) {
+  if(document.documentId!==documentId||(!document.revisionId&&!allowReadOnly))
+    error('DOCUMENT_IDENTITY_MISMATCH','Nội dung Docs chưa khớp file đang mở.');
+  const codes=speakingDocumentCodes(document);
+  if(codes.length<=1) {
+    const region=validateIndependentDocument(document,{documentId,assignmentCode,allowReadOnly});
+    return {...region,fragments:findSpeakingCta(document).fragments};
+  }
+  const flatten=tabs=>(tabs||[]).flatMap(tab=>[tab,...flatten(tab.childTabs)]);
+  const matchingTabs=flatten(document.tabs).filter(tab=>codesIn(allText(tab.documentTab?.body)).includes(assignmentCode));
+  if(matchingTabs.length!==1) error('DOCUMENT_CONTENT_INVALID','Mã Speaking cần xuất hiện trên đúng một tab.');
+  const tabId=matchingTabs[0].tabProperties?.tabId;
+  let table;
+  try { ({table}=speakingStatusScope(document,tabId,assignmentCode,{requireCode:true})); }
+  catch { error('DOCUMENT_CONTENT_INVALID','Chưa xác minh được ô kết quả theo mã Speaking.'); }
+  const cta=findSpeakingCta(document,{table,tabId});
+  if(!cta?.fragments.length) error('DOCUMENT_CONTENT_INVALID','Chưa xác minh được nút theo mã Speaking.');
+  return {tabId,revision:document.revisionId,fragments:cta.fragments};
 }
 
 // Đọc Docs thực qua cầu nối có quyền. File chưa nằm trong Classroom vẫn có hồ sơ riêng.

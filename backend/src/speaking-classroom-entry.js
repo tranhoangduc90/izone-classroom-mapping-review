@@ -16,17 +16,17 @@ const scopeChanged = () => new SpeakingHomeworkError(
 
 export function createSpeakingClassroomEntry({pool, registry, catalogue, copyBoundary,
   googleClientId, verifyGoogle, clock=Date.now, log=()=>{}}) {
-  async function readBinding(documentId, db=pool) {
+  async function readBinding(documentId, assignmentCode, db=pool) {
     const { rows: [row] } = await db.query(
       'SELECT c.*, a.template, a.template_document_id, a.class_name ' +
       'FROM speaking_independent.classroom_copy c JOIN speaking_independent.classroom_assignment a USING ' +
-      '(course_id,course_work_id,assignment_code,template_digest) WHERE c.document_id=$1 AND c.cta_verified_at IS NOT NULL',
-      [documentId]);
+      '(course_id,course_work_id,assignment_code,template_digest) WHERE c.document_id=$1 AND c.assignment_code=$2 AND c.cta_verified_at IS NOT NULL',
+      [documentId,assignmentCode]);
     return row;
   }
 
   async function forEntry(input, db=pool) {
-    const row = await readBinding(input.documentId, db);
+    const row = await readBinding(input.documentId,input.assignmentCode,db);
     if (!row || row.assignment_code !== input.assignmentCode || row.template_digest !== input.version)
       throw bindingMissing();
     return row;
@@ -37,8 +37,8 @@ export function createSpeakingClassroomEntry({pool, registry, catalogue, copyBou
     const value = randomToken(), now = clock();
     await withTransaction(pool, async db => {
       await db.query('DELETE FROM speaking_independent.classroom_challenge WHERE expires_at<=$1', [new Date(now)]);
-      await db.query('INSERT INTO speaking_independent.classroom_challenge VALUES($1,$2,$3)',
-        [row.document_id, hash(value), new Date(now+300000)]);
+      await db.query('INSERT INTO speaking_independent.classroom_challenge (document_id,nonce_hash,expires_at,assignment_code) VALUES($1,$2,$3,$4)',
+        [row.document_id, hash(value), new Date(now+300000),row.assignment_code]);
     });
     return { nonce:value, googleClientId };
   }
@@ -61,9 +61,11 @@ export function createSpeakingClassroomEntry({pool, registry, catalogue, copyBou
     catch { throw identityRejected(); }
     if (!account || account.sub !== row.google_user_id || account.email_verified !== true || !noncePattern.test(account.nonce || ''))
       throw identityRejected();
-    const challengeKey = [row.document_id, hash(account.nonce)];
+    const challengeKey = [row.document_id,hash(account.nonce),row.assignment_code];
+    const challengeScope='document_id=$1 AND nonce_hash=$2 AND (assignment_code=$3 OR (assignment_code IS NULL AND '+
+      '(SELECT count(*) FROM speaking_independent.classroom_copy WHERE document_id=$1)=1)) AND expires_at>$4';
     const {rows: pending} = await pool.query(
-      'SELECT 1 FROM speaking_independent.classroom_challenge WHERE document_id=$1 AND nonce_hash=$2 AND expires_at>$3',
+      'SELECT 1 FROM speaking_independent.classroom_challenge WHERE '+challengeScope,
       [...challengeKey,new Date(clock())]);
     if (!pending.length) throw identityRejected();
     const verified = await checkSource(row, account);
@@ -76,8 +78,7 @@ export function createSpeakingClassroomEntry({pool, registry, catalogue, copyBou
         throw scopeChanged();
       const now = clock();
       const { rows: claimed } = await db.query(
-        'DELETE FROM speaking_independent.classroom_challenge WHERE document_id=$1 AND nonce_hash=$2 ' +
-        'AND expires_at>$3 RETURNING document_id', [...challengeKey,new Date(now)]);
+        'DELETE FROM speaking_independent.classroom_challenge WHERE '+challengeScope+' RETURNING document_id', [...challengeKey,new Date(now)]);
       if (claimed.length!==1) throw identityRejected();
       const key = bindingKey(row.document_id);
       const { rows:[person] } = await db.query('INSERT INTO speaking_independent.profile ' +
@@ -96,8 +97,8 @@ export function createSpeakingClassroomEntry({pool, registry, catalogue, copyBou
       if (unit.revoked_at || unit.document_id!==row.document_id || unit.tab_id!==row.tab_id ||
           unit.template_digest!==row.template_digest) throw scopeChanged();
       await db.query('DELETE FROM speaking_independent.classroom_session WHERE expires_at<=$1', [new Date(now)]);
-      await db.query('INSERT INTO speaking_independent.classroom_session VALUES($1,$2,$3,$4)',
-        [hash(accessToken),row.document_id,unit.id,new Date(now+3600000)]);
+      await db.query('INSERT INTO speaking_independent.classroom_session (token_hash,document_id,work_unit_id,expires_at,assignment_code) VALUES($1,$2,$3,$4,$5)',
+        [hash(accessToken),row.document_id,unit.id,new Date(now+3600000),row.assignment_code]);
       return {accessToken,studentRef:person.identity_ref,workUnitId:unit.id,documentId:unit.document_id,
         studentName:verified.studentName,classCode:row.erp_class_code||'DOCS',className:verified.className,courseId:row.course_id,tabId:row.tab_id,assignment:unit.template};
     });
@@ -113,6 +114,7 @@ export function createSpeakingClassroomEntry({pool, registry, catalogue, copyBou
       'JOIN speaking_independent.profile p ON p.id=u.profile_id ' +
       'JOIN speaking_independent.classroom_copy c ON c.document_id=s.document_id AND c.document_id=u.document_id ' +
       'AND c.tab_id=u.tab_id AND c.assignment_code=u.assignment_code AND c.template_digest=u.template_digest ' +
+      'AND (s.assignment_code IS NULL OR c.assignment_code=s.assignment_code) ' +
       'AND c.course_id=p.course_id AND p.class_id IS NOT DISTINCT FROM c.erp_class_id ' +
       'AND p.student_ref IS NOT DISTINCT FROM c.erp_student_ref WHERE s.token_hash=$1 AND p.identity_ref=$2 AND s.expires_at>$3 ' +
       'AND c.cta_verified_at IS NOT NULL AND u.revoked_at IS NULL' + (lock?' FOR UPDATE OF u':''),

@@ -128,11 +128,13 @@ export function createIndependentApp({service,teacher,documents,classroomRegistr
     route('post','/internal/classroom-native/copy/check',copyKey.extend({
       checkOnly:z.literal(true).optional(),sourceVersion:z.iso.datetime().optional(),templateDocumentId:fileId.optional(),
     }).refine(input=>!input.checkOnly||Boolean(input.sourceVersion&&input.templateDocumentId)),classroomRegistry.inspectCopy,'result');
-    if(classroomCtaWriter)
+    if(classroomCtaWriter) {
+      route('post','/internal/classroom-native/copy/verify',copyKey,classroomCtaWriter.verify,'result');
       route('post','/internal/classroom-native/copy/write',copyKey,input=>{
         requireClassroomWrite(input);
         return classroomCtaWriter.write(input);
       },'result');
+    }
   }
   route('get','/internal/assignments/scopes',z.object({}).strict(),()=>documents.scopes(),'assignments');
   route('post','/internal/assignments/register',native.extend({assignmentCode:code,title:z.string().max(500).optional(),classroomState:z.enum(['PUBLISHED','DRAFT','DELETED'])}),i=>documents.register(i),'result');
