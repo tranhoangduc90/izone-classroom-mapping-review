@@ -46,6 +46,46 @@ for(const [product,fixture,buildApp] of [['reading',readingFixture,readingApp],[
     assert.equal(await count('classroom_delivery'),3);
     assert.deepEqual(await Promise.all(['assignment','binding','work','doc_job','student_session'].map(count)),before);
   });
+  test(product+' reserves and verifies a copy with read and insert access to immutable deliveries',async t=>{
+    const f=await fixture();
+    t.after(f.close);
+    const schema=product+'_practice';
+    const source={courseId:'892000004111',courseWorkId:'190000001',code:f.content.code,
+      templateDocumentId:'fixture-classroom-template-100',className:'QA OTHER COHORT',
+      classroomReleaseAt:'2026-12-05T13:00:00.000Z',sourceVersion:'2026-12-05T12:00:00Z'};
+    await f.service.configureSharedLesson({code:f.content.code,contentVersion:f.content.version,status:'open'});
+    await f.service.classroomDelivery(source);
+    await f.pool.query('CREATE ROLE classroom_practice_fixture_app');
+    await f.pool.query('GRANT USAGE ON SCHEMA '+schema+' TO classroom_practice_fixture_app');
+    await f.pool.query('GRANT SELECT ON '+schema+'.content TO classroom_practice_fixture_app');
+    await f.pool.query('GRANT SELECT,INSERT ON '+schema+'.classroom_delivery TO classroom_practice_fixture_app');
+    await f.pool.query('GRANT SELECT,INSERT,UPDATE ON '+schema+'.binding TO classroom_practice_fixture_app');
+    await f.pool.query('SET ROLE classroom_practice_fixture_app');
+    try {
+      const {rows:[privilege]}=await f.pool.query(
+        "SELECT has_any_column_privilege(current_user,$1,'UPDATE') AS can_update",[schema+'.classroom_delivery']);
+      assert.equal(privilege.can_update,false);
+      const {className,classroomReleaseAt,sourceVersion,...lookup}=source;
+      const copy={...lookup,version:f.content.version,documentId:'fixture-classroom-copy-100',
+        tabId:'1',submissionId:'qa-submission',googleUserId:'10004'};
+      const reserved=await f.service.classroomCopy(copy);
+      assert.equal(reserved.created,true);
+      assert.equal(reserved.status,'reserved');
+      const evidence={boundary:'7'.repeat(64),revision:'fixture-revision-1'};
+      await f.service.classroomCopy({...copy,...evidence});
+      const checked=await f.service.classroomCopy({...copy,...evidence,
+        observedUrl:reserved.entryUrl,revision:'fixture-revision-2'});
+      assert.equal(checked.status,'verified');
+      assert.equal(checked.bindingId,reserved.bindingId);
+      assert.equal(checked.created,false);
+      const replay=await f.service.classroomCopy({...copy,observedUrl:reserved.entryUrl,checkOnly:true});
+      assert.equal(replay.created,false);
+      assert.equal(replay.bindingId,reserved.bindingId);
+    } finally {
+      await f.pool.query('RESET ROLE');
+    }
+  });
+
 }
 
 for(const [product,buildApp] of [['reading',readingApp],['listening',listeningApp]]){
