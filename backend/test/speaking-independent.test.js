@@ -579,6 +579,59 @@ test('Classroom đến sau gắn đúng web unit và giữ tiến độ; cảnh 
   }finally{await f.db.close();}
 });
 
+function repeatedCourseworkFixture(f){
+  const copies=new Map();
+  const docs=createIndependentDocuments({pool:f.pool,source:f.source,accessSecret:'fixture-secret-32-characters-long-only',
+    gateway:{async get(id){return copies.get(id);}}});
+  const source={courseId:'826336470852',assignmentCode:code,classroomState:'PUBLISHED'};
+  async function register(courseWorkId){await docs.register({...source,courseWorkId});}
+  async function verifyCopy(courseWorkId){
+    const submission={id:'sub-'+courseWorkId,userId:'fixture-user',documentId:'fixture-copy-'+courseWorkId};
+    const {documentId}=submission;
+    await docs.sync({courseId:source.courseId,courseWorkId,submissions:[submission]});
+    const doc=documentFixture(documentId);
+    const plan=await docs.plan({documentId,document:doc});
+    const active=documentFixture(documentId,plan.url);
+    copies.set(documentId,active);
+    return {check:await docs.verify({documentId,document:active}),documentId,submissionId:submission.id};
+  }
+  return {docs,source,register,verifyCopy};
+}
+
+test('Repeated Speaking Coursework keeps both copies and their receipts separate',async t=>{
+  const f=await fixture();t.after(()=>f.db.close());
+  const {docs,source,register,verifyCopy}=repeatedCourseworkFixture(f);
+  const first='123456', second='123457';
+  await register(first);
+  const one=await verifyCopy(first);
+  assert.equal(one.check.status,'linked');
+  await f.pool.query('INSERT INTO speaking_independent.receipt(work_unit_id) VALUES($1)',[f.session.workUnitId]);
+  await register(second);
+  const two=await verifyCopy(second);
+  assert.equal(two.check.status,'pending');
+  const start=await docs.start({documentId:two.documentId,assignmentCode:code,classCode:'IC2304',studentRef:ref});
+  assert.notEqual(start.workUnitId,f.session.workUnitId);
+  assert.equal((await f.service.open(f.identity)).documentId,one.documentId);
+  assert.equal((await f.service.open(start)).documentId,two.documentId);
+  const scan=await docs.scan({courseId:source.courseId,courseWorkId:second,submissions:[
+    {id:two.submissionId,userId:'fixture-user',state:'TURNED_IN',alternateLink:'https://classroom.google.com/fixture'}]});
+  assert.equal(scan.pending,1);
+  const repeated=await verifyCopy(second);
+  assert.equal(repeated.check.status,'linked');
+  assert.equal((await docs.start({documentId:two.documentId,assignmentCode:code,classCode:'IC2304',studentRef:ref})).workUnitId,start.workUnitId);
+});
+
+test('Web progress with two published Coursework candidates stays in review',async t=>{
+  const f=await fixture();t.after(()=>f.db.close());
+  const {register,verifyCopy}=repeatedCourseworkFixture(f);
+  await register('123456');
+  await register('123457');
+  const {check}=await verifyCopy('123456');
+  assert.equal(check.status,'review');
+  assert.equal(check.reason,'UNASSIGNED_WEB_PROGRESS');
+  assert.equal((await f.service.open(f.identity)).documentId,null);
+});
+
 test('Docs gắn lớp lần đầu kế thừa Doctor cũ đúng một lần',async()=>{
   const f=await fixture({start:false,recommendations:[{exercise_id:exercise(1),recommendation_count:3,practice_count:2,waiting:true,proposed_at:'2026-10-01T00:00:00Z',last_practiced_at:null}]});try{
     let doc=documentFixture();

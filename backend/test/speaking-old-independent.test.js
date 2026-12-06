@@ -51,10 +51,41 @@ test('independent service returns old session without writing work unit',async()
 });
 
 
-for(const legacy of [false,true])test(`late old-lesson Classroom registration keeps legacy=${legacy}`,async()=>{
-  let forwarded=0,next=0;
-  const pool={async query(sql){if(sql.includes('assignment_template'))return {rows:[{assignment_code:cases[2][0],page_path:'lesson-4.html',parts:[]}]};return {rows:legacy?[{id:'kept'}]:[]};}};
-  const source=createIndependentSource({pool,independentBase:'http://fixture.invalid',workerSecret:'fixture',call:async()=>{forwarded++;return {status:200,json:async()=>({ok:true})};}});
-  await source.forward({path:'/internal/assignments/register',method:'POST',body:{assignmentCode:cases[2][0],courseId:'1',courseWorkId:'2'}},{status(){return this;},json(){}},()=>next++);
-  assert.equal(forwarded,legacy?0:1);assert.equal(next,legacy?1:0);
+function registrationFixture({legacyWorkId='1',independentWorkId,legacyCode=cases[2][0]}={}){
+  const pool={async query(sql,args){
+    const [course,work]=args;
+    if(sql.includes('assignment_template'))
+      return {rows:[{assignment_code:cases[2][0],page_path:'lesson-4.html',parts:[]}]};
+    assert.equal(course,'1');
+    if(sql.includes('route_source'))
+      return {rows:work===independentWorkId?[{assignment_code:cases[2][0]}]:[]};
+    const sameCoursework=work===legacyWorkId;
+    const oldSameCodePredicate=sql.includes('OR assignment_code');
+    return {rows:sameCoursework||oldSameCodePredicate?[{assignment_code:legacyCode}]:[]};
+  }};
+  let forwarded=0,passed=0;
+  const source=createIndependentSource({pool,independentBase:'http://fixture.invalid',workerSecret:'fixture',
+    call:async()=>{forwarded++;return {status:200,json:async()=>({ok:true})};}});
+  const register=()=>source.forward({path:'/internal/assignments/register',method:'POST',
+    body:{assignmentCode:cases[2][0],courseId:'1',courseWorkId:'2'}},
+    {status(){return this;},json(){}},()=>passed++);
+  return {register,calls:()=>({forwarded,passed})};
+}
+
+test('exact legacy Coursework stays on its already registered engine',async()=>{
+  const f=registrationFixture({legacyWorkId:'2'});
+  await f.register();
+  assert.deepEqual(f.calls(),{forwarded:0,passed:1});
+});
+test('same Speaking code on a new Coursework uses the independent engine',async()=>{
+  const f=registrationFixture();
+  await f.register();
+  assert.deepEqual(f.calls(),{forwarded:1,passed:0});
+});
+test('conflicting exact assignments stop before either registrar',async()=>{
+  for(const config of [{legacyWorkId:'2',independentWorkId:'2'},{legacyWorkId:'2',legacyCode:'other-code'}]){
+    const f=registrationFixture(config);
+    await assert.rejects(f.register(),{code:'SOURCE_CONFLICT'});
+    assert.deepEqual(f.calls(),{forwarded:0,passed:0});
+  }
 });
