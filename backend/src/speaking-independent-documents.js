@@ -19,8 +19,8 @@ function codesIn(text) {
 export function speakingDocumentCodes(document) {
   return codesIn(allText(document.tabs||[]));
 }
-export function validateIndependentDocument(document,{documentId,assignmentCode}) {
-  if(document.documentId!==documentId||!document.revisionId) error('DOCUMENT_IDENTITY_MISMATCH','Nội dung Docs chưa khớp file đang mở.');
+export function validateIndependentDocument(document,{documentId,assignmentCode,allowReadOnly=false}) {
+  if(document.documentId!==documentId||(!document.revisionId&&!allowReadOnly)) error('DOCUMENT_IDENTITY_MISMATCH','Nội dung Docs chưa khớp file đang mở.');
   const cta=findSpeakingCta(document);
   const found=[];
   for(const tab of document.tabs||[]) {
