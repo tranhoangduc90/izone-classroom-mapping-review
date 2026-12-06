@@ -29,7 +29,7 @@ import {createSpeakingSelfMatch, speakingSelfMatchMailFromEnv, startSpeakingSelf
 // Đầu vào: cấu hình riêng và API nguồn chỉ đọc. Đường mới có container/pool/hàng việc riêng.
 // Chạy bộ kiểm hiện hành với giới hạn bốn việc đồng thời; lỗi không mất biên nhận.
 // Không khởi động các worker Writing, Progress Log hoặc Speaking bài cũ.
-export function createIndependentApp({service,teacher,documents,classroomRegistry,classroomEntry,classroomCtaWriter,workerSecret='',origin='https://tranhoangduc90.github.io',docsReadMode='queued'}) {
+export function createIndependentApp({service,teacher,documents,classroomRegistry,classroomEntry,classroomCtaWriter,classroomWriteScopes,workerSecret='',origin='https://tranhoangduc90.github.io',docsReadMode='queued'}) {
   const app=express();
   app.set('trust proxy',1);
   app.use(helmet());app.use(express.json({limit:'2mb'}));
@@ -108,9 +108,19 @@ export function createIndependentApp({service,teacher,documents,classroomRegistr
     const googleId=z.string().regex(/^[1-9][0-9]{0,31}$/);
     const fileId=z.string().regex(/^[A-Za-z0-9_-]{5,120}$/);
     const sourceKey=z.object({courseId:googleId,courseWorkId:googleId,assignmentCode:code}).strict();
+    const bounded=classroomWriteScopes===undefined||classroomWriteScopes==='all'?null:
+      new Set(z.array(sourceKey.pick({courseId:true,courseWorkId:true})).parse(classroomWriteScopes)
+        .map(({courseId,courseWorkId})=>`${courseId}/${courseWorkId}`));
+    function requireClassroomWrite({courseId,courseWorkId}) {
+      if(bounded&&!bounded.has(`${courseId}/${courseWorkId}`))
+        throw new SpeakingHomeworkError('SPEAKING_CLASSROOM_WRITE_SCOPE_DISABLED','Bài Classroom này chưa bật tự đăng ký hoặc gắn link Speaking.',403);
+    }
     route('post','/internal/classroom-native/assignment',sourceKey.extend({
       sourceVersion:z.iso.datetime(),templateDocumentId:fileId,checkOnly:z.boolean().default(true),
-    }),classroomRegistry.register,'result');
+    }),input=>{
+      if(!input.checkOnly)requireClassroomWrite(input);
+      return classroomRegistry.register(input);
+    },'result');
     const copyKey=sourceKey.extend({
       submissionId:z.string().regex(/^[A-Za-z0-9_-]{1,200}$/),googleUserId:googleId,
       documentId:fileId,version:z.string().regex(/^[a-f0-9]{64}$/),
@@ -119,7 +129,10 @@ export function createIndependentApp({service,teacher,documents,classroomRegistr
       checkOnly:z.literal(true).optional(),sourceVersion:z.iso.datetime().optional(),templateDocumentId:fileId.optional(),
     }).refine(input=>!input.checkOnly||Boolean(input.sourceVersion&&input.templateDocumentId)),classroomRegistry.inspectCopy,'result');
     if(classroomCtaWriter)
-      route('post','/internal/classroom-native/copy/write',copyKey,classroomCtaWriter.write,'result');
+      route('post','/internal/classroom-native/copy/write',copyKey,input=>{
+        requireClassroomWrite(input);
+        return classroomCtaWriter.write(input);
+      },'result');
   }
   route('get','/internal/assignments/scopes',z.object({}).strict(),()=>documents.scopes(),'assignments');
   route('post','/internal/assignments/register',native.extend({assignmentCode:code,title:z.string().max(500).optional(),classroomState:z.enum(['PUBLISHED','DRAFT','DELETED'])}),i=>documents.register(i),'result');
@@ -234,6 +247,10 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     log:event=>console.info(JSON.stringify(event)),
   }):undefined;
   const classroomWriteCredentials=env.SPEAKING_CLASSROOM_DOCS_WRITE_CREDENTIALS_FILE;
+  const configuredWriteScopes=env.SPEAKING_CLASSROOM_WRITE_SCOPES;
+  const classroomWriteScopes=configuredWriteScopes==='all'?'all':JSON.parse(configuredWriteScopes||'[]');
+  if(!classroomWriteCredentials&&(classroomWriteScopes==='all'||classroomWriteScopes?.length))
+    throw new Error('SPEAKING_CLASSROOM_WRITE_CREDENTIALS_REQUIRED');
   const fallbackWriteFile=env.SPEAKING_CLASSROOM_FALLBACK_DOCS_WRITE_CREDENTIALS_FILE;
   if(fallbackWriteFile&&!classroomWriteCredentials)throw new Error('SPEAKING_CLASSROOM_PRIMARY_WRITE_REQUIRED');
   if(classroomWriteCredentials && !classroomEntry) throw new Error('SPEAKING_CLASSROOM_ENTRY_REQUIRED_FOR_WRITES');
@@ -262,7 +279,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
       isNativeDocsClass(nativeDocs?.scope, job.u.class_id) ? nativeReceipt : undefined) : null,
   }});
   const teacher=createSpeakingTeacherProgress({pool,source,classroomTeacher});
-  const server=createIndependentApp({service,teacher,documents,classroomRegistry,classroomEntry,classroomCtaWriter,workerSecret:env.SPEAKING_SOURCE_SECRET,
+  const server=createIndependentApp({service,teacher,documents,classroomRegistry,classroomEntry,classroomCtaWriter,classroomWriteScopes,workerSecret:env.SPEAKING_SOURCE_SECRET,
     docsReadMode:env.SPEAKING_DOCS_READ_CREDENTIALS_FILE?'direct':'queued'}).listen(Number(env.PORT||4338));
   for(const signal of ['SIGTERM','SIGINT']) process.on(signal,async()=>{server.close();await worker.stop();await progressWorker.stop();await selfMatchMailer.stop();await Promise.all([pool.end(),nativeDocs?.close()]);});
 }

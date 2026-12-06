@@ -168,3 +168,24 @@ test('Speaking selects a second read grant only on permission denial and verifie
   assert.equal(logs.length,4);
   assert.ok(logs.every(e=>e.courseId===courseId&&!Object.hasOwn(e,'email')));
 });
+
+test('Speaking Classroom write scope gates assignment and Docs independently of check-only requests',async()=>{
+  const calls=[];
+  const classroomRegistry={register(input){calls.push(input.checkOnly?'inspect':'register');return {ok:true};}};
+  const classroomCtaWriter={write(){calls.push('write');return {ok:true};}};
+  const secret='test-worker-secret';
+  const route='/api/speaking-homework-independent/internal/classroom-native';
+  const exact={courseId:event.courseId,courseWorkId:event.courseWorkId};
+  const makeApp=classroomWriteScopes=>createIndependentApp({service:{},classroomRegistry,classroomCtaWriter,classroomWriteScopes,workerSecret:secret});
+  const post=(app,path,input)=>request(app).post(route+path).set('x-speaking-worker-secret',secret).send(input);
+  const preview=makeApp([]);
+  await post(preview,'/assignment',event).expect(200);
+  await post(preview,'/assignment',{...event,checkOnly:false}).expect(403);
+  await post(preview,'/copy/write',copyInput).expect(403);
+  const pilot=makeApp([exact]);
+  await post(pilot,'/assignment',{...event,courseWorkId:'910000000009',checkOnly:false}).expect(403);
+  await post(pilot,'/copy/write',{...copyInput,courseId:'910000000099'}).expect(403);
+  await post(pilot,'/assignment',{...event,checkOnly:false}).expect(200);
+  await post(pilot,'/copy/write',copyInput).expect(200);
+  assert.deepEqual(calls,['inspect','register','write']);
+});
