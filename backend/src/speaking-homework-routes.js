@@ -278,6 +278,16 @@ export function createSpeakingHomeworkRouter({ pool, workerSecret, accessSecret,
       studentRef:z.string().uuid().optional() }).strict(),req.body,res);
     if (input) res.json({ok:true,...await independentSource.context(input)});
   }));
+  const classroomId=z.string().regex(/^[1-9][0-9]{0,31}$/);
+  router.post('/internal/independent/classroom-mapping',asyncRoute(async(req,res)=>{
+    const input=parseOrReply(z.object({courseId:classroomId,courseWorkId:classroomId.optional()}).strict(),req.body,res);
+    if(input) res.json({ok:true,...await independentSource.classroomMapping(input.courseId,input.courseWorkId)});
+  }));
+  router.post('/internal/independent/classroom-member',asyncRoute(async(req,res)=>{
+    const input=parseOrReply(z.object({courseId:classroomId,classId:classroomId,
+      googleUserId:classroomId,email:z.email().max(320)}).strict(),req.body,res);
+    if(input)res.json({ok:true,...await independentSource.classroomMember(input)});
+  }));
   const legacyBridge=createSpeakingLegacyBridge({pool,source:independentSource,catalog,service});
   router.post('/internal/independent/legacy-open',asyncRoute(async(req,res)=>{
     const input=parseOrReply(assignmentOpen,req.body,res);
@@ -286,6 +296,9 @@ export function createSpeakingHomeworkRouter({ pool, workerSecret, accessSecret,
   router.post('/internal/independent/legacy-session',asyncRoute(async(req,res)=>{
     const input=parseOrReply(selectedSession,req.body,res);
     if(input) res.json({ok:true,session:await legacyBridge.start(input)});
+  }));
+  router.get('/internal/independent/classroom-teacher-identity',authenticate,asyncRoute(async(req,res)=>{
+    res.json({ok:true,email:req.reviewer.email,canAccessAllClasses:req.reviewer.canAccessAllClasses===true});
   }));
   router.get('/internal/independent/teacher-access/:classId', authenticate, asyncRoute(async (req,res) => {
     if (!/^(\d+|unlinked)$/.test(req.params.classId)) return res.status(400).json({ok:false,error:'INVALID_CLASS'});
