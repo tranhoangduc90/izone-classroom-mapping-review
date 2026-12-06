@@ -33,8 +33,9 @@ export function createClassroomPracticeEntry({pool,transaction,clock,pageBase,ve
     observedUrl,checkOnly,boundary,revision}=input;
    if(checkOnly&&(!observedUrl||boundary||revision))
     fail('CLASSROOM_PRACTICE_READBACK_INVALID','Kiểm link cũ cần một URL và không được kèm thông tin ghi.',409);
+   // The delivery is immutable. Only the binding is locked when reserving a copy.
    const delivery=(await db.query('SELECT d.id,d.template_document_id,c.version FROM '+schema+'.classroom_delivery d '+
-    'JOIN '+schema+'.content c ON c.id=d.content_id WHERE d.course_id=$1 AND d.coursework_id=$2 AND d.code=$3'+(checkOnly?'':' FOR SHARE OF d'),
+    'JOIN '+schema+'.content c ON c.id=d.content_id WHERE d.course_id=$1 AND d.coursework_id=$2 AND d.code=$3',
     [courseId,courseWorkId,code])).rows[0];
    if(!delivery||delivery.version!==version||delivery.template_document_id!==templateDocumentId||documentId===templateDocumentId)
     fail('CLASSROOM_PRACTICE_SOURCE_CHANGED','Nguồn Classroom không khớp với đăng ký thực chiến.',409);
