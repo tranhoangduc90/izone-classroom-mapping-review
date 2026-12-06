@@ -29,16 +29,19 @@ export function createClassroomPracticeEntry({pool,transaction,clock,pageBase,ve
 
  async function copy(input){
   return transaction(pool,async db=>{
-   const {courseId,courseWorkId,code,version,templateDocumentId,googleUserId,submissionId,documentId,tabId,observedUrl}=input;
+   const {courseId,courseWorkId,code,version,templateDocumentId,googleUserId,submissionId,documentId,tabId,
+    observedUrl,checkOnly,boundary,revision}=input;
+   if(checkOnly&&(!observedUrl||boundary||revision))
+    fail('CLASSROOM_PRACTICE_READBACK_INVALID','Kiểm link cũ cần một URL và không được kèm thông tin ghi.',409);
    const delivery=(await db.query('SELECT d.id,d.template_document_id,c.version FROM '+schema+'.classroom_delivery d '+
-    'JOIN '+schema+'.content c ON c.id=d.content_id WHERE d.course_id=$1 AND d.coursework_id=$2 AND d.code=$3 FOR SHARE OF d',
+    'JOIN '+schema+'.content c ON c.id=d.content_id WHERE d.course_id=$1 AND d.coursework_id=$2 AND d.code=$3'+(checkOnly?'':' FOR SHARE OF d'),
     [courseId,courseWorkId,code])).rows[0];
    if(!delivery||delivery.version!==version||delivery.template_document_id!==templateDocumentId||documentId===templateDocumentId)
     fail('CLASSROOM_PRACTICE_SOURCE_CHANGED','Nguồn Classroom không khớp với đăng ký thực chiến.',409);
 
    const read=async()=>(await db.query('SELECT * FROM '+schema+'.binding WHERE document_id=$1 OR '+
     "(classroom_delivery_id=$2 AND (classroom_google_user_id=$3 OR classroom_submission_id=$4)) "+
-    "OR owner_proof->'homework'->>'documentId'=$1 FOR UPDATE",
+    "OR owner_proof->'homework'->>'documentId'=$1"+(checkOnly?'':' FOR UPDATE'),
     [documentId,delivery.id,googleUserId,submissionId])).rows;
    function exact(rows){
     const [row]=rows;
@@ -49,7 +52,7 @@ export function createClassroomPracticeEntry({pool,transaction,clock,pageBase,ve
    }
    let current=exact(await read()),created=false;
    if(!current){
-    if(observedUrl)fail('CLASSROOM_PRACTICE_COPY_UNRESERVED','Bản Docs chưa có đăng ký để đối chiếu.',409);
+    if(checkOnly||observedUrl)fail('CLASSROOM_PRACTICE_COPY_UNRESERVED','Bản Docs chưa có đăng ký để đối chiếu.',409);
     const added=(await db.query('INSERT INTO '+schema+'.binding(id,student_ref,document_id,tab_id,entry_hash,owner_proof,'+
      'classroom_delivery_id,classroom_google_user_id,classroom_submission_id) '+
      'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING id',
@@ -59,9 +62,8 @@ export function createClassroomPracticeEntry({pool,transaction,clock,pageBase,ve
     if(!current)fail('CLASSROOM_PRACTICE_COPY_CONFLICT','Chưa xác nhận được đích bản Docs.',409);
    }
    const entry=entryUrl(code,current.id);
-   const {boundary,revision}=input;
    if(observedUrl&&observedUrl!==entry)fail('CLASSROOM_PRACTICE_LINK_MISMATCH','Link đọc lại khác link của bản Docs.',409);
-   if(Boolean(boundary)!==Boolean(revision)||observedUrl&&!boundary)
+   if(Boolean(boundary)!==Boolean(revision)||observedUrl&&!boundary&&!checkOnly)
     fail('CLASSROOM_PRACTICE_READBACK_INVALID','Thiếu biên nhận nội dung hoặc revision của Docs.',409);
    if(!current.cta_verified_at&&boundary){
     const baseline=current.classroom_cta_boundary;
