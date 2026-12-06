@@ -9,7 +9,7 @@ import {mountTeacherProgress} from './teacher-progress.js';
 import {lessonFor,LEGACY_CODE,ROBOTS_CODE} from './lessons.js';
 
 // API của Reading: kiểm đầu vào và quyền trước khi gọi dịch vụ. Lỗi chỉ trả mã và thông điệp an toàn.
-export function createApp({service,pool,origins,googleClientId,verifyGoogle,adminKey,registerCta,staticRoot,teacherCookiePath='/reading-practice-api/api',journal=null,classroomPracticeRegistrationEnabled=process.env.READING_PRACTICE_CLASSROOM_REGISTRATION_ENABLED==='true'}){
+export function createApp({service,pool,origins,googleClientId,verifyGoogle,adminKey,registerCta,staticRoot,teacherCookiePath='/reading-practice-api/api',journal=null,classroomPracticeRegistrationEnabled=process.env.READING_PRACTICE_CLASSROOM_REGISTRATION_ENABLED==='true',classroomPracticeWriteScopes=JSON.parse(process.env.READING_PRACTICE_CLASSROOM_WRITE_SCOPES??'null')}){
  const app=express();app.disable('x-powered-by');app.set('trust proxy',1);
  const teacherSessions=createTeacherSessions({pool,cookiePath:teacherCookiePath});
  app.use(helmet({contentSecurityPolicy:false,referrerPolicy:{policy:'no-referrer'}}));
@@ -115,6 +115,16 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   res.set('Cache-Control','no-store');next();
  });
  app.get('/api/admin/status',wrap(async(req,res)=>res.json(await service.operationsStatus())));
+ const practiceSourceId=z.string().regex(/^[1-9][0-9]{0,19}$/);
+ const practiceWriteScope=z.object({courseId:practiceSourceId,courseWorkId:practiceSourceId,
+  code:z.string().regex(/^67-practice-reading_[a-z0-9_-]+$/)}).strict();
+ const allowedPracticeWrites=classroomPracticeWriteScopes===null?null:
+  new Set(z.array(practiceWriteScope).parse(classroomPracticeWriteScopes)
+   .map(({courseId,courseWorkId,code})=>`${courseId}/${courseWorkId}/${code}`));
+ function requirePracticeWriteScope({courseId,courseWorkId,code}){
+  if(allowedPracticeWrites&&!allowedPracticeWrites.has(`${courseId}/${courseWorkId}/${code}`))
+   throw new ReadingError('CLASSROOM_PRACTICE_WRITE_SCOPE_DISABLED','Bài Classroom này chưa được bật tự gắn link thực chiến.',403);
+ }
  app.post('/api/admin/classroom-practice/assignment',wrap(async(req,res)=>{
   const id=z.string().regex(/^[1-9][0-9]{0,19}$/);
   const schema=z.object({courseId:id,courseWorkId:id,code:z.string().regex(/^67-practice-reading_[a-z0-9_-]+$/),
@@ -123,6 +133,7 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   const input=schema.parse(req.body);
   if(!input.checkOnly&&!classroomPracticeRegistrationEnabled)
     throw new ReadingError('CLASSROOM_PRACTICE_REGISTRATION_DISABLED','Chưa mở tự đăng ký bài thực chiến.',503);
+  if(!input.checkOnly) requirePracticeWriteScope(input);
   res.json(await service.classroomDelivery(input));
  }));
  app.post('/api/admin/classroom-practice/copy',wrap(async(req,res)=>{
@@ -134,6 +145,7 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
    submissionId:z.string().regex(/^[\w-]{1,200}$/),googleUserId:z.string().regex(/^[1-9][0-9]{0,39}$/),
    checkOnly:z.literal(true).optional(),observedUrl:z.string().url().max(1500).optional(),boundary:z.string().regex(/^[a-f0-9]{64}$/).optional(),
    revision:z.string().min(1).max(200).optional()}).strict().parse(req.body);
+  if(!input.checkOnly) requirePracticeWriteScope(input);
   res.json(await service.classroomCopy(input));
  }));
  app.post('/api/admin/register-cta',wrap(async(req,res)=>{

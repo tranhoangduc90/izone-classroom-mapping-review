@@ -47,3 +47,33 @@ for(const [product,fixture,buildApp] of [['reading',readingFixture,readingApp],[
     assert.deepEqual(await Promise.all(['assignment','binding','work','doc_job','student_session'].map(count)),before);
   });
 }
+
+for(const [product,buildApp] of [['reading',readingApp],['listening',listeningApp]]){
+  test(product+' restricts assignment and copy mutations to the approved Classroom coursework and code',async()=>{
+    const exact={courseId:'892000004111',courseWorkId:'190000001',code:'67-practice-'+product+'_fixture'};
+    const source={...exact,templateDocumentId:'fixture-classroom-template-100',className:'QA OTHER COHORT',
+      classroomReleaseAt:'2026-12-05T13:00:00.000Z',sourceVersion:'2026-12-05T12:00:00Z'};
+    const {className,sourceVersion,classroomReleaseAt,...base}=source;
+    const copy={...base,version:'fixture-v1',documentId:'fixture-classroom-copy-100',tabId:'1',submissionId:'qa-submission',googleUserId:'10004'};
+    const calls=[];
+    const service={
+      classroomDelivery: input=>{calls.push(input.checkOnly?'inspect assignment':'write assignment');return {ok:true};},
+      classroomCopy: input=>{calls.push(input.checkOnly?'inspect copy':'write copy');return {ok:true};},
+    };
+    const admin='qa-practice-key-32-chars-for-fixture-test';
+    const app=buildApp({service,pool:{},origins:['https://fixture.invalid'],adminKey:admin,verifyGoogle:async()=>null,
+      classroomPracticeRegistrationEnabled:true,classroomPracticeWriteScopes:[exact]});
+    const route=(type,input)=>request(app).post('/api/admin/classroom-practice/'+type).set('x-'+product+'-admin',admin).send(input);
+    for(const changed of [{courseId:'892000004112'},{courseWorkId:'190000002'},{code:'67-practice-'+product+'_other'}]){
+      const rejected=await route('assignment',{...source,...changed,checkOnly:false}).expect(403);
+      assert.equal(rejected.body.error.code,'CLASSROOM_PRACTICE_WRITE_SCOPE_DISABLED');
+      await route('copy',{...copy,...changed}).expect(403);
+    }
+    assert.deepEqual(calls,[]);
+    await route('assignment',{...source,courseWorkId:'190000002',checkOnly:true}).expect(200);
+    await route('copy',{...copy,courseWorkId:'190000002',checkOnly:true}).expect(200);
+    await route('assignment',{...source,checkOnly:false}).expect(200);
+    await route('copy',copy).expect(200);
+    assert.deepEqual(calls,['inspect assignment','inspect copy','write assignment','write copy']);
+  });
+}
