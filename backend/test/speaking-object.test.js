@@ -121,3 +121,39 @@ test('một phần accepted có tiến độ đúng tên và đơn vị lượt 
   assert.match(r.text,/Miêu tả chi tiết một vật: chưa xác nhận/);assert.match(r.text,/Bổ trợ 1: chưa xác nhận/);
   assert.equal(r.receiptId,null);assert.match(r.link,/teacher-progress\.html/);
 });
+
+test('named Origin Story step followed by a required task is not whole practice', async () => {
+  const f = fixture([intro]);
+  const quote = '(Hoàn thành phần Origin Story)';
+  f.messages.push({
+    role: 'assistant',
+    text: quote + '\n\nTiếp theo, hãy luyện nói đoạn này thành tiếng trong khoảng 25–30 giây.',
+  });
+  const result = await checkObjectSubmission({ section: 'object_intro', url }, dependencies(f, {
+    analyzeCompletion: async () => ({
+      completed: true,
+      matched: true,
+      confidence: 0.99,
+      scope: 'whole_practice',
+      message: f.messages.length,
+      quote,
+    }),
+  }));
+  assert.notEqual(result.kind, 'pass');
+});
+
+test('conflicting object intro counts from one snapshot enter review', async () => {
+  const f = fixture([intro]);
+  const sourceCalls = [];
+  const analyzeObject = async (_section, messages) => {
+    sourceCalls.push(messages);
+    return { rounds: sourceCalls.length === 1 ? f.rounds : [], confidence: 0.98 };
+  };
+  const result = await checkObjectSubmission({ section: 'object_intro', url }, dependencies(f, {
+    analyzeObject,
+  }));
+  assert.equal(sourceCalls.length, 2);
+  assert.strictEqual(sourceCalls[0], sourceCalls[1]);
+  assert.equal(result.checkCode, 'CHECK_REVIEW_REQUIRED');
+  assert.notEqual(result.kind, 'pass');
+});

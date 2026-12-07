@@ -7,6 +7,7 @@ import request from 'supertest';
 import { createIndependentSpeaking } from '../src/speaking-independent.js';
 import { createIndependentApp } from '../src/speaking-independent-server.js';
 import { runSpeakingCheckJob } from '../src/speaking-check-worker.js';
+import { checkObjectSubmission } from '../src/speaking-object-checker.js';
 import { runPracticeCheckJob,runPracticeAnalysisJob } from '../src/speaking-practice-worker.js';
 import { createIndependentDocuments,validateIndependentDocument,writeIndependentDocument } from '../src/speaking-independent-documents.js';
 import { planSpeakingCopyCta } from '../src/speaking-classroom-copies.js';
@@ -913,6 +914,74 @@ test('Doctor serves the new prompt only for the matching published Docs delivery
     await f.pool.query("UPDATE speaking_independent.source_assignment SET state='DELETED' WHERE course_work_id=$1",[courseWorkId]);
     assert.deepEqual(await list(),original);
     assert.equal((await f.pool.query('SELECT count(*)::int n FROM speaking_independent.receipt')).rows[0].n,0);
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('inconsistent object intro evidence is visible for review through SQL, open and Docs', async () => {
+  const f = await fixture({ templates: [{ ...template, requiredPracticeCount: 0,
+    parts: [
+      { part_key: 'object_intro', min_questions: 2 },
+      { part_key: 'object_description', min_questions: 1 },
+    ] }] });
+  try {
+    const unitId = f.session.workUnitId;
+    const documentId = 'object-intro-review-doc';
+    await f.pool.query("UPDATE speaking_independent.work_unit SET document_id=$2,tab_id='t.0' WHERE id=$1",
+      [unitId, documentId]);
+    const submitted = await f.service.requestCheck({ ...f.identity, part: 'object_intro', rawUrl: url(819) });
+    const job = await f.service.claimJob();
+    assert.equal(job.link_id, submitted.id);
+    const messages = [
+      { role: 'assistant', text: 'Hãy kể tên, nguồn gốc, lý do và ghép thành đoạn mở bài.' },
+      { role: 'user', text: 'Bố tặng tôi chiếc đồng hồ màu đen để chúc mừng tôi tốt nghiệp.' },
+      { role: 'assistant', text: 'Bạn đã nêu rõ món đồ, nguồn gốc và lý do trong đoạn mở bài.' },
+    ];
+    const evidence = ['identity', 'origin', 'reason', 'combined'].map(stage => ({
+      stage, questionMessage: 1, questionText: messages[0].text,
+      answerMessage: 2, answerQuote: messages[1].text, feedbackMessage: 3,
+    }));
+    let reads = 0;
+    const check = input => checkObjectSubmission(input, {
+      readShare: async () => ({ messages, source: 'fixture' }),
+      analyzeObject: async () => ({ confidence: 0.98, rounds: ++reads === 1 ? [{ evidence }] : [] }),
+      analyzeCompletion: async () => ({ completed: false, confidence: 1 }),
+    });
+    await runSpeakingCheckJob(f.service.workerService(job), job, check);
+    assert.equal(reads, 2);
+    const opened = await f.service.open(f.identity);
+    assert.equal(opened.links[0].check_code, 'CHECK_REVIEW_REQUIRED');
+    assert.equal(opened.links[0].retryable, true);
+    assert.equal(opened.links[0].evidence.countVerified, false);
+
+    let text = '', link = '', writes = 0;
+    const get = async () => ({ documentId, revisionId: 'revision-' + writes, tabs: [
+      { tabProperties: { tabId: 't.0' }, documentTab: { body: { content: [
+        { paragraph: { elements: [{ textRun: { content: code + '\n' } }] } },
+        { table: { tableRows: [
+          { tableCells: [{ content: [{ paragraph: { elements: [{ textRun:
+            { content: 'TÌNH TRẠNG NỘP BÀI SPEAKING\n' } }] } }] }] },
+          { tableCells: [{ content: [{ paragraph: { elements: [{ startIndex: 100,
+            endIndex: 101 + text.length, textRun: { content: text + '\n', textStyle: { link: { url: link } } } }] } }] }] },
+        ] } },
+      ] } } },
+    ] });
+    const writer = createSpeakingProgressDocsWorker({ pool: f.pool, schema: 'speaking_independent',
+      gateway: { get, async write(_id, body) {
+        writes++;
+        text = body.requests.find(item => item.insertText).insertText.text.trimEnd();
+        link = body.requests.find(item => item.updateTextStyle?.textStyle?.link)
+          .updateTextStyle.textStyle.link.url;
+        return { ok: true };
+      } },
+    });
+    await writer.once(unitId);
+    assert.match(text, /Mở bài tả vật: cần kiểm tra lại/);
+    assert.match(link, /teacher-progress\.html/);
+    assert.equal(writes, 1);
+    assert.equal((await f.service.open(f.identity)).docsProgress.status, 'verified');
+    assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM speaking_independent.receipt')).rows[0].n, 0);
   } finally {
     await f.db.close();
   }

@@ -22,7 +22,7 @@ const rules = {
 
 // Nhận hội thoại đúng phần tả vật; AI tìm dẫn chứng từng lượt, không làm bài hoặc tự cấp đạt.
 // Máy chủ kiểm lại trích dẫn/vai trò/thứ tự; lỗi AI trả chưa xác minh để có thể thử lại.
-async function analyzeObject(section, messages) {
+async function analyzeObject(section, messages, { totalMs } = {}) {
   const transcript = messages.map((m, i) => `[${i + 1}] ${m.role === 'user' ? 'HỌC VIÊN' : 'CHATBOT'}: ${m.text}`).join('\n');
   const rule = rules[section];
   const options = {
@@ -37,7 +37,7 @@ async function analyzeObject(section, messages) {
     ].join('\n\n'), anh_minh_hoa: '' }), signal: AbortSignal.timeout(45_000)
   };
   const response = await fetchSpeakingEvidence(endpoint, options, {
-    messages, requireReferences:true,
+    messages, requireReferences:true, totalMs,
     validate: analysis => validateObjectAnalysis(section, messages, analysis)
   });
   return JSON.parse((await response.json()).text);
@@ -89,11 +89,12 @@ export async function checkObjectSubmission(input, dependencies = {}) {
   try { conversation = await (dependencies.readShare || readSpeakingShare)(parsed.url); }
   catch { return { kind: 'error', title: 'Chưa đọc được hội thoại', message: 'Link chưa được nhận. Hãy thử lại sau.' }; }
   const messages = speakingMessages(conversation);
+  const analyze = dependencies.analyzeObject || analyzeObject;
+  const minimum = Number.isInteger(input.minimum) && input.minimum > 0 ? input.minimum : rule.minimum;
   let standard;
   try {
-    const analysis = await (dependencies.analyzeObject || analyzeObject)(input.section, messages);
+    const analysis = await analyze(input.section, messages);
     const completed = validateObjectAnalysis(input.section, messages, analysis);
-    const minimum = Number.isInteger(input.minimum) && input.minimum > 0 ? input.minimum : rule.minimum;
     standard = { kind: completed.length >= minimum ? 'pass' : 'blocked',
       title: completed.length >= minimum ? 'Đã kiểm tra hội thoại' : 'Cần hoàn thành thêm bài luyện',
       message: `Đã xác nhận ${completed.length}/${minimum} lượt luyện đầy đủ: ${rule.title}.`,
@@ -124,6 +125,23 @@ export async function checkObjectSubmission(input, dependencies = {}) {
       } : dependencies.analyzeCompletion;
     const result = standard.kind === 'pass' ? { ...standard, acceptanceBasis: 'standard', policyVersion: COMPLETION_POLICY }
       : await completionFallback(messages, rule.title, standard, analyzeCompletion);
+    if (input.section === 'object_intro' && result.kind === 'blocked') {
+      let confirmed = [];
+      try {
+        const recheck = await analyze(input.section, messages, { totalMs: 22_000 });
+        confirmed = validateObjectAnalysis(input.section, messages, recheck);
+      } catch { /* An unavailable second reading leaves the first result unconfirmed. */ }
+      const sameTurns = JSON.stringify(result.completedTurns) === JSON.stringify(confirmed);
+      if (!sameTurns || confirmed.length === 0) {
+        return {
+          ...result,
+          title: 'Cần xem lại',
+          message: 'Hệ thống chưa xác minh được số lượt mở bài. Bạn có thể yêu cầu kiểm tra lại từ link đã gửi.',
+          checkCode: 'CHECK_REVIEW_REQUIRED',
+          countVerified: false,
+        };
+      }
+    }
     return { ...result, ...(result.kind === 'pass' ? { snapshot: conversationSnapshot(conversation) } : {}) };
   } catch {
     return { kind: 'error', title: 'Chưa xác minh được hội thoại', message: 'Link đã được giữ để kiểm lại; đây không phải kết luận bạn làm thiếu.' };

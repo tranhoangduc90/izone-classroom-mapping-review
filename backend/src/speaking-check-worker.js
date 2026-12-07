@@ -53,6 +53,7 @@ async function checkSpeakingJob(service, job, check) {
       stageCounts: result.stageCounts || null, checkMessage: result.message || '' };
     const response = await service.completeCheck({
       checkJobId: job.job_id, fingerprint: result.fingerprint,
+      ...(result.checkCode === 'CHECK_REVIEW_REQUIRED' ? { checkCode: result.checkCode } : {}),
       questionCount: result.count,
       qualityPassed: ['pass', 'warning'].includes(result.kind)
         && (hasChatbotCompletion(evidence) || result.count >= Number(job.min_questions)),
