@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {withSpeakingEvidenceDiagnostics} from '../src/speaking-ai-verification.js';
+import {fetchSpeakingEvidence,withSpeakingEvidenceDiagnostics} from '../src/speaking-ai-verification.js';
 import {checkSubmission} from '../src/speaking-checker.js';
 import {analyzePracticeConversation,runPracticeCheckJob} from '../src/speaking-practice-worker.js';
 import {progressPayload, planProgressWrite, verifyProgressWrite} from '../src/speaking-progress-docs.js';
@@ -337,6 +337,8 @@ test('a reference bound to the wrong message identifies the conflicting position
   assert.match(repair, /không dùng lại cặp/i);
   assert.equal(diagnostics[0].code, 'AI_EVIDENCE_MESSAGE_MISMATCH');
   assert.equal(diagnostics[0].messagePosition, 4);
+  assert.equal(diagnostics[0].declaredPosition, 1);
+  assert.equal(diagnostics[0].declaredPositionType, 'number');
 });
 
 test('repair cannot discard a previously bound reference while fixing another field', async t => {
@@ -374,4 +376,24 @@ test('mismatched supplemental evidence cannot be rewritten as incomplete by drop
   await assert.rejects(analyzePracticeConversation(chat, 'Luyện câu trả lời', call),
     { code: 'AI_EVIDENCE_REPAIR_CHANGED_VALID_REFERENCE' });
   assert.equal(calls, 2);
+});
+
+
+test('Doctor evidence remains bound to the original learner message',async()=>{
+ const messages=[
+  {role:'assistant',text:'What makes commuting difficult?'},
+  {role:'user',text:'I cannot always find a bus that reaches my office.'}
+ ];
+ const result=await fetchSpeakingEvidence('https://example.invalid/fixture',{
+  method:'POST',body:JSON.stringify({prompt:'Find one Doctor recommendation.'})
+ },{
+  messages,requireReferences:true,
+  call:async(_url,options)=>{
+   const {prompt}=JSON.parse(options.body);
+   const result=bindFixtureReferences({evidenceMessage:2,evidenceQuote:'@m2.s1'},prompt);
+   return Response.json({text:JSON.stringify(result)});
+  },
+  validate:value=>assert.equal(value.evidenceQuote,messages[1].text)
+ });
+ assert.equal(JSON.parse((await result.json()).text).evidenceQuote,messages[1].text);
 });
