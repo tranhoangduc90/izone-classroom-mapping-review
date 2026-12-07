@@ -412,6 +412,11 @@ for (const [lesson, originalCode, parts, requiredPracticeCount = 2] of [
     { part_key: 'object_description', min_questions: 1 },
     { part_key: 'object_function', min_questions: 1 },
     { part_key: 'object_what_if', min_questions: 1 }
+  ]],
+  [15, '67-speaking-ta_nguoi', [
+    { part_key: 'person_intro', min_questions: 1 },
+    { part_key: 'person_traits', min_questions: 1 },
+    { part_key: 'person_ending', min_questions: 1 }
   ]]
 ]) {
 test(`Lesson ${lesson} kỳ 2 đi từ mã trong Docs tới biên nhận riêng và dùng tiếp hồ sơ Doctor`, async () => {
