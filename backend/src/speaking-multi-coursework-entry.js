@@ -84,8 +84,9 @@ export function createMultiCourseworkEntry({pool,source,gateway,accessSecret,wit
     requireLiveCard(document,row);
     return withTransaction(pool,async db=>{
       await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`member:${row.class_id}:${row.student_ref}`]);
+      // Recheck the verified copy without requesting write privileges on its registry.
       const {rows:[confirmed]}=await db.query(`SELECT * FROM speaking_independent.multi_coursework_copy
-        WHERE document_id=$1 AND assignment_code=$2 AND verified_at IS NOT NULL FOR SHARE`,[row.document_id,row.assignment_code]);
+        WHERE document_id=$1 AND assignment_code=$2 AND verified_at IS NOT NULL`,[row.document_id,row.assignment_code]);
       if(!confirmed || confirmed.student_ref!==row.student_ref || confirmed.entry_url!==row.entry_url
         || confirmed.submission_id!==row.submission_id || confirmed.template_digest!==row.template_digest) conflict();
       let u=await currentUnit(db,row,true);
