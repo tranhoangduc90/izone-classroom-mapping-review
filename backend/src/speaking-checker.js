@@ -7,7 +7,7 @@ import { checkStoryDetailSubmission } from './speaking-story-detail-checker.js';
 import { checkStoryOutcomeSubmission } from './speaking-story-outcome-checker.js';
 import { checkPersonSubmission } from './speaking-person-checker.js';
 import { parseSpeakingShareUrl } from './speaking-homework.js';
-import { readSpeakingShare, SHARE_OPENING_ATTACHMENT } from './speaking-share-reader.js';
+import { readSpeakingShare, SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN } from './speaking-share-reader.js';
 import { assertSpeakingConversationLength, speakingCheckErrorCode } from './speaking-conversation-snapshot.js';
 
 import { fetchSpeakingEvidence, speakingEvidenceFailure } from './speaking-ai-verification.js';
@@ -162,17 +162,17 @@ export function validCompleted(section, messages, proposed) {
 
 export async function checkSubmission(input, dependencies = {}) {
   const read = dependencies.readShare || readConversation;
-  let openingAttachment = false;
+  let shareReadCode;
   const result = await checkSpeakingSection(input, { ...dependencies, readShare: async url => {
     try {
       return await read(url);
     } catch (error) {
-      if (error.code === SHARE_OPENING_ATTACHMENT) openingAttachment = true;
+      if ([SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN].includes(error.code)) shareReadCode = error.code;
       throw error;
     }
   } });
-  return openingAttachment && ['error', 'blocked'].includes(result.kind)
-    ? { ...result, errorCode: SHARE_OPENING_ATTACHMENT } : result;
+  return shareReadCode && ['error', 'blocked'].includes(result.kind)
+    ? { ...result, errorCode: shareReadCode } : result;
 }
 
 async function checkSpeakingSection(input, dependencies) {

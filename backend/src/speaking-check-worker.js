@@ -1,8 +1,9 @@
-import { checkSubmission } from './speaking-checker.js';
+import { checkSubmission, readConversation } from './speaking-checker.js';
 import { createSpeakingHomeworkService } from './speaking-homework.js';
 import { COMPLETION_POLICY, hasChatbotCompletion } from './speaking-completion-policy.js';
-import { SHARE_OPENING_ATTACHMENT } from './speaking-share-reader.js';
+import { SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN } from './speaking-share-reader.js';
 import { withSpeakingEvidenceDiagnostics } from './speaking-ai-verification.js';
+import { conversationSnapshot } from './speaking-conversation-snapshot.js';
 import { withSpeakingWorkerProviderMetrics } from './speaking-provider-journal.js';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -16,6 +17,12 @@ export async function runSpeakingCheckJob(service, job, check = checkSubmission)
 
 async function checkSpeakingJob(service, job, check) {
   service=service.workerService?.(job)||service;
+  let reviewSnapshot;
+  const readShare=async url=>{
+    const conversation=await service.getReviewConversation()||await readConversation(url);
+    try { reviewSnapshot=conversationSnapshot(conversation); } catch { /* Checker reports invalid content. */ }
+    return conversation;
+  };
   try {
     const result = await withSpeakingEvidenceDiagnostics(
       diagnostic => console.warn(JSON.stringify({
@@ -24,14 +31,14 @@ async function checkSpeakingJob(service, job, check) {
         part: job.part, jobAttempt: job.attempts,
         ...diagnostic,
       })),
-      () => check({ section: job.part, url: job.share_url, minimum: Number(job.min_questions) }),
+      () => check({ section: job.part, url: job.share_url, minimum: Number(job.min_questions) }, service.getReviewConversation ? {readShare} : undefined),
     );
-    if (result.errorCode === SHARE_OPENING_ATTACHMENT) {
-      await service.rejectCheckJob({ checkJobId: job.job_id, checkCode: SHARE_OPENING_ATTACHMENT });
+    if ([SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN].includes(result.errorCode)) {
+      await service.rejectCheckJob({ checkJobId: job.job_id, checkCode: result.errorCode });
       return 'rejected';
     }
     if (result.kind === 'error') {
-      await service.failCheckJob({ checkJobId: job.job_id, errorCode: result.errorCode || 'CONTENT_CHECK_UNAVAILABLE' });
+      await service.failCheckJob({ checkJobId: job.job_id, errorCode: result.errorCode || 'CONTENT_CHECK_UNAVAILABLE', reviewSnapshot });
       return 'retry';
     }
     if (result.kind === 'blocked' && !result.fingerprint) {
@@ -58,7 +65,7 @@ async function checkSpeakingJob(service, job, check) {
       qualityPassed: ['pass', 'warning'].includes(result.kind)
         && (hasChatbotCompletion(evidence) || result.count >= Number(job.min_questions)),
       typingWarning,
-      evidence, snapshot: result.snapshot
+      evidence, snapshot: result.snapshot, reviewSnapshot
     });
     return response.status;
   } catch (error) {

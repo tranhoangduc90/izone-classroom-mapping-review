@@ -4,6 +4,7 @@ import { createGunzip, createBrotliDecompress, createInflate } from 'node:zlib';
 const DEFAULT_ENDPOINT = 'https://ducizone.ddns.net/dispatcher/webhook/phan_phoi_get_chatgpt';
 const MAX_HTML_BYTES = 12 * 1024 * 1024;
 export const SHARE_OPENING_ATTACHMENT = 'SHARE_OPENING_ATTACHMENT_ONLY';
+export const SHARE_NON_TEXT_TURN = 'SHARE_NON_TEXT_TURN';
 
 function validateShareUrl(value) {
   let url;
@@ -360,7 +361,7 @@ function parseConversationHtml(html, source) {
         const files = Array.isArray(row.frame.fileAttachments) ? row.frame.fileAttachments : [];
         const attachmentKind = files.some(file => file?.kind === 'image') ? 'image'
           : files.some(file => file?.kind === 'file') ? 'file' : 'unknown';
-        throw octaneReadError('SHARE_NON_TEXT_TURN', source, rowNumber, role, attachmentKind);
+        throw octaneReadError(SHARE_NON_TEXT_TURN, source, rowNumber, role, attachmentKind);
       }
       messages.push({ id, node_id: row.key || id, role, create_time: null, update_time: null, text });
     }
@@ -412,7 +413,7 @@ export async function readSpeakingShare(shareUrl, n8nOnly = false) {
         return parseConversationHtml(html, 'direct');
       } catch (error) {
         // The source supplied a non-text turn, so another download cannot validate it as text.
-        if (error.code === 'SHARE_NON_TEXT_TURN') throw error;
+        if (error.code === SHARE_NON_TEXT_TURN) throw error;
         directError = error;
         if (error.code === SHARE_OPENING_ATTACHMENT) openingAttachment = true;
       }
@@ -421,7 +422,7 @@ export async function readSpeakingShare(shareUrl, n8nOnly = false) {
       const html = await fetchViaN8n(shareUrl,readDeadline);
       return parseConversationHtml(html, 'n8n_fallback');
     } catch (n8nError) {
-      if (n8nError.code === 'SHARE_NON_TEXT_TURN') throw n8nError;
+      if (n8nError.code === SHARE_NON_TEXT_TURN) throw n8nError;
       const code = openingAttachment ? SHARE_OPENING_ATTACHMENT : n8nError.code || 'SHARE_READ_UNAVAILABLE';
       throw shareReadError(code,
         `Đọc trực tiếp lỗi: ${directError?.message || 'SHARE_READ_LIMIT'} n8n fallback lỗi: ${n8nError.message}`,

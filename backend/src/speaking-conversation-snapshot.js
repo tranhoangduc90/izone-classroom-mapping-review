@@ -54,3 +54,32 @@ export async function readConversationSnapshot(db, schema, kind, linkId, fingerp
     || (row.source === 'revalidated' && !row.recovery_job_id)) throw new Error('DOCTOR_SNAPSHOT_FINGERPRINT_INVALID');
   return { messages: snapshot.messages, source: row.source, fingerprint: snapshot.fingerprint };
 }
+
+// Review evidence stays with the original link revision. Replays never extend its lifetime.
+export async function saveSpeakingReviewSnapshot(db, linkId, snapshot) {
+  if (!snapshot) return;
+  const checked = conversationSnapshot(snapshot);
+  if (snapshot.fingerprint !== checked.fingerprint) throw new Error('REVIEW_SNAPSHOT_FINGERPRINT_INVALID');
+  await db.query(`WITH captured AS (
+      UPDATE speaking_independent.link SET review_captured_at=statement_timestamp()
+      WHERE id=$1 AND review_captured_at IS NULL RETURNING id,review_captured_at
+    )
+    INSERT INTO speaking_independent.review_snapshot(link_id,fingerprint,messages,expires_at)
+    SELECT id,$2,$3,review_captured_at+interval '7 days' FROM captured`,
+  [linkId, checked.fingerprint, JSON.stringify(checked.messages)]);
+}
+
+export async function readSpeakingReviewSnapshot(db, linkId, fingerprint = null) {
+  const { rows: [row] } = await db.query(`SELECT fingerprint,messages,expires_at
+    FROM speaking_independent.review_snapshot
+    WHERE link_id=$1 AND expires_at>statement_timestamp() AND ($2::text IS NULL OR fingerprint=$2)`,
+  [linkId, fingerprint]);
+  if (!row) return null;
+  const checked = conversationSnapshot(row);
+  if (row.fingerprint !== checked.fingerprint) throw new Error('REVIEW_SNAPSHOT_FINGERPRINT_INVALID');
+  return { ...checked, source: 'review_snapshot', expiresAt: row.expires_at };
+}
+
+export function purgeSpeakingReviewSnapshots(db) {
+  return db.query('DELETE FROM speaking_independent.review_snapshot WHERE expires_at<=statement_timestamp()');
+}

@@ -93,6 +93,7 @@ async function fixture({start=true,recommendations=[],unapproved=false,templates
   for(const name of ['202610250930_speaking_progress_docs.sql','202610250931_speaking_independent_progress_docs.sql'])
     await db.exec(await readFile(new URL('../ops/migrations/'+name,import.meta.url),'utf8'));
   await db.exec(`CREATE TABLE speaking_independent.conversation_snapshot(link_id uuid PRIMARY KEY,original_fingerprint text,fingerprint text,messages jsonb,source text DEFAULT 'accepted',recovery_job_id uuid)`);
+  await db.exec(await readFile(new URL('../ops/migrations/202612070003_speaking_review_snapshot.sql',import.meta.url),'utf8'));
   const query=async(sql,params)=>{const r=await db.query(sql,params);return {...r,rowCount:r.rowCount??r.rows.length};};
   const pool=nativePool||{query,async connect(){return {query,release(){}};}};
   let active=true;
@@ -993,4 +994,97 @@ test('inconsistent object intro evidence is visible for review through SQL, open
   } finally {
     await f.db.close();
   }
+});
+
+test('a review snapshot is bound to its link, retries by request ID and expires without deleting the result',async()=>{
+  const f=await fixture();
+  try {
+    const app=createIndependentApp({service:f.service,teacher:createSpeakingTeacherProgress({pool:f.pool,source:f.source})});
+    const base='/api/speaking-homework-independent';
+    const submitted=await f.service.requestCheck({...f.identity,part:'reason_action',rawUrl:url(991)});
+    const job=await f.service.claimJob();
+    const {conversationSnapshot}=await import('../src/speaking-conversation-snapshot.js');
+    const snapshot=conversationSnapshot({messages:[
+      {role:'assistant',text:'Why do people keep journals?'},
+      {role:'user',text:'I use a journal to recall ideas I want to work on.'}
+    ]});
+    const adapter=f.service.workerService(job);
+    await adapter.completeCheck({fingerprint:snapshot.fingerprint,questionCount:1,
+      qualityPassed:false,checkCode:'CHECK_REVIEW_REQUIRED',reviewSnapshot:snapshot});
+    const site=await request(app).post(base+'/open').send(f.identity).expect(200);
+    assert.equal(site.body.links[0].check_code,'CHECK_REVIEW_REQUIRED');
+    assert.equal(JSON.stringify(site.body).includes(snapshot.messages[1].text),false);
+    const teacherPath=base+'/teacher/progress/units/'+f.session.workUnitId+'/review/'+submitted.id;
+    await request(app).get(teacherPath).expect(403);
+    const result=await request(app).get(teacherPath).set('Cookie','teacher=allowed').expect(200);
+    assert.equal(result.headers['cache-control'],'private, no-store');
+    assert.deepEqual(result.body.snapshot.messages,snapshot.messages);
+    const scope={linkId:submitted.id,requestId:exercise(992)};
+    await request(app).post(base+'/checks/retry').send({...f.identity,studentRef:exercise(99),...scope}).expect(403);
+    const retry=()=>request(app).post(base+'/checks/retry').send({...f.identity,...scope}).expect(202);
+    assert.equal((await retry()).body.check.id,submitted.id);
+    assert.equal((await retry()).body.check.id,submitted.id);
+    const replay=await f.service.claimJob();
+    assert.equal(replay.link_id,submitted.id);
+    assert.notEqual(replay.owner,job.owner);
+    assert.equal((await f.service.workerService(replay).getReviewConversation()).fingerprint,snapshot.fingerprint);
+    await assert.rejects(adapter.completeCheck({}),{code:'STALE_JOB'});
+    await f.service.workerService(replay).completeCheck({fingerprint:snapshot.fingerprint,questionCount:1,
+      qualityPassed:false,checkCode:'CHECK_REVIEW_REQUIRED',reviewSnapshot:snapshot});
+    assert.equal((await retry()).body.check.status,'rejected');
+    assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM speaking_independent.review_retry')).rows[0].n,1);
+    await f.pool.query("UPDATE speaking_independent.review_snapshot SET expires_at=statement_timestamp()-interval '1 second'");
+    const expired=await request(app).get(teacherPath).set('Cookie','teacher=allowed').expect(200);
+    assert.equal(expired.body.status,'expired');
+    assert.equal(expired.body.snapshot,undefined);
+    await f.service.purgeReviewSnapshots();
+    assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM speaking_independent.review_snapshot')).rows[0].n,0);
+    assert.equal((await request(app).post(base+'/open').send(f.identity).expect(200)).body.links[0].fingerprint,snapshot.fingerprint);
+    assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM speaking_independent.receipt')).rows[0].n,0);
+  } finally {await f.db.close();}
+});
+
+test('an image-only practice share asks for text without retrying the AI or claiming practice',async()=>{
+  const f=await fixture();
+  try {
+    const created=await f.service.requestPracticeCheck({...f.identity,slot:1,exerciseId:exercise(1),rawUrl:url(993)});
+    const job=await f.service.claimJob();
+    const check=await runPracticeCheckJob(f.service,job,{
+      readShare:async()=>{throw Object.assign(new Error('non-text'),{code:'SHARE_NON_TEXT_TURN'});},
+      analyze:async()=>assert.fail('No AI call for unreadable content')
+    });
+    assert.equal(check.status,'rejected');
+    const {practiceLinks:[link]}=await f.service.open(f.identity);
+    assert.equal(link.id,created.id);
+    assert.equal(link.check_code,'SHARE_NON_TEXT_TURN');
+    assert.match(link.evidence.checkMessage,/Share có chữ/);
+    assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM speaking_independent.review_snapshot')).rows[0].n,0);
+  } finally {await f.db.close();}
+});
+
+test('a resent Share reuses the verified result until its conversation changes',async()=>{
+  const f=await fixture();
+  try {
+    const {conversationSnapshot}=await import('../src/speaking-conversation-snapshot.js');
+    let current={messages:[{role:'user',text:'An initial answer about my favourite object.'}]};
+    let reads=0;
+    const service=createIndependentSpeaking({pool:f.pool,source:f.source,accessSecret:'fixture-secret-32-characters-long-only',
+      readShareForRevision:async()=>{reads++;return current;}});
+    const input={...f.identity,part:'reason_action',rawUrl:url(994)};
+    const first=await service.requestCheck(input);
+    const worker=service.workerService(await service.claimJob());
+    const {fingerprint}=conversationSnapshot(current);
+    await worker.completeCheck({fingerprint,questionCount:1,qualityPassed:false});
+    const same={...input,previousLinkId:first.id};
+    assert.deepEqual(await service.requestCheck(same),{id:first.id,status:'rejected'});
+    assert.equal(await service.claimJob(),null);
+    assert.equal(reads,1);
+    current={messages:[...current.messages,{role:'user',text:'A complete revision with a specific example.'}]};
+    const next=await service.requestCheck(same);
+    assert.notEqual(next.id,first.id);
+    assert.equal((await service.open(f.identity)).links[0].revision,2);
+    assert.equal((await f.pool.query("SELECT fingerprint FROM speaking_independent.link WHERE id=$1",[first.id])).rows[0].fingerprint,fingerprint);
+    await assert.rejects(service.requestCheck(same),{code:'CHECK_REVISION_CHANGED'});
+    assert.equal((await service.claimJob()).link_id,next.id);
+  } finally {await f.db.close();}
 });

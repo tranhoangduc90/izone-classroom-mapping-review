@@ -137,6 +137,7 @@ export async function checkObjectSubmission(input, dependencies = {}) {
           ...result,
           title: 'Cần xem lại',
           message: 'Hệ thống chưa xác minh được số lượt mở bài. Bạn có thể yêu cầu kiểm tra lại từ link đã gửi.',
+          snapshot: conversationSnapshot(conversation),
           checkCode: 'CHECK_REVIEW_REQUIRED',
           countVerified: false,
         };

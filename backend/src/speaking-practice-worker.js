@@ -2,7 +2,7 @@ import { withSpeakingWorkerProviderMetrics } from './speaking-provider-journal.j
 import { createHash } from 'node:crypto';
 import { conversationSnapshot, assertSpeakingConversationLength } from './speaking-conversation-snapshot.js';
 import { createSpeakingHomeworkService } from './speaking-homework.js';
-import { readSpeakingShare, SHARE_OPENING_ATTACHMENT } from './speaking-share-reader.js';
+import { readSpeakingShare, SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN } from './speaking-share-reader.js';
 import { analyzeDoctorConversation } from './speaking-doctor-worker.js';
 import { doctorDiagnostic } from './speaking-doctor-text.js';
 import { completionFallback, COMPLETION_POLICY } from './speaking-completion-policy.js';
@@ -127,10 +127,12 @@ async function checkPracticeJob(service, job, {
   readShare = readSpeakingShare, analyze = analyzePracticeConversation, analyzeCompletion
 } = {}) {
   service=service.workerService?.(job)||service;
+  let reviewSnapshot;
   try {
-    const conversation = await readShare(job.share_url);
+    const conversation = await service.getReviewConversation?.() || await readShare(job.share_url);
     const messages = messagesOf(conversation);
     if (!messages.length) throw new Error('PRACTICE_SHARE_EMPTY');
+    if(service.getReviewConversation) reviewSnapshot=conversationSnapshot(conversation);
     let result;
     let standardError;
     try {
@@ -163,14 +165,14 @@ async function checkPracticeJob(service, job, {
       typingWarning: null, snapshot: conversationSnapshot(conversation)
     });
   } catch (error) {
-    if (error?.code === SHARE_OPENING_ATTACHMENT) {
-      return service.rejectPracticeCheckJob({ checkJobId: job.job_id, checkCode: SHARE_OPENING_ATTACHMENT });
+    if ([SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN].includes(error?.code)) {
+      return service.rejectPracticeCheckJob({ checkJobId: job.job_id, checkCode: error.code });
     }
     if (/HTTP 40[134]|HTTP 404|NOT_FOUND/i.test(String(error?.message || ''))) {
       return service.rejectPracticeCheckJob({ checkJobId: job.job_id, checkCode: 'SHARE_UNAVAILABLE' });
     }
     console.error(`Kiểm bài bổ trợ lỗi: ${String(error?.message || 'PRACTICE_ERROR').slice(0, 80)}.`);
-    await service.failPracticeCheckJob({ checkJobId: job.job_id, errorCode: speakingVerificationCode(error,'PRACTICE_CHECK_ERROR') });
+    await service.failPracticeCheckJob({ checkJobId: job.job_id, errorCode: speakingVerificationCode(error,'PRACTICE_CHECK_ERROR'), reviewSnapshot });
     return { status: 'retry' };
   }
 }
