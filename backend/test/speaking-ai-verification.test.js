@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {withSpeakingEvidenceDiagnostics} from '../src/speaking-ai-verification.js';
+import {fetchSpeakingEvidence,withSpeakingEvidenceDiagnostics} from '../src/speaking-ai-verification.js';
 import {checkSubmission} from '../src/speaking-checker.js';
 import {analyzePracticeConversation,runPracticeCheckJob} from '../src/speaking-practice-worker.js';
 import {progressPayload, planProgressWrite, verifyProgressWrite} from '../src/speaking-progress-docs.js';
@@ -319,4 +319,81 @@ test('a supported IELTS instruction starts a turn but a response to the next num
       if(switchQuestion)assert.match(prompts[1],/PRACTICE_QUESTION_CHANGED/);
     });
   }
+});
+
+test('a reference bound to the wrong message identifies the conflicting positions for one repair', async t => {
+  const wrong = structuredClone(completed);
+  wrong[0].questionText = '@m4.s1';
+  const f = await fixture(t, [
+    { confidence: 0.95, completed: wrong },
+    { confidence: 0.95, completed },
+  ]);
+  const diagnostics = [];
+  const result = await withSpeakingEvidenceDiagnostics(d => diagnostics.push(d), f.run);
+  assert.equal(result.kind, 'pass');
+  assert.equal(f.calls.length, 2);
+  const repair = f.calls[1].prompt.split('SỬA PHẢN HỒI TRƯỚC:')[1];
+  assert.match(repair, /questionText.*tin 4.*questionMessage.*tin 1/);
+  assert.match(repair, /không dùng lại cặp/i);
+  assert.equal(diagnostics[0].code, 'AI_EVIDENCE_MESSAGE_MISMATCH');
+  assert.equal(diagnostics[0].messagePosition, 4);
+  assert.equal(diagnostics[0].declaredPosition, 1);
+  assert.equal(diagnostics[0].declaredPositionType, 'number');
+});
+
+test('repair cannot discard a previously bound reference while fixing another field', async t => {
+  const wrong = structuredClone(completed);
+  wrong[1].questionText = '@m1.s1';
+  const changed = structuredClone(completed);
+  changed[0].answers[0].quote = '@m2.s2';
+  const f = await fixture(t, [
+    { confidence: 0.95, completed: wrong },
+    { confidence: 0.95, completed: changed },
+  ]);
+  const outcome = await f.run();
+  assert.equal(outcome.kind, 'error');
+  assert.equal(outcome.errorCode, 'AI_EVIDENCE_REPAIR_CHANGED_VALID_REFERENCE');
+  assert.equal(f.calls.length, 2);
+});
+
+test('mismatched supplemental evidence cannot be rewritten as incomplete by dropping a bound question', async () => {
+  const chat = [
+    { role: 'assistant', text: 'What do you do on weekends?' },
+    { role: 'user', text: 'I like to stay active on weekends.' },
+    { role: 'assistant', text: 'Please give a concrete example.' },
+    { role: 'user', text: 'I go hiking on Saturdays to stay active.' },
+  ];
+  const responses = [
+    { confidence: 0.95, matched: true, completed: true, questionMessage: 1, questionText: '@m1.s1',
+      answerMessage: 2, answerQuote: '@m4.s1', feedbackMessage: 3, repeatMessage: 4, repeatQuote: '@m4.s1' },
+    { confidence: 0.95, matched: true, completed: false },
+  ];
+  let calls = 0;
+  const call = async (_url, options) => {
+    const prompt = JSON.parse(options.body).prompt;
+    return Response.json({ text: JSON.stringify(bindFixtureReferences(responses[calls++], prompt)) });
+  };
+  await assert.rejects(analyzePracticeConversation(chat, 'Luyện câu trả lời', call),
+    { code: 'AI_EVIDENCE_REPAIR_CHANGED_VALID_REFERENCE' });
+  assert.equal(calls, 2);
+});
+
+
+test('Doctor evidence remains bound to the original learner message',async()=>{
+ const messages=[
+  {role:'assistant',text:'What makes commuting difficult?'},
+  {role:'user',text:'I cannot always find a bus that reaches my office.'}
+ ];
+ const result=await fetchSpeakingEvidence('https://example.invalid/fixture',{
+  method:'POST',body:JSON.stringify({prompt:'Find one Doctor recommendation.'})
+ },{
+  messages,requireReferences:true,
+  call:async(_url,options)=>{
+   const {prompt}=JSON.parse(options.body);
+   const result=bindFixtureReferences({evidenceMessage:2,evidenceQuote:'@m2.s1'},prompt);
+   return Response.json({text:JSON.stringify(result)});
+  },
+  validate:value=>assert.equal(value.evidenceQuote,messages[1].text)
+ });
+ assert.equal(JSON.parse((await result.json()).text).evidenceQuote,messages[1].text);
 });

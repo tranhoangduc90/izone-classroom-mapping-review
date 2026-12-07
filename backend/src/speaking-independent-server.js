@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { OAuth2Client } from 'google-auth-library';
 import { createIndependentSpeaking } from './speaking-independent.js';
 import { SpeakingHomeworkError } from './speaking-homework.js';
+import { readSpeakingShare } from './speaking-share-reader.js';
 import { runSpeakingCheckJob } from './speaking-check-worker.js';
 import { runPracticeCheckJob,runPracticeAnalysisJob } from './speaking-practice-worker.js';
 import { runSpeakingDoctorJob } from './speaking-doctor-worker.js';
@@ -89,9 +90,13 @@ export function createIndependentApp({service,teacher,documents,classroomRegistr
   route('post','/identity/resolve',z.object({assignmentCode:code,studentRef:z.string().uuid()}).strict(),service.resolveIdentity);
   route('post','/open',identity,service.open);
   route('post','/doctor/list',identity,service.listDoctor);
-  route('post','/checks/request',identity.extend({part:z.string().regex(/^[a-z][a-z0-9_]{1,31}$/),url:z.url().max(500)}).strict(),i=>service.requestCheck({...i,rawUrl:i.url}),'check',202);
-  route('post','/doctor/practice/request',identity.extend({slot:z.number().int().min(1).max(2),exerciseId:z.string().uuid(),url:z.url().max(500)}).strict(),i=>service.requestPracticeCheck({...i,rawUrl:i.url}),'check',202);
-  route('post','/doctor/practice/extra/request',identity.extend({exerciseId:z.string().uuid(),url:z.url().max(500)}).strict(),i=>service.requestPracticeCheck({...i,slot:null,rawUrl:i.url}),'check',202);
+  const previousLinkId=z.string().uuid().optional();
+  route('post','/checks/request',identity.extend({part:z.string().regex(/^[a-z][a-z0-9_]{1,31}$/),url:z.url().max(500),previousLinkId}).strict(),i=>service.requestCheck({...i,rawUrl:i.url}),'check',202);
+  if(service.requestReviewRetry) route('post','/checks/retry',identity.extend({
+    linkId:z.string().uuid(),requestId:z.string().uuid()
+  }).strict(),service.requestReviewRetry,'check',202);
+  route('post','/doctor/practice/request',identity.extend({slot:z.number().int().min(1).max(2),exerciseId:z.string().uuid(),url:z.url().max(500),previousLinkId}).strict(),i=>service.requestPracticeCheck({...i,rawUrl:i.url}),'check',202);
+  route('post','/doctor/practice/extra/request',identity.extend({exerciseId:z.string().uuid(),url:z.url().max(500),previousLinkId}).strict(),i=>service.requestPracticeCheck({...i,slot:null,rawUrl:i.url}),'check',202);
   route('post','/finish',identity.extend({manualSubmit:z.literal(true).optional(),voiceConfirmedParts:z.array(z.string()).max(2).default([])}).strict(),service.finish,'receipt');
   router.get('/teacher/receipts/:id',async(req,res,next)=>{try{
     const id=z.string().uuid().parse(req.params.id);
@@ -192,11 +197,16 @@ export function createIndependentSourceClient({base,secret,call=fetch}) {
 }
 
 export function startIndependentWorker({service,enabled=true,pollMs=2000,dependencies={}}) {
-  let stopped=!enabled,running=false,timer;
+  let stopped=!enabled,running=false,timer,nextReviewPurge=0;
   async function tick() {
     if(stopped||running) return;
     running=true;
     try {
+      if(service.purgeReviewSnapshots && Date.now()>=nextReviewPurge) {
+        nextReviewPurge=Date.now()+60_000;
+        try { await service.purgeReviewSnapshots(); }
+        catch(e) { console.error('Speaking review retention:',String(e.code||'REVIEW_PURGE_FAILED')); }
+      }
       const jobs=[];
       for(let i=0;i<4;i++){const j=await service.claimJob();if(!j)break;jobs.push(j);}
       await Promise.all(jobs.map(async job=>{
@@ -275,7 +285,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const documents=openingGateway?createIndependentDocuments({pool,source,accessSecret:env.INDEPENDENT_ACCESS_SECRET,gateway:openingGateway,selfMatch,classroomCopyBoundary}):null;
   const classroomTeacher=classroomRegistry?createSpeakingClassroomTeacher({pool,registry:classroomRegistry,portal:source}):undefined;
   const service=createIndependentSpeaking({pool,accessSecret:env.INDEPENDENT_ACCESS_SECRET,source,documents,
-    classroomCopyBoundary,classroomEntry,classroomTeacher});
+    classroomCopyBoundary,classroomEntry,classroomTeacher,readShareForRevision:readSpeakingShare});
   const worker=startIndependentWorker({service,enabled:env.WORKER_ENABLED!=='false',dependencies:{
     writeDocument: gateway || nativeReceipt ? (service, job) => writeIndependentDocument(service, job, progressGateway || gateway,
       isNativeDocsClass(nativeDocs?.scope, job.u.class_id) ? nativeReceipt : undefined) : null,

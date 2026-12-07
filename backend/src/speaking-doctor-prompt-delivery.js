@@ -38,7 +38,7 @@ export function readIndependentDoctorPromptDelivery(pool, unit) {
     LEFT JOIN speaking_homework.doctor_prompt_delivery d
       ON d.engine='independent' AND d.course_id=b.course_id AND d.course_work_id=b.course_work_id
       AND d.class_id=a.class_id AND d.assignment_code=b.assignment_code AND d.content_version=$6
-      AND d.published_at<=$8
+      AND d.published_at<=$8 AND (d.activated_at IS NULL OR d.activated_at<=$8)
     WHERE b.work_unit_id=$1 AND b.document_id=$2 AND b.course_id=$3
       AND a.class_id=$4 AND a.assignment_code=$5 AND b.assignment_code=$5
       AND a.state='PUBLISHED' AND b.cta_verified_at IS NOT NULL AND b.status='linked'

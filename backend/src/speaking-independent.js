@@ -5,10 +5,14 @@ import { createPendingRoster } from './pending-roster.js';
 import { hasChatbotCompletion } from './speaking-completion-policy.js';
 import { enqueueSpeakingProgress as enqueueProgress,restoreSpeakingDocsProgress as readDocsProgress } from './speaking-progress-docs.js';
 import {existingSpeakingDocsProgress,enqueueExistingSpeakingProgress} from './speaking-progress-docs.js';
-import { saveConversationSnapshot,readConversationSnapshot } from './speaking-conversation-snapshot.js';
+import {
+  saveConversationSnapshot,readConversationSnapshot,saveSpeakingReviewSnapshot,
+  readSpeakingReviewSnapshot,purgeSpeakingReviewSnapshots,conversationSnapshot
+} from './speaking-conversation-snapshot.js';
 import { canRetrySpeakingCheck, speakingCheckView } from './speaking-check-retry.js';
 import {applyDoctorPromptDelivery,readIndependentDoctorPromptDelivery} from './speaking-doctor-prompt-delivery.js';
 
+const checkRevision='speaking-20261207-review-v1';
 const hash = s => createHash('sha256').update(s).digest('hex');
 const fail = (code,message,status=409) => { throw new SpeakingHomeworkError(code,message,status); };
 const latestSql = `SELECT DISTINCT ON(kind,part) * FROM speaking_independent.link
@@ -17,7 +21,7 @@ const latestSql = `SELECT DISTINCT ON(kind,part) * FROM speaking_independent.lin
 // Đầu vào: danh tính đã đối soát và mẫu bài từ nguồn sở hữu, không cần bài giao.
 // Lưu bài/biên nhận/hàng xử lý riêng; phần kiểm hội thoại tiếp tục dùng bộ kiểm Speaking.
 // Lỗi trả mã rõ ràng, transaction giữ bài cũ khi không thể chốt bài mới.
-export function createIndependentSpeaking({pool,accessSecret,source,documents,classroomCopyBoundary,classroomEntry,classroomTeacher,progressDocsEnabled=process.env.SPEAKING_PROGRESS_DOCS_ENABLED==='true'}) {
+export function createIndependentSpeaking({pool,accessSecret,source,documents,classroomCopyBoundary,classroomEntry,classroomTeacher,readShareForRevision,progressDocsEnabled=process.env.SPEAKING_PROGRESS_DOCS_ENABLED==='true'}) {
   const enqueueSpeakingProgress=progressDocsEnabled?enqueueProgress:enqueueExistingSpeakingProgress;
   const readSpeakingDocsProgress=progressDocsEnabled?readDocsProgress:existingSpeakingDocsProgress;
   if (String(accessSecret).length < 32) throw new Error('INDEPENDENT_ACCESS_SECRET_REQUIRED');
@@ -153,8 +157,23 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
       practiceLinks:all.filter(l=>l.kind==='practice').map(l=>({...speakingCheckView(l,jobs.find(j=>j.link_id===l.id&&j.kind==='check_practice')),analysis_status:jobs.find(j=>j.link_id===l.id&&j.kind==='analyze_practice')?.status||null})),
       processing:Object.fromEntries(jobs.filter(j=>!j.link_id).map(j=>[j.kind,{status:j.status}]))};
   }
-  async function request(identity,{part,slot=null,exerciseId=null,rawUrl,kind}) {
+  async function inspectPreviousLink(identity,{previousLinkId,kind,part,slot,exerciseId,share}) {
+    if(!previousLinkId||!readShareForRevision)return null;
+    const u=await grant(identity);
+    const previous=(await links(u.id)).find(l=>l.id===previousLinkId
+      && l.kind===kind && l.share_url===share.url && l.exercise_id===exerciseId
+      && (kind==='main'?l.part===part:slot===null?l.slot>=3:l.slot===slot));
+    if(!previous)fail('CHECK_REVISION_CHANGED','Phần bài đã có link mới. Hãy mở lại bài trước khi kiểm tra.');
+    if(previous.status!=='rejected'||!previous.fingerprint||previous.evidence.checkerRevision!==checkRevision)return null;
+    try {
+      return conversationSnapshot(await readShareForRevision(share.url)).fingerprint;
+    } catch {
+      fail('SHARE_RECHECK_UNAVAILABLE','Chưa đọc được nội dung hiện tại. Kết quả đã kiểm vẫn được giữ.',422);
+    }
+  }
+  async function request(identity,{part,slot=null,exerciseId=null,rawUrl,kind,previousLinkId}) {
     const share=parseSpeakingShareUrl(rawUrl);
+    const observed=await inspectPreviousLink(identity,{previousLinkId,kind,part,slot,exerciseId,share});
     return withTransaction(pool,async db=>{
       const u=await grant(identity,db,true);
       if (kind==='practice' && u.assignment_code==='67-speaking-ta_vat_gioi_thieu_mieu_ta-clone')
@@ -180,6 +199,9 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
       }
       const all=await links(u.id,db);
       const old=all.find(l=>l.kind===kind&&l.part===part);
+      if(previousLinkId && old?.id!==previousLinkId)
+        fail('CHECK_REVISION_CHANGED','Phần bài đã có link mới. Hãy mở lại bài trước khi kiểm tra.');
+      if(observed && old?.fingerprint===observed)return {id:old.id,status:old.status};
       if (old?.share_url===share.url && old.exercise_id===exerciseId && old.status!=='rejected') {
         const job=old.status==='accepted'?null:(await db.query('SELECT status,attempts FROM speaking_independent.job WHERE link_id=$1 AND kind=$2',[old.id,kind==='main'?'check_main':'check_practice'])).rows[0];
         if(!canRetrySpeakingCheck(old,job))return {id:old.id,status:old.status};
@@ -194,6 +216,34 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
       if (!linkOnly) await queue(db,u.id,kind==='main'?'check_main':'check_practice',`check:${l.id}`,l.id);
       await enqueueSpeakingProgress(db,'speaking_independent',u.id);
       return {id:l.id,status:l.status};
+    });
+  }
+  async function requestReviewRetry(identity) {
+    return withTransaction(pool,async db=>{
+      const u=await grant(identity,db,true);
+      const link=(await links(u.id,db)).find(candidate=>candidate.id===identity.linkId);
+      if(!link)fail('CHECK_REVISION_CHANGED','Phần bài đã có link mới. Hãy mở lại trước khi kiểm tra.');
+      if(u.status==='submitted'&&(link.kind==='main'||link.slot<=2))
+        fail('HOMEWORK_SUBMITTED','Bài đã nộp được giữ nguyên.');
+      const prior=(await db.query(`SELECT 1 FROM speaking_independent.review_retry
+        WHERE link_id=$1 AND request_id=$2`,[link.id,identity.requestId])).rows[0];
+      if(prior)return {id:link.id,status:link.status};
+      const job=(await db.query(`SELECT id,status,attempts,last_error FROM speaking_independent.job
+        WHERE link_id=$1 AND kind=$2`,[link.id,link.kind==='main'?'check_main':'check_practice'])).rows[0];
+      if(job?.status==='pending'||job?.status==='processing'||(job?.status==='failed'&&job.attempts<5)) {
+        return {id:link.id,status:'pending'};
+      }
+      if(!job||!canRetrySpeakingCheck(link,job))
+        fail('CHECK_RETRY_UNAVAILABLE','Phần này không chờ kiểm lại từ bản hội thoại đã lưu.');
+      if(!await readSpeakingReviewSnapshot(db,link.id,link.fingerprint))
+        fail('CHECK_REVIEW_SNAPSHOT_UNAVAILABLE','Bản hội thoại đã lưu không còn. Hãy cập nhật link Share để kiểm lại.');
+      await db.query(`INSERT INTO speaking_independent.review_retry(link_id,request_id,previous_code)
+        VALUES($1,$2,$3)`,[link.id,identity.requestId,job.last_error||link.check_code]);
+      await db.query(`UPDATE speaking_independent.job SET status='pending',attempts=0,owner=NULL,lease_until=NULL,
+        last_error=NULL,result=NULL,updated_at=now(),available_at=now() WHERE id=$1`,[job.id]);
+      await db.query(`UPDATE speaking_independent.link SET status='pending',check_code=NULL WHERE id=$1`,[link.id]);
+      await enqueueSpeakingProgress(db,'speaking_independent',u.id);
+      return {id:link.id,status:'pending'};
     });
   }
   async function finish(identity) {
@@ -275,8 +325,13 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
       return fn(db,j);
     });
   }
-  async function failJob(job,code) {
+  async function failJob(job,code,reviewSnapshot) {
     return mutateJob(job,async(db,current)=>{
+      if(reviewSnapshot && ['check_main','check_practice'].includes(current.kind)) {
+        await db.query('SELECT id FROM speaking_independent.work_unit WHERE id=$1 FOR UPDATE',[current.work_unit_id]);
+        const latest=(await links(current.work_unit_id,db)).find(l=>l.kind===job.link_kind&&l.part===job.part);
+        if(latest?.id===current.link_id) await saveSpeakingReviewSnapshot(db,current.link_id,reviewSnapshot);
+      }
       if(current.kind==='write_doc'&&/^DOC_(?:WRITE_UNAVAILABLE|TIMEOUT)$/.test(code)){
         const delay=[60,300,900][current.attempts-1]||3600;
         await db.query(`UPDATE speaking_independent.job SET status='failed',last_error=$2,
@@ -310,7 +365,7 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
       let status=valid&&!code?'accepted':'rejected';
       await db.query(`UPDATE speaking_independent.link SET status=$2,check_code=$3,fingerprint=$4,
         question_count=$5,evidence=$6,checked_at=now() WHERE id=$1`,
-      [j.link_id,status,code,result.fingerprint||null,result.questionCount||0,JSON.stringify(result.evidence||{})]);
+      [j.link_id,status,code,result.fingerprint||null,result.questionCount||0,JSON.stringify({...result.evidence,checkerRevision:checkRevision})]);
       if (status==='accepted'&&j.kind==='check_practice') {
         await db.query('SAVEPOINT reserve_practice');
         try { await db.query('SELECT speaking_independent.reserve_claim($1)',[j.link_id]); }
@@ -323,7 +378,11 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
         await db.query('RELEASE SAVEPOINT reserve_practice');
         if(status==='accepted') await queue(db,j.work_unit_id,'analyze_practice',`analyze:${j.link_id}`,j.link_id);
       }
-      if(status==='accepted') await saveConversationSnapshot(db,'speaking_independent',job.link_kind,j.link_id,result.fingerprint,result.snapshot);
+      if(status==='accepted') {
+        await saveConversationSnapshot(db,'speaking_independent',job.link_kind,j.link_id,result.fingerprint,result.snapshot);
+      } else if(code==='CHECK_REVIEW_REQUIRED') {
+        await saveSpeakingReviewSnapshot(db,j.link_id,result.reviewSnapshot||result.snapshot);
+      }
       await db.query("UPDATE speaking_independent.job SET status='done',result=$2,lease_until=NULL,updated_at=now() WHERE id=$1",[j.id,JSON.stringify({status})]);
       await enqueueSpeakingProgress(db,'speaking_independent',j.work_unit_id);
       return {status};
@@ -349,7 +408,7 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
   }
   function workerService(job) {
     const complete=r=>checkComplete(job,r);
-    const failWorker=r=>failJob(job,r.errorCode);
+    const failWorker=r=>failJob(job,r.errorCode,r.reviewSnapshot);
     const completeAnalysis=async r=>{
       const c=await catalog(job.u);
       if(c.digest!==r.catalogDigest||!Array.isArray(r.matches)||r.matches.length>80) fail('DOCTOR_RESULT_INVALID','Danh mục hoặc kết quả phân tích không hợp lệ.');
@@ -369,6 +428,7 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
       getDoctorCatalog:()=>catalog(job.u),getPracticeDoctorCatalog:()=>catalog(job.u),
       recordDoctorEvent:r=>mutateJob(job,db=>recordEvent(db,job.u,r)),
       completeDoctorJob:completeAnalysis,completePracticeAnalysisJob:completeAnalysis,
+      getReviewConversation:()=>job.review_captured_at?readSpeakingReviewSnapshot(pool,job.link_id,job.fingerprint):null,
       getAcceptedConversation:({kind,linkId,fingerprint})=>readConversationSnapshot(pool,'speaking_independent',kind,linkId,fingerprint)};
   }
   async function teacherReceipt(receiptId,headers) {
@@ -393,5 +453,6 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
   }
   return {classes,roster,resolveIdentity,startSelected,open,finish,listDoctor,teacherReceipt,claimJob,workerService,failJob,
     requestCheck:i=>request(i,{...i,kind:'main'}),requestPracticeCheck:i=>request(i,{...i,kind:'practice'}),
+    requestReviewRetry,purgeReviewSnapshots:()=>purgeSpeakingReviewSnapshots(pool),
     pool,context,grant,links,queue,mutateJob,progressDocsEnabled};
 }

@@ -28,13 +28,16 @@ export function speakingFingerprint(messages) {
 function intermediateCompletion(messages,quote,index) {
   const scoped=/(?:bước|phần|part)\s*(?:\d+|một|hai|ba|bốn|năm|đầu)|(?:\d+|một|hai|ba|bốn|năm)\s*(?:bước|phần|điểm|câu)/iu.test(quote);
   const whole=/(?:hoàn\s*(?:thành|tất)|xong).{0,35}(?:toàn bộ|tất cả)\s*(?:bài|buổi)|(?:hoàn\s*(?:thành|tất)|xong)\s*(?:bài luyện|bài tập|buổi học|buổi luyện)/iu.test(quote);
-  if(!scoped||whole)return false;
+  const namedOriginStage=/(?:phần|part)\s+(?:the\s+)?origin\s+story\b/iu.test(quote);
+  if((!scoped&&!namedOriginStage)||whole)return false;
   const text=messages[index]?.text||'',offset=text.indexOf(quote),claim=quote.search(candidate);
   const tailOffset=Math.max(0,offset)+Math.max(0,claim)+4;
   const ownTail=text.slice(tailOffset);
   const tail=[ownTail,...messages.slice(index+1,index+3).filter(m=>m.role==='assistant').map(m=>m.text)].join('\n\n');
   const tasks=/(?:bây giờ|tiếp theo|chuyển sang|sang bước).{0,100}?(?:bước\s*\d|phần\s*\d|part\s*[13])|(?:^|\n)\s*#{0,6}\s*\*{0,2}(?:bước|phần|part)\s*\d[^\n]{0,180}(?:thực hành|luyện|practice|fluency|part\s*[13])|hãy\s+(?:ghép|nói lại|trả lời)[^\n]{0,150}(?:toàn bộ|hoàn chỉnh|từ đầu đến cuối)/gimu;
-  for(const task of tail.matchAll(tasks)){
+  const namedStageTasks=/(?:bây giờ|tiếp theo)[,\s:]+hãy\s+(?:luyện\s+nói|tự\s+nói|nói\s+lại|ghép|trả\s+lời|viết)\b/gimu;
+  const nextTasks=namedOriginStage ? [...tail.matchAll(tasks),...tail.matchAll(namedStageTasks)] : tail.matchAll(tasks);
+  for(const task of nextTasks){
     // Mục tổng kết thuật lại phần ĐÃ làm không phải bài mới. Chỉ bỏ qua tiêu đề
     // có kết quả quá khứ ngay sau nó trong chính tin này; câu hỏi/bước mới vẫn chặn.
     const headings=[...text.slice(0,tailOffset+Math.min(task.index,ownTail.length)).matchAll(/(?:^|\n)#{1,6}\s+([^\n]+)/g)];

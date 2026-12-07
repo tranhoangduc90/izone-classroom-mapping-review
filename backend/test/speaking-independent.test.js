@@ -7,6 +7,7 @@ import request from 'supertest';
 import { createIndependentSpeaking } from '../src/speaking-independent.js';
 import { createIndependentApp } from '../src/speaking-independent-server.js';
 import { runSpeakingCheckJob } from '../src/speaking-check-worker.js';
+import { checkObjectSubmission } from '../src/speaking-object-checker.js';
 import { runPracticeCheckJob,runPracticeAnalysisJob } from '../src/speaking-practice-worker.js';
 import { createIndependentDocuments,validateIndependentDocument,writeIndependentDocument } from '../src/speaking-independent-documents.js';
 import { planSpeakingCopyCta } from '../src/speaking-classroom-copies.js';
@@ -92,6 +93,7 @@ async function fixture({start=true,recommendations=[],unapproved=false,templates
   for(const name of ['202610250930_speaking_progress_docs.sql','202610250931_speaking_independent_progress_docs.sql'])
     await db.exec(await readFile(new URL('../ops/migrations/'+name,import.meta.url),'utf8'));
   await db.exec(`CREATE TABLE speaking_independent.conversation_snapshot(link_id uuid PRIMARY KEY,original_fingerprint text,fingerprint text,messages jsonb,source text DEFAULT 'accepted',recovery_job_id uuid)`);
+  await db.exec(await readFile(new URL('../ops/migrations/202612070003_speaking_review_snapshot.sql',import.meta.url),'utf8'));
   const query=async(sql,params)=>{const r=await db.query(sql,params);return {...r,rowCount:r.rowCount??r.rows.length};};
   const pool=nativePool||{query,async connect(){return {query,release(){}};}};
   let active=true;
@@ -865,6 +867,7 @@ test('Doctor serves the new prompt only for the matching published Docs delivery
   try {
     await f.db.exec(await readFile(new URL('../ops/migrations/202611300801_speaking_doctor_prompt_delivery.sql',import.meta.url),'utf8'));
     await f.db.exec(await readFile(new URL('../ops/migrations/202611301420_speaking_independent_doctor_prompt_delivery_read.sql',import.meta.url),'utf8'));
+    await f.db.exec(await readFile(new URL('../ops/migrations/202612070002_speaking_doctor_prompt_activation.sql',import.meta.url),'utf8'));
     const list=async()=>{
       const client=await f.pool.connect();
       try {
@@ -893,13 +896,16 @@ test('Doctor serves the new prompt only for the matching published Docs delivery
     assert.equal((await docs.verify({documentId:doc.documentId,document:doc})).status,'linked');
     assert.deepEqual(await list(),original);
     await f.pool.query(`INSERT INTO speaking_homework.doctor_prompt_delivery
-      (engine,course_id,course_work_id,class_id,assignment_code,content_version,prompt_version,published_at,eligible_from,publication_proof_sha256,urls)
-      VALUES('independent',$1,$2,1293,$3,$4,'v2','2026-11-30T11:00:00Z','2026-11-30T10:00:00Z',$5,$6)`,
+      (engine,course_id,course_work_id,class_id,assignment_code,content_version,prompt_version,published_at,eligible_from,publication_proof_sha256,urls,activated_at)
+      VALUES('independent',$1,$2,1293,$3,$4,'v2','2026-11-30T11:00:00Z','2026-11-30T10:00:00Z',$5,$6,'2026-12-07T11:00:00Z')`,
     [courseId,courseWorkId,code,template.digest,'c'.repeat(64),JSON.stringify({[exercise(1)]:newLink})]);
     // An older web unit that later gets a document keeps its original version.
     await f.pool.query("UPDATE speaking_independent.work_unit SET created_at='2026-11-30T10:59:00Z' WHERE id=$1",[f.session.workUnitId]);
     assert.deepEqual(await list(),original);
     await f.pool.query("UPDATE speaking_independent.work_unit SET created_at='2026-11-30T11:01:00Z' WHERE id=$1",[f.session.workUnitId]);
+    // Registration was late: this session was already able to open v1 after publication.
+    assert.deepEqual(await list(),original);
+    await f.pool.query("UPDATE speaking_independent.work_unit SET created_at='2026-12-07T11:00:01Z' WHERE id=$1",[f.session.workUnitId]);
     const updated=await list();
     assert.equal(updated.needed[0].exercise_url,newLink);
     assert.equal(updated.needed[0].prompt_version,'v2');
@@ -910,10 +916,175 @@ test('Doctor serves the new prompt only for the matching published Docs delivery
     await f.pool.query('UPDATE speaking_homework.doctor_prompt_delivery SET content_version=$1',['b'.repeat(64)]);
     assert.deepEqual(await list(),original);
     await f.pool.query('UPDATE speaking_homework.doctor_prompt_delivery SET content_version=$1',[template.digest]);
+    // Previously registered v2 rows keep their established historical selection.
+    await f.pool.query('UPDATE speaking_homework.doctor_prompt_delivery SET activated_at=NULL');
+    await f.pool.query("UPDATE speaking_independent.work_unit SET created_at='2026-11-30T11:01:00Z' WHERE id=$1",[f.session.workUnitId]);
+    assert.deepEqual(await list(),updated);
     await f.pool.query("UPDATE speaking_independent.source_assignment SET state='DELETED' WHERE course_work_id=$1",[courseWorkId]);
     assert.deepEqual(await list(),original);
     assert.equal((await f.pool.query('SELECT count(*)::int n FROM speaking_independent.receipt')).rows[0].n,0);
   } finally {
     await f.db.close();
   }
+});
+
+test('inconsistent object intro evidence is visible for review through SQL, open and Docs', async () => {
+  const f = await fixture({ templates: [{ ...template, requiredPracticeCount: 0,
+    parts: [
+      { part_key: 'object_intro', min_questions: 2 },
+      { part_key: 'object_description', min_questions: 1 },
+    ] }] });
+  try {
+    const unitId = f.session.workUnitId;
+    const documentId = 'object-intro-review-doc';
+    await f.pool.query("UPDATE speaking_independent.work_unit SET document_id=$2,tab_id='t.0' WHERE id=$1",
+      [unitId, documentId]);
+    const submitted = await f.service.requestCheck({ ...f.identity, part: 'object_intro', rawUrl: url(819) });
+    const job = await f.service.claimJob();
+    assert.equal(job.link_id, submitted.id);
+    const messages = [
+      { role: 'assistant', text: 'Hãy kể tên, nguồn gốc, lý do và ghép thành đoạn mở bài.' },
+      { role: 'user', text: 'Bố tặng tôi chiếc đồng hồ màu đen để chúc mừng tôi tốt nghiệp.' },
+      { role: 'assistant', text: 'Bạn đã nêu rõ món đồ, nguồn gốc và lý do trong đoạn mở bài.' },
+    ];
+    const evidence = ['identity', 'origin', 'reason', 'combined'].map(stage => ({
+      stage, questionMessage: 1, questionText: messages[0].text,
+      answerMessage: 2, answerQuote: messages[1].text, feedbackMessage: 3,
+    }));
+    let reads = 0;
+    const check = input => checkObjectSubmission(input, {
+      readShare: async () => ({ messages, source: 'fixture' }),
+      analyzeObject: async () => ({ confidence: 0.98, rounds: ++reads === 1 ? [{ evidence }] : [] }),
+      analyzeCompletion: async () => ({ completed: false, confidence: 1 }),
+    });
+    await runSpeakingCheckJob(f.service.workerService(job), job, check);
+    assert.equal(reads, 2);
+    const opened = await f.service.open(f.identity);
+    assert.equal(opened.links[0].check_code, 'CHECK_REVIEW_REQUIRED');
+    assert.equal(opened.links[0].retryable, true);
+    assert.equal(opened.links[0].evidence.countVerified, false);
+
+    let text = '', link = '', writes = 0;
+    const get = async () => ({ documentId, revisionId: 'revision-' + writes, tabs: [
+      { tabProperties: { tabId: 't.0' }, documentTab: { body: { content: [
+        { paragraph: { elements: [{ textRun: { content: code + '\n' } }] } },
+        { table: { tableRows: [
+          { tableCells: [{ content: [{ paragraph: { elements: [{ textRun:
+            { content: 'TÌNH TRẠNG NỘP BÀI SPEAKING\n' } }] } }] }] },
+          { tableCells: [{ content: [{ paragraph: { elements: [{ startIndex: 100,
+            endIndex: 101 + text.length, textRun: { content: text + '\n', textStyle: { link: { url: link } } } }] } }] }] },
+        ] } },
+      ] } } },
+    ] });
+    const writer = createSpeakingProgressDocsWorker({ pool: f.pool, schema: 'speaking_independent',
+      gateway: { get, async write(_id, body) {
+        writes++;
+        text = body.requests.find(item => item.insertText).insertText.text.trimEnd();
+        link = body.requests.find(item => item.updateTextStyle?.textStyle?.link)
+          .updateTextStyle.textStyle.link.url;
+        return { ok: true };
+      } },
+    });
+    await writer.once(unitId);
+    assert.match(text, /Mở bài tả vật: cần kiểm tra lại/);
+    assert.match(link, /teacher-progress\.html/);
+    assert.equal(writes, 1);
+    assert.equal((await f.service.open(f.identity)).docsProgress.status, 'verified');
+    assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM speaking_independent.receipt')).rows[0].n, 0);
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('a review snapshot is bound to its link, retries by request ID and expires without deleting the result',async()=>{
+  const f=await fixture();
+  try {
+    const app=createIndependentApp({service:f.service,teacher:createSpeakingTeacherProgress({pool:f.pool,source:f.source})});
+    const base='/api/speaking-homework-independent';
+    const submitted=await f.service.requestCheck({...f.identity,part:'reason_action',rawUrl:url(991)});
+    const job=await f.service.claimJob();
+    const {conversationSnapshot}=await import('../src/speaking-conversation-snapshot.js');
+    const snapshot=conversationSnapshot({messages:[
+      {role:'assistant',text:'Why do people keep journals?'},
+      {role:'user',text:'I use a journal to recall ideas I want to work on.'}
+    ]});
+    const adapter=f.service.workerService(job);
+    await adapter.completeCheck({fingerprint:snapshot.fingerprint,questionCount:1,
+      qualityPassed:false,checkCode:'CHECK_REVIEW_REQUIRED',reviewSnapshot:snapshot});
+    const site=await request(app).post(base+'/open').send(f.identity).expect(200);
+    assert.equal(site.body.links[0].check_code,'CHECK_REVIEW_REQUIRED');
+    assert.equal(JSON.stringify(site.body).includes(snapshot.messages[1].text),false);
+    const teacherPath=base+'/teacher/progress/units/'+f.session.workUnitId+'/review/'+submitted.id;
+    await request(app).get(teacherPath).expect(403);
+    const result=await request(app).get(teacherPath).set('Cookie','teacher=allowed').expect(200);
+    assert.equal(result.headers['cache-control'],'private, no-store');
+    assert.deepEqual(result.body.snapshot.messages,snapshot.messages);
+    const scope={linkId:submitted.id,requestId:exercise(992)};
+    await request(app).post(base+'/checks/retry').send({...f.identity,studentRef:exercise(99),...scope}).expect(403);
+    const retry=()=>request(app).post(base+'/checks/retry').send({...f.identity,...scope}).expect(202);
+    assert.equal((await retry()).body.check.id,submitted.id);
+    assert.equal((await retry()).body.check.id,submitted.id);
+    const replay=await f.service.claimJob();
+    assert.equal(replay.link_id,submitted.id);
+    assert.notEqual(replay.owner,job.owner);
+    assert.equal((await f.service.workerService(replay).getReviewConversation()).fingerprint,snapshot.fingerprint);
+    await assert.rejects(adapter.completeCheck({}),{code:'STALE_JOB'});
+    await f.service.workerService(replay).completeCheck({fingerprint:snapshot.fingerprint,questionCount:1,
+      qualityPassed:false,checkCode:'CHECK_REVIEW_REQUIRED',reviewSnapshot:snapshot});
+    assert.equal((await retry()).body.check.status,'rejected');
+    assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM speaking_independent.review_retry')).rows[0].n,1);
+    await f.pool.query("UPDATE speaking_independent.review_snapshot SET expires_at=statement_timestamp()-interval '1 second'");
+    const expired=await request(app).get(teacherPath).set('Cookie','teacher=allowed').expect(200);
+    assert.equal(expired.body.status,'expired');
+    assert.equal(expired.body.snapshot,undefined);
+    await f.service.purgeReviewSnapshots();
+    assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM speaking_independent.review_snapshot')).rows[0].n,0);
+    assert.equal((await request(app).post(base+'/open').send(f.identity).expect(200)).body.links[0].fingerprint,snapshot.fingerprint);
+    assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM speaking_independent.receipt')).rows[0].n,0);
+  } finally {await f.db.close();}
+});
+
+test('an image-only practice share asks for text without retrying the AI or claiming practice',async()=>{
+  const f=await fixture();
+  try {
+    const created=await f.service.requestPracticeCheck({...f.identity,slot:1,exerciseId:exercise(1),rawUrl:url(993)});
+    const job=await f.service.claimJob();
+    const check=await runPracticeCheckJob(f.service,job,{
+      readShare:async()=>{throw Object.assign(new Error('non-text'),{code:'SHARE_NON_TEXT_TURN'});},
+      analyze:async()=>assert.fail('No AI call for unreadable content')
+    });
+    assert.equal(check.status,'rejected');
+    const {practiceLinks:[link]}=await f.service.open(f.identity);
+    assert.equal(link.id,created.id);
+    assert.equal(link.check_code,'SHARE_NON_TEXT_TURN');
+    assert.match(link.evidence.checkMessage,/Share có chữ/);
+    assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM speaking_independent.review_snapshot')).rows[0].n,0);
+  } finally {await f.db.close();}
+});
+
+test('a resent Share reuses the verified result until its conversation changes',async()=>{
+  const f=await fixture();
+  try {
+    const {conversationSnapshot}=await import('../src/speaking-conversation-snapshot.js');
+    let current={messages:[{role:'user',text:'An initial answer about my favourite object.'}]};
+    let reads=0;
+    const service=createIndependentSpeaking({pool:f.pool,source:f.source,accessSecret:'fixture-secret-32-characters-long-only',
+      readShareForRevision:async()=>{reads++;return current;}});
+    const input={...f.identity,part:'reason_action',rawUrl:url(994)};
+    const first=await service.requestCheck(input);
+    const worker=service.workerService(await service.claimJob());
+    const {fingerprint}=conversationSnapshot(current);
+    await worker.completeCheck({fingerprint,questionCount:1,qualityPassed:false});
+    const same={...input,previousLinkId:first.id};
+    assert.deepEqual(await service.requestCheck(same),{id:first.id,status:'rejected'});
+    assert.equal(await service.claimJob(),null);
+    assert.equal(reads,1);
+    current={messages:[...current.messages,{role:'user',text:'A complete revision with a specific example.'}]};
+    const next=await service.requestCheck(same);
+    assert.notEqual(next.id,first.id);
+    assert.equal((await service.open(f.identity)).links[0].revision,2);
+    assert.equal((await f.pool.query("SELECT fingerprint FROM speaking_independent.link WHERE id=$1",[first.id])).rows[0].fingerprint,fingerprint);
+    await assert.rejects(service.requestCheck(same),{code:'CHECK_REVISION_CHANGED'});
+    assert.equal((await service.claimJob()).link_id,next.id);
+  } finally {await f.db.close();}
 });

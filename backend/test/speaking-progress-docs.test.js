@@ -65,3 +65,38 @@ test('Docs distinguish an exhausted technical check, active retry, and a complet
   assert.match(render({...review,status:'accepted'}).text,/Bổ trợ 1: đã xác nhận/);
   assert.match(render({...review,status:'rejected',check_job_status:'done',check_code:'CHECK_SERVICE_UNAVAILABLE'}).text,/Bổ trợ 1: cần kiểm tra lại/);
 });
+
+test('two existing one-line receipts verify on their own cards without a Docs write',()=>{
+  const finalText='Đã nộp bài thành công - giảng viên nhấn vào link này để xem chi tiết.';
+  const codes=['67-speaking-fixture','67-speaking-other'];
+  const records=codes.map((assignmentCode,index)=>({...row,assignment_code:assignmentCode,payload:progressPayload({
+    parts:[{part_key:'freestyle'}],links:[],requiredPracticeCount:0,
+    receiptId:`00000000-0000-4000-8000-00000000000${index+1}`,
+    assignmentCode,documentId:docId,independent:true
+  })}));
+  const cards=records.map((record,index)=>{
+    const [marker,status]=document(finalText,record.payload.link).tabs[0].documentTab.body.content;
+    marker.paragraph.elements[0].textRun.content=record.assignment_code+'\n';
+    const note={paragraph:{elements:[{textRun:{content:'Ghi chú của học viên '+(index+1)+'\n',
+      textStyle:{link:{url:'https://example.invalid/manual'}}}}]}};
+    return {table:{tableRows:[{tableCells:[{content:[marker,status,note]}]}]}};
+  });
+  const doc=document();
+  doc.tabs[0].documentTab.body.content=cards;
+  delete doc.revisionId;
+  const before=structuredClone(doc);
+  for(const record of records) {
+    const plan=planProgressWrite(doc,record);
+    assert.equal(plan.status,'already_current');
+    assert.deepEqual(plan.requests,[]);
+    assert.equal(verifyProgressWrite(doc,record),true);
+  }
+  assert.deepEqual(doc,before);
+  const wrong=structuredClone(doc);
+  wrong.revisionId='revision-2';
+  wrong.tabs[0].documentTab.body.content[0].table.tableRows[0].tableCells[0].content[1]
+    .table.tableRows[1].tableCells[0].content[0].paragraph.elements[0].textRun.textStyle.link.url=records[1].payload.link;
+  assert.throws(()=>planProgressWrite(wrong,records[0]),/DOC_MANUAL_CONFLICT/);
+  assert.equal(verifyProgressWrite(wrong,records[0]),false);
+  assert.equal(verifyProgressWrite(wrong,records[1]),true);
+});

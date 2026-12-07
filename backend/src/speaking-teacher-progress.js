@@ -1,4 +1,5 @@
 import { SpeakingHomeworkError } from './speaking-homework.js';
+import { readSpeakingReviewSnapshot } from './speaking-conversation-snapshot.js';
 
 const fail = (code, message, status = 403) => { throw new SpeakingHomeworkError(code, message, status); };
 
@@ -117,7 +118,8 @@ export function createSpeakingTeacherProgress({ pool, source, classroomTeacher }
       l.kind,l.part,l.slot,l.exercise_title,l.share_url,
       CASE WHEN review.required THEN 'rejected' ELSE l.status END AS status,
       l.question_count,CASE WHEN review.required THEN 'CHECK_REVIEW_REQUIRED' ELSE l.check_code END AS check_code,
-      l.checked_at,l.created_at,l.revision
+      l.id,l.checked_at,l.created_at,l.revision,l.review_captured_at,
+      l.review_captured_at+interval '7 days'>statement_timestamp() AS review_available
       FROM speaking_independent.link l
       CROSS JOIN LATERAL (SELECT EXISTS(SELECT 1 FROM speaking_independent.job j
         WHERE j.work_unit_id=l.work_unit_id AND j.link_id=l.id AND j.status='review'
@@ -133,10 +135,21 @@ export function createSpeakingTeacherProgress({ pool, source, classroomTeacher }
       '/edit?tab='+encodeURIComponent(unit.tab_id)}:{}),
     links: links.map(link => ({ kind: link.kind, part: link.part, slot: link.slot, title: link.exercise_title,
       url: link.share_url, status: link.status, questionCount: link.question_count, checkCode: link.check_code,
-      checkedAt: link.checked_at, savedAt: link.created_at, revision: link.revision })),
+      checkedAt: link.checked_at, savedAt: link.created_at, revision: link.revision,
+      linkId:link.id, reviewStatus:link.review_available?'available':link.review_captured_at?'expired':'unavailable' })),
     processing: jobs.map(job => ({ kind: job.kind, status: job.status })) };
   }
-  return { classes, students, detail, entry, classroomStudents:classroomTeacher?.students };
+  async function reviewEvidence({id,linkId},headers) {
+    await detail({id},headers);
+    const {rows:[link]}=await pool.query(`SELECT l.review_captured_at FROM speaking_independent.link l
+      JOIN speaking_independent.work_unit u ON u.id=l.work_unit_id
+      WHERE l.id=$1 AND u.id=$2 AND u.revoked_at IS NULL`,[linkId,id]);
+    if(!link) fail('TEACHER_WORK_NOT_FOUND','Không tìm thấy phần bài hoặc bạn chưa có quyền xem.',404);
+    if(!link.review_captured_at)return {status:'unavailable'};
+    const snapshot=await readSpeakingReviewSnapshot(pool,linkId);
+    return snapshot?{status:'available',snapshot}:{status:'expired'};
+  }
+  return { classes, students, detail, reviewEvidence, entry, classroomStudents:classroomTeacher?.students };
 }
 
 // Giao diện gọi đường đọc riêng; nguồn vẫn kiểm cookie/Google và quyền lớp ở mỗi lần đọc.
@@ -149,6 +162,10 @@ export function mountSpeakingTeacherProgress(router, { teacher, z }) {
     ['/teacher/progress/students', z.object({ assignmentCode: code, classCode: z.string().regex(/^[A-Za-z0-9_-]{2,32}$/) }).strict(), 'students'],
     ['/teacher/progress/units/:id', z.object({ id: z.string().regex(/^(legacy_)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i) }).strict(), 'detail']
   ];
+  if(teacher.reviewEvidence) routes.push([
+    '/teacher/progress/units/:id/review/:linkId',
+    z.object({id:z.string().uuid(),linkId:z.string().uuid()}).strict(),'reviewEvidence'
+  ]);
   if(teacher.classroomStudents) {
     const classroomScope=z.object({assignmentCode:code,courseId:z.string().regex(/^[1-9][0-9]{0,31}$/),
       courseWorkId:z.string().regex(/^[1-9][0-9]{0,31}$/)}).strict();
@@ -157,7 +174,7 @@ export function mountSpeakingTeacherProgress(router, { teacher, z }) {
   for (const [path, schema, method] of routes) router.get(path, async (req, res, next) => {
     try {
       res.set('Cache-Control', 'private, no-store');
-      const input = schema.parse(method === 'detail' ? req.params : req.query);
+      const input = schema.parse(method === 'detail' || method === 'reviewEvidence' ? req.params : req.query);
       res.json({ ok: true, ...(await teacher[method](input, headers(req))) });
     } catch (error) { next(error); }
   });
