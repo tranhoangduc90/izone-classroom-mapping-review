@@ -28,7 +28,7 @@ const credential='x'.repeat(100);
 const scope={documentId:target.documentId,assignmentCode,version};
 const prefix='/api/speaking-homework-independent';
 
-async function fixture(t,erpIdentity=null,{multi=false}={}) {
+async function fixture(t,erpIdentity=null,{multi=false,initialTemplate=actualTemplate}={}) {
   const db=new PGlite();
   t.after(()=>db.close());
   await db.exec("CREATE SCHEMA mapping; CREATE SCHEMA speaking_homework; CREATE ROLE speaking_homework_api; " +
@@ -55,10 +55,10 @@ async function fixture(t,erpIdentity=null,{multi=false}={}) {
   const copyBoundary=createSpeakingClassroomCopyBoundary(pool);
   await query('INSERT INTO speaking_independent.classroom_assignment VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[
     target.courseId,target.courseWorkId,assignmentCode,'DEV K56','Speaking ở lớp DEV','fixture-template',
-    '2026-12-05T10:00:00Z',JSON.stringify(actualTemplate),version,
+    '2026-12-05T10:00:00Z',JSON.stringify(initialTemplate),version,
   ]);
   await copyBoundary.reserveVerifiedCopy({...target,erpIdentity,studentName:'Học viên QA'},version);
-  const state={ templates:new Map([[assignmentCode,actualTemplate]]),now:Date.parse('2026-12-05T12:00:00Z'),calls:0,active:true,url,erpIdentity };
+  const state={ templates:new Map([[assignmentCode,initialTemplate]]),now:Date.parse('2026-12-05T12:00:00Z'),calls:0,active:true,url,erpIdentity };
   const catalogue={context:async()=>({template:{...actualTemplate,title:'Phiên bản danh mục mới',digest:'b'.repeat(64)},exercises:[]})};
   const registry={ async verifyRegisteredCopy(input,{includeDocument=false}={}) {
     state.calls++;
@@ -98,7 +98,7 @@ async function fixture(t,erpIdentity=null,{multi=false}={}) {
   const teacher=createSpeakingTeacherProgress({pool,source:catalogue,classroomTeacher});
   const service=createIndependentSpeaking({pool,source:catalogue,accessSecret:secret,classroomEntry,classroomTeacher});
   const http=createIndependentApp({service,classroomEntry,teacher});
-  return {pool,state,events,registry,copyBoundary,service,post:path=>request(http).post(prefix+path),get:path=>request(http).get(prefix+path)};
+  return {pool,state,events,registry,copyBoundary,service,asRuntime:()=>db.exec('SET ROLE speaking_independent_api'),post:path=>request(http).post(prefix+path),get:path=>request(http).get(prefix+path)};
 }
 
 test('Speaking opens the pinned Homework through the verified Docs and a single-use Google challenge',async t=>{
@@ -294,11 +294,12 @@ test('Speaking teacher portal is limited to the managed class and exact Coursewo
 });
 
 test('same-tab cards keep independent sessions, draft and receipts through lost replies and repeat scans',async t=>{
-  const {pool,state,registry,copyBoundary,post,get,service}=await fixture(t,null,{multi:true});
+  const initialTemplate={...actualTemplate,parts:[{part_key:'example',min_questions:0}]};
+  const {pool,state,registry,copyBoundary,post,get,service,asRuntime}=await fixture(t,null,{multi:true,initialTemplate});
   const otherCode='67-speaking-cach_lam_mot_viec';
   const otherVersion='d'.repeat(64);
   const otherScope={...scope,assignmentCode:otherCode,version:otherVersion};
-  const second={...actualTemplate,lesson:7,title:'Bài Speaking thứ hai',assignmentCode:otherCode,digest:otherVersion};
+  const second={...initialTemplate,lesson:7,title:'Bài Speaking thứ hai',assignmentCode:otherCode,digest:otherVersion};
   state.templates.set(otherCode,second);
   await pool.query('INSERT INTO speaking_independent.classroom_assignment VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[
     target.courseId,target.courseWorkId,otherCode,'DEV K56','Speaking ở lớp DEV','fixture-template',
@@ -377,6 +378,11 @@ test('same-tab cards keep independent sessions, draft and receipts through lost 
   assert.equal(batchCount,2);
   assert.equal(Number((await pool.query('SELECT count(*) FROM speaking_independent.classroom_copy')).rows[0].count),2);
 
+  await asRuntime();
+  assert.equal((await pool.query('SELECT current_user')).rows[0].current_user,'speaking_independent_api');
+  await assert.rejects(pool.query('UPDATE speaking_independent.classroom_copy SET google_user_id=google_user_id'),
+    {code:'42501'});
+
   async function challenge(s) {
     return (await post('/classroom-entry/challenge').send(s).expect(200)).body.nonce;
   }
@@ -397,6 +403,38 @@ test('same-tab cards keep independent sessions, draft and receipts through lost 
   const first=await openCard(scope);
   const secondSession=await openCard(otherScope);
   assert.notEqual(first.session.workUnitId,secondSession.session.workUnitId);
+  assert.equal(first.session.studentRef,secondSession.session.studentRef);
+  const draftLinks=new Map();
+  for(const [index,{session,identity}] of [first,secondSession].entries()) {
+    const {body:{check}}=await post('/checks/request').send({
+      ...identity,part:'example',url:'https://chatgpt.com/share/native-speaking-fixture-'+index,
+    }).expect(202);
+    draftLinks.set(session.workUnitId,check.id);
+  }
+  for(const [cardScope,{session}] of [[otherScope,secondSession],[scope,first]]) {
+    const reopened=await openCard(cardScope);
+    assert.equal(reopened.session.workUnitId,session.workUnitId);
+    assert.equal(reopened.session.studentRef,session.studentRef);
+    const {body:opened}=await post('/open').send(reopened.identity).expect(200);
+    assert.equal(opened.status,'draft');
+    assert.deepEqual(opened.links.map(link=>link.linkId),[draftLinks.get(session.workUnitId)]);
+  }
+  account(await challenge(otherScope));
+  state.account.sub='100000000000000000002';
+  await post('/classroom-entry/login').send({...otherScope,credential}).expect(401);
+  account(await challenge(otherScope));
+  const savedLink=links.get(otherCode);
+  links.delete(otherCode);
+  redraw();
+  state.document.tabs[0].documentTab.body.content.push({
+    paragraph:{elements:[{textRun:{content:'Link ngoài nút\n',textStyle:savedLink}}]},
+  });
+  await post('/classroom-entry/login').send({...otherScope,credential}).expect(403);
+  await post('/open').send(secondSession.identity).expect(403);
+  await post('/open').send(first.identity).expect(200);
+  links.set(otherCode,savedLink);
+  redraw();
+
   const finish=async identity=>(await post('/finish').send(identity).expect(200)).body.receipt.id;
   const firstReceipt=await finish(first.identity);
   assert.equal(await finish(first.identity),firstReceipt);
