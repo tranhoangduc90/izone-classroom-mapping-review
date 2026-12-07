@@ -14,9 +14,9 @@ export function withSpeakingEvidenceDiagnostics(observe, action) {
   return evidenceDiagnostics.run(observe, action);
 }
 
-export function speakingEvidenceFailure(code, {field, reason, entryIndex, messagePosition}, repairHint) {
+export function speakingEvidenceFailure(code, {field, reason, entryIndex, messagePosition, declaredPosition, declaredPositionType}, repairHint) {
   const error = failure(code);
-  error.evidenceDiagnostic = {field, reason, entryIndex, messagePosition};
+  error.evidenceDiagnostic = {field, reason, entryIndex, messagePosition, declaredPosition, declaredPositionType};
   error.evidenceRepairHint = repairHint;
   return error;
 }
@@ -70,7 +70,9 @@ function bindReferences(value,catalog,requireReferences,path=[],bound=[]){
         const description=Number.isSafeInteger(proposedPosition)&&proposedPosition>0
           ? 'tin '+proposedPosition : 'một vị trí không hợp lệ';
         const error=speakingEvidenceFailure('AI_EVIDENCE_MESSAGE_MISMATCH',
-          {field,reason:'reference_message_mismatch',entryIndex,messagePosition:entry.message},
+          {field,reason:'reference_message_mismatch',entryIndex,messagePosition:entry.message,
+            declaredPosition:Number.isSafeInteger(proposedPosition)?proposedPosition:undefined,
+            declaredPositionType:typeof proposedPosition},
           field+' trỏ tới tin '+entry.message+' nhưng '+positionField+' chỉ '+description
           +'. Chọn lại cặp cho đúng vai và thứ tự, không dùng lại cặp sai. Giữ các dẫn chứng đã khớp.');
         error.boundReferences=bound.slice();
