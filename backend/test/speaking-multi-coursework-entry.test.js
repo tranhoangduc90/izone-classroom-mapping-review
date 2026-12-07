@@ -5,6 +5,11 @@ import { PGlite } from '@electric-sql/pglite';
 import { createMultiCourseworkEntry } from '../src/speaking-multi-coursework-entry.js';
 import { planSpeakingStatusWrite, speakingStatusCell } from '../src/speaking-independent-status.js';
 
+import request from 'supertest';
+import { createIndependentDocuments } from '../src/speaking-independent-documents.js';
+import { createIndependentSpeaking } from '../src/speaking-independent.js';
+import { createIndependentApp } from '../src/speaking-independent-server.js';
+
 const codes=['67-speaking-example-a','67-speaking-example-b'];
 const receipt='eb5dc909-d6b1-42b0-8550-47dcb6e836be';
 const docId='example-doc';
@@ -99,4 +104,97 @@ test('linked Speaking entry resumes with read-only access to the verified copy r
  } finally {
   await db.close();
  }
+});
+
+test('legacy links create, isolate and reopen both drafts under runtime grants',async t=>{
+ const db=new PGlite();
+ t.after(()=>db.close());
+ await db.exec(`CREATE SCHEMA speaking_homework;
+   CREATE ROLE speaking_homework_api;
+   CREATE TABLE speaking_homework.assignment_template (
+      page_path text CONSTRAINT assignment_template_page_path_check CHECK(page_path='lesson-6.html')
+   );
+   CREATE TABLE speaking_homework.conversation_claim (
+      assignment_id uuid NOT NULL,
+      source_kind text CONSTRAINT conversation_claim_source_kind_check CHECK(source_kind='homework')
+   )`);
+ async function sqlFile(path) {
+  await db.exec(await readFile(new URL('../ops/'+path,import.meta.url),'utf8'));
+ }
+ await sqlFile('migrations/202610080530_speaking_independent_intake.sql');
+ await sqlFile('speaking/multi-coursework-copy.sql');
+ const versions=new Map(codes.map((code,index)=>[code,(index?'b':'a').repeat(64)]));
+ for(const code of codes) {
+  await db.query(`INSERT INTO speaking_independent.multi_coursework_copy
+    (document_id,assignment_code,tab_id,course_id,course_work_id,submission_id,google_user_id,
+     student_ref,class_id,class_code,template_digest,entry_url,verified_at)
+    VALUES ($1,$2,$3,'course',$2,'button-proof','verified-google',$4,11,'QA67',$5,$6,now())`,
+    [docId,code,tab,owner,versions.get(code),href(code)]);
+ }
+ await db.exec(`GRANT SELECT ON speaking_independent.multi_coursework_copy TO speaking_independent_api;
+   SET ROLE speaking_independent_api`);
+ assert.equal((await db.query('SELECT current_user')).rows[0].current_user,'speaking_independent_api');
+ await assert.rejects(db.query('UPDATE speaking_independent.multi_coursework_copy SET verified_at=NULL'),{code:'42501'});
+
+ const query=db.query.bind(db);
+ const pool={query,connect:async()=>({query,release(){}})};
+ const source={context:async({assignmentCode})=>({
+  member:{name:'QA learner',student_ref:owner,google_user_id:'verified-google'},
+  scope:{course_id:'course',class_id:11},
+  template:{assignmentCode,digest:versions.get(assignmentCode),assignmentStatus:'open',
+   parts:[{part_key:'example',min_questions:1}]},
+ })};
+ let detached=false, reverse=false;
+ const gateway={get:async()=> {
+  const cards=[card(codes[0],10),card(codes[1],250,detached?null:href(codes[1]))];
+  if(reverse) cards.reverse();
+  if(detached) cards.push(...cell('Link ngoài nút\n',500,href(codes[1])).content);
+  return document(cards);
+ }};
+ const accessSecret='legacy-speaking-fixture-only-secret';
+ const documents=createIndependentDocuments({pool,source,gateway,accessSecret,multiCourseworkEnabled:true});
+ const service=createIndependentSpeaking({pool,source,documents,accessSecret,progressDocsEnabled:false});
+ const app=createIndependentApp({service,documents});
+ const post=(path,body)=>request(app).post('/api/speaking-homework-independent'+path).send(body);
+ const input=assignmentCode=>({documentId:docId,assignmentCode,classCode:'QA67'});
+ const start=(code,studentRef=owner)=>post('/session/start-selected',{...input(code),studentRef,identityConfirmed:true});
+ async function openCard(code) {
+  const {body:{assignment}}=await post('/assignment/open',input(code)).expect(200);
+  assert.equal(assignment.assignmentCode,code);
+  assert.equal(assignment.digest,versions.get(code));
+  assert.equal(assignment.selectedStudentRef,owner);
+  const {body:{session}}=await start(code).expect(200);
+  assert.equal(session.studentRef,owner);
+  assert.equal(session.documentId,docId);
+  const identity={studentRef:session.studentRef,accessToken:session.accessToken};
+  const {body:opened}=await post('/open',identity).expect(200);
+  assert.equal(opened.status,'draft');
+  assert.equal(opened.workUnitId,session.workUnitId);
+  return {identity,opened};
+ }
+ const drafts=[];
+ for(const [index,code] of codes.entries()) {
+  const {identity,opened}=await openCard(code);
+  assert.deepEqual(opened.links,[]);
+  const {body:{check}}=await post('/checks/request',{
+   ...identity,part:'example',url:'https://chatgpt.com/share/fixture-speaking-'+index,
+  }).expect(202);
+  drafts.push({code,id:opened.workUnitId,linkId:check.id});
+ }
+ assert.notEqual(drafts[0].id,drafts[1].id);
+ reverse=true;
+ for(const {code,id,linkId} of [...drafts].reverse()) {
+  const {opened}=await openCard(code);
+  assert.equal(opened.workUnitId,id);
+  assert.deepEqual(opened.links.map(link=>link.linkId),[linkId]);
+ }
+ assert.equal((await start(codes[1],other)).body.error,'DOCUMENT_PROFILE_MISMATCH');
+ detached=true;
+ assert.equal((await post('/assignment/open',input(codes[1]))).body.error,'SOURCE_CONFLICT');
+ assert.equal((await start(codes[1])).body.error,'SOURCE_CONFLICT');
+ await openCard(codes[0]);
+ const {rows}=await query(`SELECT u.assignment_code,u.id,u.status,p.student_ref
+  FROM speaking_independent.work_unit u JOIN speaking_independent.profile p ON p.id=u.profile_id
+  ORDER BY u.assignment_code`);
+ assert.deepEqual(rows,drafts.map(({code,id})=>({assignment_code:code,id,status:'draft',student_ref:owner})));
 });
