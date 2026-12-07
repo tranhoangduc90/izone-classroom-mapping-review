@@ -1,5 +1,6 @@
 import { planSpeakingStatusWrite, verifySpeakingStatusWrite } from './speaking-independent-status.js';
 import {withTransaction} from './db.js';
+import { SHARE_NON_TEXT_TURN } from './speaking-share-reader.js';
 import {speakingCheckNeedsReview} from './speaking-check-retry.js';
 
 const schemas = new Set(['speaking_independent','speaking_homework']);
@@ -20,7 +21,7 @@ export function progressPayload({parts,links,requiredPracticeCount,receiptId,ass
   if(receiptId){url.searchParams.set('receipt',receiptId);if(independent)url.searchParams.set('system','independent');}
   else {url.searchParams.set('code',assignmentCode);url.searchParams.set('documentId',documentId);}
   const heading=receiptId?'Đã nộp bài thành công.':accepted===required.length?'Đã xác nhận đủ các phần — đang hoàn tất nộp bài.':`Đã xác nhận ${accepted}/${required.length} phần bắt buộc.`;
-  const lines=required.map(({title,link})=>`${title}: ${link?.status==='accepted'?'đã xác nhận'+(link.kind==='main'&&Number(link.question_count)>0?` ${link.question_count} ${['object_intro','object_description','object_function','object_what_if'].includes(link.part)?'lượt':'câu'}`:''):speakingCheckNeedsReview(link,{status:link?.check_job_status,attempts:link?.check_job_attempts})?'cần kiểm tra lại':link?.status==='pending'?'đang kiểm tra':link?.status==='rejected'?'chưa được công nhận':'chưa xác nhận'}.`);
+  const lines=required.map(({title,link})=>`${title}: ${link?.status==='accepted'?'đã xác nhận'+(link.kind==='main'&&Number(link.question_count)>0?` ${link.question_count} ${['object_intro','object_description','object_function','object_what_if'].includes(link.part)?'lượt':'câu'}`:''):speakingCheckNeedsReview(link,{status:link?.check_job_status,attempts:link?.check_job_attempts})?'cần kiểm tra lại':link?.check_code===SHARE_NON_TEXT_TURN?'cần link Share có chữ':link?.status==='pending'?'đang kiểm tra':link?.status==='rejected'?'chưa được công nhận':'chưa xác nhận'}.`);
   return {text:[heading,...lines,'Giảng viên nhấn vào đây để xem '+(receiptId?'kết quả.':'tiến độ.')].join('\n'),link:url.href,receiptId:receiptId||null};
 }
 
@@ -97,7 +98,7 @@ export function planProgressWrite(document,row) {
 }
 export function verifyProgressWrite(document,row) {
   checkProgressDocument(document,row);
-  return verifySpeakingStatusWrite({document,documentId:row.document_id,tabId:row.tab_id,assignmentCode:row.assignment_code,linkUrl:row.payload.link,expectedText:row.payload.text});
+  return verifySpeakingStatusWrite({document,documentId:row.document_id,tabId:row.tab_id,assignmentCode:row.assignment_code,linkUrl:row.payload.link,expectedText:row.payload.text,receiptId:row.payload.receiptId});
 }
 
 function checkProgressDocument(document,row){
@@ -137,7 +138,7 @@ export function createSpeakingProgressDocsWorker({pool,schema,gateway}) {
         if(!verifyProgressWrite(readback,current))throw new Error('DOC_READBACK_MISMATCH');
         await db.query(`UPDATE ${target} SET last_text=$2,last_link=$3,attempt_text=NULL,attempt_link=NULL,applied_sequence=$4,
           status=CASE WHEN sequence=$4 THEN 'verified' ELSE 'pending' END,error_code=NULL,attempts=0,available_at=now(),verified_at=now()
-          WHERE unit_id=$1`,[current.unit_id,current.payload.text,current.payload.link,current.sequence]);
+          WHERE unit_id=$1`,[current.unit_id,plan.verifiedText??current.payload.text,current.payload.link,current.sequence]);
         if(schema==='speaking_homework'&&current.payload.receiptId)await db.query("SELECT pg_notify('speaking_homework_write_doc_ready','')");
       }catch(error){
         const code=error.name==='TimeoutError'?'DOC_TIMEOUT':String(error.code||error.message||'DOC_RETRY').slice(0,90);

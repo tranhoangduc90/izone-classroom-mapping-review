@@ -74,10 +74,10 @@ export function speakingStatusCell(document,tabId,assignmentCode) {
 // Kết quả: batchUpdate có thể chạy một lần; khi đã ghi đúng thì trả no-op.
 export function planSpeakingStatusWrite({ document, documentId, tabId = 't.0', assignmentCode, receiptId, teacherBaseUrl, progress }) {
   if (document.documentId !== documentId) throw new Error('DOC_IDENTITY_MISMATCH');
+  if (progress) return planProgressCell(document,tabId,progress,assignmentCode);
   // A readable Doc can omit its revision when Google does not allow this caller to edit it.
   // Keep the real revision guard: Drive writer permissions alone do not prove Docs is writable.
   if (!document.revisionId) throw new Error('DOC_WRITE_UNAVAILABLE');
-  if (progress) return planProgressCell(document,tabId,progress,assignmentCode);
   if (!/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(receiptId)) throw new Error('RECEIPT_ID_INVALID');
   const teacherUrl = new URL(teacherBaseUrl);
   if (teacherUrl.protocol !== 'https:' || teacherUrl.origin !== 'https://tranhoangduc90.github.io'
@@ -112,11 +112,11 @@ export function planSpeakingStatusWrite({ document, documentId, tabId = 't.0', a
   };
 }
 
-export function verifySpeakingStatusWrite({ document, documentId, tabId = 't.0', assignmentCode, linkUrl, expectedText = STATUS_TEXT }) {
+export function verifySpeakingStatusWrite({ document, documentId, tabId = 't.0', assignmentCode, linkUrl, expectedText = STATUS_TEXT, receiptId }) {
   if (document.documentId !== documentId) return false;
   const cell = speakingStatusCell(document, tabId, assignmentCode);
   const text=cellText(cell),runs=cellRuns(cell);
-  return text === expectedText && linkedLabel(runs,text,linkUrl);
+  return (text === expectedText || hasLegacyReceipt(text, linkUrl, receiptId)) && linkedLabel(runs,text,linkUrl);
 }
 
 function linkedLabel(runs,text,url) {
@@ -130,19 +130,27 @@ function linkedLabel(runs,text,url) {
   return covered>=end;
 }
 
+function hasLegacyReceipt(text, link, receiptId) {
+  if (!receiptId || text!==STATUS_TEXT) return false;
+  const url=URL.parse(link);
+  const ids=url?.searchParams.getAll('receipt');
+  return ids?.length===1 && ids[0]===receiptId;
+}
+
 function planProgressCell(document,tabId,progress,assignmentCode) {
   const cell=speakingStatusCell(document,tabId,assignmentCode),runs=cellRuns(cell),existing=cellText(cell);
   const url=new URL(progress.link);
   if(url.origin!=='https://tranhoangduc90.github.io'||!/^\/izone-ai-team-pages\/speaking-homework\/teacher(?:-progress)?\.html$/.test(url.pathname))throw new Error('DOC_LINK_INVALID');
-  if(existing===progress.text&&linkedLabel(runs,existing,progress.link))return {requests:[],revisionId:document.revisionId,status:'already_current'};
+  if((existing===progress.text||hasLegacyReceipt(existing,progress.link,progress.receiptId))&&linkedLabel(runs,existing,progress.link))
+    return {requests:[],revisionId:document.revisionId,status:'already_current',verifiedText:existing};
+  if(!document.revisionId)throw new Error('DOC_WRITE_UNAVAILABLE');
   // Bootstrap only: an operator must first record the exact old text/link in server-owned metadata.
   const legacyStatus=progress.initialStatus&&/^(?:xong|đã hoàn thành đủ|https:\/\/chatgpt\.com\/share\/[a-f0-9-]{36})$/iu.test(existing);
   const oldLinks=[...new Set(runs.map(r=>r.link).filter(Boolean))].sort();
   const approvedInitial=legacyStatus&&JSON.stringify(oldLinks)===JSON.stringify(progress.lastLink?[progress.lastLink]:[]);
   const known=existing===progress.lastText&&(!existing||linkedLabel(runs,existing,progress.lastLink)||approvedInitial);
   const attempted=existing===progress.attemptText&&linkedLabel(runs,existing,progress.attemptLink);
-  const legacyFinal=progress.receiptId&&existing===STATUS_TEXT&&linkedLabel(runs,existing,progress.link);
-  if(!known&&!attempted&&!legacyFinal)throw new Error('DOC_MANUAL_CONFLICT');
+  if(!known&&!attempted)throw new Error('DOC_MANUAL_CONFLICT');
   const start=runs[0]?.start;
   if(!Number.isInteger(start))throw new Error('DOC_STATUS_PARAGRAPH_MISSING');
   const label='nhấn vào đây',index=progress.text.indexOf(label);
