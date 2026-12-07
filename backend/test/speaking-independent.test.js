@@ -866,6 +866,7 @@ test('Doctor serves the new prompt only for the matching published Docs delivery
   try {
     await f.db.exec(await readFile(new URL('../ops/migrations/202611300801_speaking_doctor_prompt_delivery.sql',import.meta.url),'utf8'));
     await f.db.exec(await readFile(new URL('../ops/migrations/202611301420_speaking_independent_doctor_prompt_delivery_read.sql',import.meta.url),'utf8'));
+    await f.db.exec(await readFile(new URL('../ops/migrations/202612070002_speaking_doctor_prompt_activation.sql',import.meta.url),'utf8'));
     const list=async()=>{
       const client=await f.pool.connect();
       try {
@@ -894,13 +895,16 @@ test('Doctor serves the new prompt only for the matching published Docs delivery
     assert.equal((await docs.verify({documentId:doc.documentId,document:doc})).status,'linked');
     assert.deepEqual(await list(),original);
     await f.pool.query(`INSERT INTO speaking_homework.doctor_prompt_delivery
-      (engine,course_id,course_work_id,class_id,assignment_code,content_version,prompt_version,published_at,eligible_from,publication_proof_sha256,urls)
-      VALUES('independent',$1,$2,1293,$3,$4,'v2','2026-11-30T11:00:00Z','2026-11-30T10:00:00Z',$5,$6)`,
+      (engine,course_id,course_work_id,class_id,assignment_code,content_version,prompt_version,published_at,eligible_from,publication_proof_sha256,urls,activated_at)
+      VALUES('independent',$1,$2,1293,$3,$4,'v2','2026-11-30T11:00:00Z','2026-11-30T10:00:00Z',$5,$6,'2026-12-07T11:00:00Z')`,
     [courseId,courseWorkId,code,template.digest,'c'.repeat(64),JSON.stringify({[exercise(1)]:newLink})]);
     // An older web unit that later gets a document keeps its original version.
     await f.pool.query("UPDATE speaking_independent.work_unit SET created_at='2026-11-30T10:59:00Z' WHERE id=$1",[f.session.workUnitId]);
     assert.deepEqual(await list(),original);
     await f.pool.query("UPDATE speaking_independent.work_unit SET created_at='2026-11-30T11:01:00Z' WHERE id=$1",[f.session.workUnitId]);
+    // Registration was late: this session was already able to open v1 after publication.
+    assert.deepEqual(await list(),original);
+    await f.pool.query("UPDATE speaking_independent.work_unit SET created_at='2026-12-07T11:00:01Z' WHERE id=$1",[f.session.workUnitId]);
     const updated=await list();
     assert.equal(updated.needed[0].exercise_url,newLink);
     assert.equal(updated.needed[0].prompt_version,'v2');
@@ -911,6 +915,10 @@ test('Doctor serves the new prompt only for the matching published Docs delivery
     await f.pool.query('UPDATE speaking_homework.doctor_prompt_delivery SET content_version=$1',['b'.repeat(64)]);
     assert.deepEqual(await list(),original);
     await f.pool.query('UPDATE speaking_homework.doctor_prompt_delivery SET content_version=$1',[template.digest]);
+    // Previously registered v2 rows keep their established historical selection.
+    await f.pool.query('UPDATE speaking_homework.doctor_prompt_delivery SET activated_at=NULL');
+    await f.pool.query("UPDATE speaking_independent.work_unit SET created_at='2026-11-30T11:01:00Z' WHERE id=$1",[f.session.workUnitId]);
+    assert.deepEqual(await list(),updated);
     await f.pool.query("UPDATE speaking_independent.source_assignment SET state='DELETED' WHERE course_work_id=$1",[courseWorkId]);
     assert.deepEqual(await list(),original);
     assert.equal((await f.pool.query('SELECT count(*)::int n FROM speaking_independent.receipt')).rows[0].n,0);
