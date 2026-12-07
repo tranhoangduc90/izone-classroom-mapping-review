@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { PGlite } from '@electric-sql/pglite';
 import { createMultiCourseworkEntry } from '../src/speaking-multi-coursework-entry.js';
 import { planSpeakingStatusWrite, speakingStatusCell } from '../src/speaking-independent-status.js';
 
@@ -33,7 +35,7 @@ test('one document with two Speaking receipts resolves and writes each status in
  const duplicated=document([card(codes[0],10),card(codes[0],250)]);
  assert.throws(()=>speakingStatusCell(duplicated,tab,codes[0]),/DOC_STATUS_CELL_AMBIGUOUS/);
 });
-function fixture({wrongGoogle=false,wrongLink=false}={}) {
+function fixture({wrongGoogle=false,wrongLink=false,copyDatabase}={}) {
  const row={document_id:docId,tab_id:tab,assignment_code:codes[0],student_ref:owner,course_id:'course',class_id:11,class_code:'QA67',
    google_user_id:'verified-google',submission_id:'button-proof',template_digest:'frozen-digest',entry_url:href(codes[0])};
  const template={digest:row.template_digest,assignmentStatus:'open',parts:[{part_key:'example'}]};
@@ -42,7 +44,9 @@ function fixture({wrongGoogle=false,wrongLink=false}={}) {
  const statements=[];
  const query=async(sql,params)=>{
   statements.push(sql);
-  if(sql.includes('multi_coursework_copy')) return {rows:params[1]===codes[0]?[row]:[]};
+  if(sql.includes('multi_coursework_copy')) {
+   return copyDatabase ? copyDatabase.query(sql,params) : {rows:params[1]===codes[0]?[row]:[]};
+  }
   if(sql.includes('document_binding')) return {rows:[prior]};
   if(/^BEGIN|^COMMIT|^ROLLBACK|pg_advisory_xact_lock/.test(sql))return {rows:[]};
   throw Error('Unexpected write: '+sql);
@@ -70,4 +74,29 @@ test('refuses another owner, class, detached button or changed approved account'
  await assert.rejects(fixture().entry.open({...input,classCode:'OTHER'}));
  await assert.rejects(fixture({wrongLink:true}).entry.open(input));
  await assert.rejects(fixture({wrongGoogle:true}).entry.open(input));
+});
+
+test('linked Speaking entry resumes with read-only access to the verified copy registry',async()=>{
+ const db=new PGlite();
+ try {
+  await db.exec('CREATE SCHEMA speaking_independent');
+  await db.exec(await readFile(new URL('../ops/speaking/multi-coursework-copy.sql',import.meta.url),'utf8'));
+  await db.query(`INSERT INTO speaking_independent.multi_coursework_copy
+    (document_id,assignment_code,tab_id,course_id,course_work_id,submission_id,google_user_id,
+     student_ref,class_id,class_code,template_digest,entry_url,verified_at)
+    VALUES ($1,$2,$3,'course','coursework','button-proof','verified-google',$4,11,'QA67','frozen-digest',$5,now())`,
+    [docId,codes[0],tab,owner,href(codes[0])]);
+  await db.exec(`CREATE ROLE speaking_entry_runtime;
+    GRANT USAGE ON SCHEMA speaking_independent TO speaking_entry_runtime;
+    GRANT SELECT ON speaking_independent.multi_coursework_copy TO speaking_entry_runtime;
+    SET ROLE speaking_entry_runtime`);
+
+  const {entry}=fixture({copyDatabase:db});
+  const input={documentId:docId,assignmentCode:codes[0],classCode:'QA67'};
+  assert.equal((await entry.open(input)).selectedStudentRef,owner);
+  assert.equal((await entry.start({...input,studentRef:owner})).workUnitId,'preserve-unit');
+  await assert.rejects(db.query('UPDATE speaking_independent.multi_coursework_copy SET verified_at=NULL'),{code:'42501'});
+ } finally {
+  await db.close();
+ }
 });
