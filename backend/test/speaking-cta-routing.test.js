@@ -25,7 +25,9 @@ const cases = [
   ['67-speaking-ta_vat_gioi_thieu_mieu_ta', 'lesson-13.html'],
   ['67-speaking-ta_vat_gioi_thieu_mieu_ta-clone', 'lesson-13.html'],
   ['67-speaking-ta_vat_mieu_ta_chuc_nang_what_if', 'lesson-14.html'],
-  ['67-speaking-ta_vat_mieu_ta_chuc_nang_what_if-clone', 'lesson-14.html']
+  ['67-speaking-ta_vat_mieu_ta_chuc_nang_what_if-clone', 'lesson-14.html'],
+  ['67-speaking-ta_nguoi', 'lesson-15.html'],
+  ['67-speaking-ta_nguoi-clone', 'lesson-15.html']
 ];
 const documentId = 'fixture doc 8 + unicode';
 const classCode = 'IC2304';

@@ -92,7 +92,7 @@ function hasWhiteCtaStyle(style) {
 
 export function speakingCopyUrl({ documentId, classCode, assignmentCode }) {
   // Mã bài quyết định trang; giữ Doc ID và lớp để mở đúng bản homework riêng.
-  const page = assignmentCode === '67-speaking-ta_nguoi'
+  const page = assignmentCode === '67-speaking-ta_nguoi' || assignmentCode === '67-speaking-ta_nguoi-clone'
     ? '/izone-ai-team-pages/speaking-homework/lesson-15.html'
     : assignmentCode === '67-speaking-ta_vat_mieu_ta_chuc_nang_what_if' || assignmentCode === '67-speaking-ta_vat_mieu_ta_chuc_nang_what_if-clone'
     ? '/izone-ai-team-pages/speaking-homework/lesson-14.html'
