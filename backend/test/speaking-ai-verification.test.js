@@ -320,3 +320,58 @@ test('a supported IELTS instruction starts a turn but a response to the next num
     });
   }
 });
+
+test('a reference bound to the wrong message identifies the conflicting positions for one repair', async t => {
+  const wrong = structuredClone(completed);
+  wrong[0].questionText = '@m4.s1';
+  const f = await fixture(t, [
+    { confidence: 0.95, completed: wrong },
+    { confidence: 0.95, completed },
+  ]);
+  const diagnostics = [];
+  const result = await withSpeakingEvidenceDiagnostics(d => diagnostics.push(d), f.run);
+  assert.equal(result.kind, 'pass');
+  assert.equal(f.calls.length, 2);
+  const repair = f.calls[1].prompt.split('SỬA PHẢN HỒI TRƯỚC:')[1];
+  assert.match(repair, /questionText.*tin 4.*questionMessage.*tin 1/);
+  assert.match(repair, /không dùng lại cặp/i);
+  assert.equal(diagnostics[0].code, 'AI_EVIDENCE_MESSAGE_MISMATCH');
+  assert.equal(diagnostics[0].messagePosition, 4);
+});
+
+test('repair cannot discard a previously bound reference while fixing another field', async t => {
+  const wrong = structuredClone(completed);
+  wrong[1].questionText = '@m1.s1';
+  const changed = structuredClone(completed);
+  changed[0].answers[0].quote = '@m2.s2';
+  const f = await fixture(t, [
+    { confidence: 0.95, completed: wrong },
+    { confidence: 0.95, completed: changed },
+  ]);
+  const outcome = await f.run();
+  assert.equal(outcome.kind, 'error');
+  assert.equal(outcome.errorCode, 'AI_EVIDENCE_REPAIR_CHANGED_VALID_REFERENCE');
+  assert.equal(f.calls.length, 2);
+});
+
+test('mismatched supplemental evidence cannot be rewritten as incomplete by dropping a bound question', async () => {
+  const chat = [
+    { role: 'assistant', text: 'What do you do on weekends?' },
+    { role: 'user', text: 'I like to stay active on weekends.' },
+    { role: 'assistant', text: 'Please give a concrete example.' },
+    { role: 'user', text: 'I go hiking on Saturdays to stay active.' },
+  ];
+  const responses = [
+    { confidence: 0.95, matched: true, completed: true, questionMessage: 1, questionText: '@m1.s1',
+      answerMessage: 2, answerQuote: '@m4.s1', feedbackMessage: 3, repeatMessage: 4, repeatQuote: '@m4.s1' },
+    { confidence: 0.95, matched: true, completed: false },
+  ];
+  let calls = 0;
+  const call = async (_url, options) => {
+    const prompt = JSON.parse(options.body).prompt;
+    return Response.json({ text: JSON.stringify(bindFixtureReferences(responses[calls++], prompt)) });
+  };
+  await assert.rejects(analyzePracticeConversation(chat, 'Luyện câu trả lời', call),
+    { code: 'AI_EVIDENCE_REPAIR_CHANGED_VALID_REFERENCE' });
+  assert.equal(calls, 2);
+});

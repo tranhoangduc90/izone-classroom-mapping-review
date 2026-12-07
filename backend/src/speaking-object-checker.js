@@ -22,7 +22,7 @@ const rules = {
 
 // Nhận hội thoại đúng phần tả vật; AI tìm dẫn chứng từng lượt, không làm bài hoặc tự cấp đạt.
 // Máy chủ kiểm lại trích dẫn/vai trò/thứ tự; lỗi AI trả chưa xác minh để có thể thử lại.
-async function analyzeObject(section, messages, { totalMs } = {}) {
+async function analyzeObject(section, messages, { totalMs, maxAttempts } = {}) {
   const transcript = messages.map((m, i) => `[${i + 1}] ${m.role === 'user' ? 'HỌC VIÊN' : 'CHATBOT'}: ${m.text}`).join('\n');
   const rule = rules[section];
   const options = {
@@ -37,7 +37,7 @@ async function analyzeObject(section, messages, { totalMs } = {}) {
     ].join('\n\n'), anh_minh_hoa: '' }), signal: AbortSignal.timeout(45_000)
   };
   const response = await fetchSpeakingEvidence(endpoint, options, {
-    messages, requireReferences:true, totalMs,
+    messages, requireReferences:true, totalMs, maxAttempts,
     validate: analysis => validateObjectAnalysis(section, messages, analysis)
   });
   return JSON.parse((await response.json()).text);
@@ -128,7 +128,7 @@ export async function checkObjectSubmission(input, dependencies = {}) {
     if (input.section === 'object_intro' && result.kind === 'blocked') {
       let confirmed = [];
       try {
-        const recheck = await analyze(input.section, messages, { totalMs: 22_000 });
+        const recheck = await analyze(input.section, messages, { totalMs: 22_000, maxAttempts: 1 });
         confirmed = validateObjectAnalysis(input.section, messages, recheck);
       } catch { /* An unavailable second reading leaves the first result unconfirmed. */ }
       const sameTurns = JSON.stringify(result.completedTurns) === JSON.stringify(confirmed);
