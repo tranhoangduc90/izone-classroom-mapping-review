@@ -46,7 +46,7 @@ function fixture() {
       owners:[{emailAddress:state.owner}]}),
   };
   const catalogue={
-    classroomMapping:async()=>({state:state.mapping,classId:'49621',classCode:'QA-MAPPED'}),
+    classroomMapping:async()=>({state:state.mapping,classId:'49621',classCode:'QA-MAPPED',assignmentCode:state.legacyCode||assignmentCode}),
     classroomMember:async input=>{
       assert.equal(input.email,'student@example.test');
       return state.member || {state:'review'};
@@ -125,6 +125,42 @@ test('internal Speaking registry pins digest per Coursework and keeps read-only 
   assert.ok(!('googleUserId' in copy.body.result));
   assert.ok(!('studentName' in copy.body.result));
   await post('/copy/check').send({...copyInput,version:'b'.repeat(64)}).expect(409);
+});
+
+test('A legacy registration cannot strand an already verified native copy or admit other copies',async t=>{
+  const pool=new PGlite();t.after(()=>pool.close());
+  await pool.exec('CREATE SCHEMA speaking_independent; CREATE ROLE speaking_independent_api; '+
+    'CREATE SCHEMA speaking_homework; CREATE TABLE speaking_homework.assignment_document(document_id text);');
+  for (const name of ['202612050001_speaking_classroom_registry.sql','202612050002_speaking_classroom_copy.sql',
+    '202612050005_speaking_classroom_erp_identity.sql'])
+    await pool.exec(await readFile(new URL('../ops/migrations/'+name,import.meta.url),'utf8'));
+  await pool.exec('ALTER TABLE speaking_independent.classroom_copy ADD COLUMN cta_verified_at timestamptz');
+  const {source,state,catalogue}=fixture();
+  const registry=createSpeakingClassroomRegistry({pool,source,catalogue});
+  state.mapping='mapped';
+  await registry.register(event);
+  const member={state:'mapped',classId:'49621',classCode:'QA-MAPPED',studentRef:'f58b1f67-c98a-4d12-8ca3-90b3f1744971'};
+  state.member=member;
+  await pool.query(`INSERT INTO speaking_independent.classroom_copy
+    (document_id,tab_id,course_id,course_work_id,assignment_code,submission_id,google_user_id,template_digest,
+     verified_revision,erp_class_id,erp_class_code,erp_student_ref,cta_verified_at)
+    VALUES($1,'t.0',$2,$3,$4,$5,$6,$7,'qa-revision',$8,$9,$10,now())`,
+  [documentId,courseId,courseWorkId,assignmentCode,submissionId,googleUserId,copyInput.version,
+    member.classId,member.classCode,member.studentRef]);
+  state.mapping='existing';
+  assert.deepEqual((await registry.verifyRegisteredCopy(copyInput)).erpIdentity,member);
+  await assert.rejects(registry.register(event),{code:'CLASSROOM_SPEAKING_EXISTING_SOURCE'});
+  await assert.rejects(registry.inspectCopy(copyInput),{code:'CLASSROOM_SPEAKING_EXISTING_SOURCE'});
+  for(const changed of [{documentId:'wrong-copy'},{submissionId:'wrong-submission'},{googleUserId:'100000000000000000002'}])
+    await assert.rejects(registry.verifyRegisteredCopy({...copyInput,...changed}),{code:'CLASSROOM_SPEAKING_EXISTING_SOURCE'});
+  state.owner='different@example.test';
+  await assert.rejects(registry.verifyRegisteredCopy(copyInput),{code:'CLASSROOM_COPY_OWNER_CHANGED'});
+  state.owner='student@example.test';
+  state.member={...member,studentRef:'e58b1f67-c98a-4d12-8ca3-90b3f1744971'};
+  await assert.rejects(registry.verifyRegisteredCopy(copyInput),{code:'CLASSROOM_ERP_REVIEW_REQUIRED'});
+  state.member=member;
+  state.legacyCode='67-speaking-other';
+  await assert.rejects(registry.verifyRegisteredCopy(copyInput),{code:'CLASSROOM_SPEAKING_EXISTING_SOURCE'});
 });
 
 test('Speaking mapped course keeps ambiguous and stale ERP identities in review',async()=>{
