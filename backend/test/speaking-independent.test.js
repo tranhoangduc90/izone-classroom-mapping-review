@@ -1090,6 +1090,28 @@ test('a resent Share reuses the verified result until its conversation changes',
   } finally {await f.db.close();}
 });
 
+test('a rejected Share from the previous checker revision can use the same link in the new checker',async()=>{
+  const f=await fixture();
+  try {
+    const current={messages:[{role:'user',text:'An initial draft for the same fixture Share.'}]};
+    const fingerprint=(await import('../src/speaking-conversation-snapshot.js')).conversationSnapshot(current).fingerprint;
+    const service=createIndependentSpeaking({pool:f.pool,source:f.source,accessSecret:'fixture-secret-32-characters-long-only',
+      readShareForRevision:async()=>assert.fail('An older checker revision must enter the new queue')});
+    const query={...f.identity,part:'reason_action',rawUrl:url(993)};
+    const previous=await service.requestCheck(query);
+    const worker=service.workerService(await service.claimJob());
+    await worker.completeCheck({fingerprint,questionCount:1,qualityPassed:false});
+    await f.pool.query("UPDATE speaking_independent.link SET evidence=jsonb_set(evidence,'{checkerRevision}',to_jsonb($2::text)) WHERE id=$1",
+      [previous.id,'speaking-20261207-review-v1']);
+    const currentRequest=await service.requestCheck({...query,previousLinkId:previous.id});
+    assert.notEqual(currentRequest.id,previous.id);
+    assert.equal((await service.claimJob()).link_id,currentRequest.id);
+    const {links:[link]}=await service.open(f.identity);
+    assert.equal(link.revision,2);
+    assert.equal(link.share_url,query.rawUrl);
+  } finally {await f.db.close();}
+});
+
 test('Chèn điểm giữa đi qua lưu link, kiểm lại, báo đúng bước thiếu và cấp một biên nhận', async () => {
   const f = await fixture({ templates: [{ ...template, title: 'Lesson 4 QA', lesson: 4,
     requiredPracticeCount: 0, parts: [{ part_key: 'insert_middle', min_questions: 3 }] }] });
