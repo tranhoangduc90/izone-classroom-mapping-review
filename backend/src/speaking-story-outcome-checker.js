@@ -21,6 +21,9 @@ async function analyzeStoryOutcome(messages) {
       'guided: chatbot cho Kết Quả và Bài Học; học viên tự nêu Cầu Nối Suy Ngẫm, sau đó tự ghép đoạn kết Kết Quả → Cầu Nối → Bài Học và nhận góp ý. semi_free: chatbot chỉ cho Kết Quả; học viên tự chọn Bài Học theo Realization/Skill/Value, rồi tự ghép cầu nối và đoạn kết, nhận góp ý. Với mỗi tình huống ghi reasonMessage/reasonQuote cho ý cầu nối (guided) hoặc bài học tự chọn (semi_free), answerMessage/answerQuote cho đoạn kết. Có thể cùng tin khi chatbot giao kết hợp; trích dẫn phải khác nhau.',
       'free_story: chatbot giao Part 2, học viên tự kể tóm tắt câu chuyện có Kết Quả Thực Tế và nhận phản hồi. free_ending: học viên tự tạo đoạn kết với bài học và cầu nối giải thích vì sao kết quả dẫn đến bài học, rồi nhận xét cuối. Không bắt đề phải giống ví dụ tin bất ngờ, đếm số câu cứng hoặc đủ cả ba hướng suy ngẫm trong một đoạn kết.',
       'Mỗi bước cần yêu cầu chatbot → câu thực hành học viên → phản hồi chatbot. Phản hồi có thể đồng thời giao bước tiếp theo. Không đếm prompt, mẫu chatbot, lời sẵn sàng hoặc câu hỏi chưa làm. Chấp nhận nỗ lực còn lỗi và tiếng Việt khi chatbot cho phép; chỉ xác minh đã luyện đúng kỹ năng.',
+      'Ghép kết cục, ý nghĩa và lý do với đúng câu chuyện đang luyện. Giữ riêng lượt học viên nêu lý do và lượt học viên trả lời hoàn chỉnh nếu rubric yêu cầu cả hai.',
+      'Lời khen cho phần diễn biến hoặc lời chatbot tự viết kết cục không chứng minh học viên đã làm phần kết. Kết cục ở một câu chuyện khác cũng không được tính.',
+    'Thêm context là sufficient khi hội thoại đọc được tới đúng điểm học viên dừng. Chỉ dùng insufficient khi bắt đầu giữa phần chữa bài hoặc có dấu cắt khiến không thể biết nguyên nhân thiếu bước. Hội thoại đầy đủ nhưng dừng trước một bước và hội thoại đọc được về bài khác đều là sufficient. Chỉ trả bước có bằng chứng thật.',
       'Chỉ trả JSON {"confidence":0.9,"completed":[{"stage":"guided_1","questionMessage":3,"questionText":"@m3.s1","reasonMessage":4,"reasonQuote":"@m4.s1","answerMessage":6,"answerQuote":"@m6.s1","feedbackMessage":7}]}. free_story/free_ending bỏ hai trường reason. Chỉ số tin từ 1; tối đa tám bước; thiếu bằng chứng thì bỏ bước; không bịa dẫn chứng.',
       transcript
     ].join('\n\n'), anh_minh_hoa: '' }), signal: AbortSignal.timeout(45_000)
@@ -72,6 +75,7 @@ export async function checkStoryOutcomeSubmission(input, dependencies = {}) {
     if (!Array.isArray(analysis?.completed) || !Number.isFinite(analysis.confidence) || analysis.confidence < 0.65 || analysis.confidence > 1) throw new Error('STORY_OUTCOME_UNCERTAIN');
     const completed = validateEvidence(messages, analysis.completed);
     const count = completed.length === stages.length ? 1 : 0;
+    if (count < (input.minimum || 1) && analysis.context === 'insufficient') throw new Error('SPEAKING_CONTEXT_INSUFFICIENT');
     standard = { kind: count >= (input.minimum || 1) ? 'pass' : 'blocked',
       title: count ? 'Đã kiểm tra hội thoại' : 'Cần hoàn thành thêm bài luyện',
       message: `Đã xác nhận ${completed.length}/8 bước Kết cục và ý nghĩa (ba có hướng dẫn, ba bán tự do và hai bước Part 2).`,

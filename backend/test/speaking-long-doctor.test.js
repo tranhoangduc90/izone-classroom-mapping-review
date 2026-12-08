@@ -24,7 +24,7 @@ test('Doctor recovers an invalid quote with a server-owned assistant excerpt',as
   const result=await analyzeDoctorConversation('practice',conversation,{exercises},'https://example.invalid',async(_url,options)=>{
     calls++;
     const prompt=JSON.parse(options.body).prompt;
-    const match={exerciseNumber:1,reason:'Habit needs present simple.'};
+    const match={exerciseNumber:1,learnerMessage:1,learnerQuote:'I am going there every day.',reason:'Habit needs present simple.'};
     const found=prompt.match(/\[(E[a-f0-9]{16}\.1)\] Use /);
     assert.ok(found);
     if(calls===1)match.evidenceQuote='Use present simple for a regular habit. '+('More feedback. '.repeat(20));
@@ -51,8 +51,18 @@ test('Doctor rejects a reference from another snapshot after one correction',asy
   await assert.rejects(analyzeDoctorConversation('practice',{messages:changed},catalog,'https://example.invalid',async()=>{
     attempts++;
     return Response.json({text:JSON.stringify({confidence:0.9,matches:[{
-      exerciseNumber:1,evidenceRef:priorRef,reason:'Present simple.',
+      exerciseNumber:1,evidenceRef:priorRef,learnerMessage:1,learnerQuote:'I am going there every day.',reason:'Present simple.',
     }]})});
   }),{message:'DOCTOR_AI_EVIDENCE_INVALID'});
   assert.equal(attempts,2);
+});
+
+test('Doctor does not use example corrections that precede the first learner turn',async()=>{
+  const conversation={messages:[
+    {role:'assistant',text:'Here is a sample. She often play chess → She often plays chess.'},
+    {role:'user',text:'I understand the example.'},
+  ]};
+  const result=await analyzeDoctorConversation('practice',conversation,{exercises:[{id:'verb',title:'Subject verb agreement'}]},
+    'https://example.invalid',async()=>{throw Error('MODEL_WITHOUT_EVIDENCE');});
+  assert.deepEqual(result,[]);
 });
