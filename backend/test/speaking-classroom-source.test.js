@@ -109,6 +109,11 @@ test('internal Speaking registry pins digest per Coursework and keeps read-only 
   const preflight=await post('/copy/check').send({...copyInput,sourceVersion,templateDocumentId,checkOnly:true}).expect(200);
   assert.equal(preflight.body.result.status,'eligible');
   assert.equal((await pool.query('SELECT count(*)::int n FROM speaking_independent.classroom_assignment')).rows[0].n,0);
+  state.mapping='mapped';
+  const blocked=await post('/assignment').send({...event,checkOnly:false}).expect(409);
+  assert.equal(blocked.body.error,'CLASSROOM_SPEAKING_USE_NAME_PICKER');
+  assert.equal((await pool.query('SELECT count(*)::int n FROM speaking_independent.classroom_assignment')).rows[0].n,0);
+  state.mapping='unmapped';
   const calls=await Promise.all([classroomRegistry.register(event),classroomRegistry.register(event)]);
   assert.equal(calls.filter(receipt=>receipt.created).length,1);
   assert.deepEqual(calls.map(receipt=>receipt.version),['a'.repeat(64),'a'.repeat(64)]);
@@ -125,6 +130,11 @@ test('internal Speaking registry pins digest per Coursework and keeps read-only 
   assert.ok(!('googleUserId' in copy.body.result));
   assert.ok(!('studentName' in copy.body.result));
   await post('/copy/check').send({...copyInput,version:'b'.repeat(64)}).expect(409);
+  state.mapping='mapped';
+  const blockedCopy=await post('/copy/check').send(copyInput).expect(409);
+  assert.equal(blockedCopy.body.error,'CLASSROOM_SPEAKING_USE_NAME_PICKER');
+  await assert.rejects(classroomRegistry.verifyRegisteredCopy(copyInput,{includeDocument:true,requireUnmapped:true}),
+    {code:'CLASSROOM_SPEAKING_USE_NAME_PICKER'});
 });
 
 test('A legacy registration cannot strand an already verified native copy or admit other copies',async t=>{
@@ -137,7 +147,6 @@ test('A legacy registration cannot strand an already verified native copy or adm
   await pool.exec('ALTER TABLE speaking_independent.classroom_copy ADD COLUMN cta_verified_at timestamptz');
   const {source,state,catalogue}=fixture();
   const registry=createSpeakingClassroomRegistry({pool,source,catalogue});
-  state.mapping='mapped';
   await registry.register(event);
   const member={state:'mapped',classId:'49621',classCode:'QA-MAPPED',studentRef:'f58b1f67-c98a-4d12-8ca3-90b3f1744971'};
   state.member=member;
@@ -149,6 +158,8 @@ test('A legacy registration cannot strand an already verified native copy or adm
     member.classId,member.classCode,member.studentRef]);
   state.mapping='existing';
   assert.deepEqual((await registry.verifyRegisteredCopy(copyInput)).erpIdentity,member);
+  await assert.rejects(registry.verifyRegisteredCopy(copyInput,{includeDocument:true,requireUnmapped:true}),
+    {code:'CLASSROOM_SPEAKING_EXISTING_SOURCE'});
   await assert.rejects(registry.register(event),{code:'CLASSROOM_SPEAKING_EXISTING_SOURCE'});
   await assert.rejects(registry.inspectCopy(copyInput),{code:'CLASSROOM_SPEAKING_EXISTING_SOURCE'});
   for(const changed of [{documentId:'wrong-copy'},{submissionId:'wrong-submission'},{googleUserId:'100000000000000000002'}])

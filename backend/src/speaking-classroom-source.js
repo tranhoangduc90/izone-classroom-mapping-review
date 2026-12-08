@@ -39,7 +39,7 @@ export function createSpeakingClassroomGoogle(credentials, call = fetch) {
 }
 
 export function createSpeakingClassroomSource({ google, documents, catalogue }) {
-  async function coursework({ courseId, courseWorkId, assignmentCode }, registeredMapping) {
+  async function coursework({ courseId, courseWorkId, assignmentCode }, {registeredMapping, requireUnmapped=false}={}) {
     if (!isId(courseId, googleId) || !isId(courseWorkId, googleId))
       fail('CLASSROOM_SOURCE_INVALID', 'Mã lớp hoặc Coursework chưa hợp lệ.', 400);
     let mapping=await catalogue.classroomMapping(courseId,courseWorkId);
@@ -48,6 +48,8 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
         fail('CLASSROOM_SPEAKING_EXISTING_SOURCE','Bài Classroom đã có đăng ký Speaking. Kiểm biên nhận qua đường đã phục vụ.');
       mapping=registeredMapping;
     }
+    if(requireUnmapped && mapping?.state==='mapped')
+      fail('CLASSROOM_SPEAKING_USE_NAME_PICKER','Lớp đã ghép ERP dùng bảng chọn lớp và tên để mở Speaking.');
     if(!['unmapped','mapped'].includes(mapping?.state))
       fail('CLASSROOM_ERP_REVIEW_REQUIRED','Lớp cần đối soát trước khi xác minh qua Classroom.');
     const [course, teacher, work] = await Promise.all([
@@ -90,9 +92,9 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
     return ids;
   }
 
-  async function inspect(input) {
+  async function inspect(input, options) {
     const { courseId, courseWorkId, assignmentCode, sourceVersion, templateDocumentId } = input;
-    const { course, work } = await coursework(input);
+    const { course, work } = await coursework(input,options);
     if (sourceVersion && work.updateTime !== sourceVersion)
       fail('CLASSROOM_COURSEWORK_CHANGED', 'Giáo viên vừa cập nhật Coursework. Lượt tiếp theo sẽ đọc lại mẫu.');
     const chosen = await selectDocument(materialIds(work), assignmentCode);
@@ -102,12 +104,12 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
       templateDocumentId, sourceVersion: work.updateTime };
   }
 
-  async function verifyCopy(input, assignment, {includeDocument=false,registeredMapping}={}) {
+  async function verifyCopy(input, assignment, {includeDocument=false,registeredMapping,requireUnmapped=false}={}) {
     const { courseId, courseWorkId, submissionId: submitted, googleUserId, documentId, assignmentCode } = input;
     if (!isId(submitted, submissionId) || !isId(googleUserId, googleId) || !isId(documentId, fileId))
       fail('CLASSROOM_COPY_INVALID', 'Mã bản nộp, người học hoặc Docs chưa hợp lệ.', 400);
     observeBinding(assignment, input);
-    const { course, work, mapping } = await coursework(input,registeredMapping);
+    const { course, work, mapping } = await coursework(input,{registeredMapping,requireUnmapped});
     const templates = materialIds(work);
     if (templates.includes(documentId) ||
         (work.assigneeMode === 'INDIVIDUAL_STUDENTS' && !work.individualStudentsOptions?.studentIds?.includes(googleUserId)))

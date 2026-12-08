@@ -26,7 +26,7 @@ export function createSpeakingClassroomRegistry({ pool, source, catalogue }) {
   }
 
   async function register(input) {
-    const verified = await source.inspect(input);
+    const verified = await source.inspect(input,{requireUnmapped:true});
     const current = await read(input);
     if (current) {
       assertTemplate(current, verified.templateDocumentId);
@@ -64,7 +64,7 @@ export function createSpeakingClassroomRegistry({ pool, source, catalogue }) {
           AND document_id=$5 AND submission_id=$6 AND google_user_id=$7
           AND cta_verified_at IS NOT NULL AND erp_student_ref IS NOT NULL`,
       [...key(input),input.version,input.documentId,input.submissionId,input.googleUserId]);
-      if(!copy) throw error;
+      if(!copy || options?.requireUnmapped) throw error;
       const registeredMapping={state:'mapped',classId:String(copy.erp_class_id),classCode:copy.erp_class_code};
       const verified=await source.verifyCopy(input,assignment,{...options,registeredMapping});
       if(!erpIdentityMatches(copy,verified))
@@ -80,7 +80,7 @@ export function createSpeakingClassroomRegistry({ pool, source, catalogue }) {
     const assignment = row ? published(input, row, false) : await register({ ...input, checkOnly: true });
     if (input.version !== assignment.version)
       throw new SpeakingHomeworkError('SPEAKING_VERSION_CHANGED', 'Phiên bản của bản sao không khớp đăng ký Speaking.');
-    const { documentId, tabId, revisionId } = await source.verifyCopy(input, assignment);
+    const { documentId, tabId, revisionId } = await source.verifyCopy(input, assignment,{requireUnmapped:true});
     return { documentId, tabId, revisionId, assignmentCode: assignment.assignmentCode, version: assignment.version, status: 'eligible' };
   }
 

@@ -105,7 +105,7 @@ export function createSpeakingClassroomCtaWriter({pool,copyBoundary,registry,gat
   }
 
   async function write(input) {
-    const {document,lesson,...copy}=await registry.verifyRegisteredCopy(input,{includeDocument:true});
+    const {document,lesson,...copy}=await registry.verifyRegisteredCopy(input,{includeDocument:true,requireUnmapped:true});
     const url=classroomSpeakingUrl({...input,lesson});
     const original=plan(document,copy,url);
     if(!original.revisionId)fail('CLASSROOM_CTA_REVISION_REQUIRED','Chưa xác minh được revision hiện hành của Docs.');
