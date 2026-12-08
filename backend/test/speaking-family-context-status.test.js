@@ -13,18 +13,18 @@ const snapshot={source:'fixture',messages:[
  {role:'user',text:'Em muốn đọc lại phần hướng dẫn ở trên.'},
 ]};
 const kinds=[
- ['how_to',checkHowToSubmission,{completed:[]}],
- ['story_context',checkStorySubmission,{completed:[]}],
- ['story_detail',checkStoryDetailSubmission,{completed:[]}],
- ['story_outcome',checkStoryOutcomeSubmission,{completed:[]}],
- ['object_intro',checkObjectSubmission,{rounds:[]}],
- ['person_intro',checkPersonSubmission,{completed:[]}],
+ ['how_to',checkHowToSubmission,'analyzeHowTo',{completed:[]}],
+ ['story_context',checkStorySubmission,'analyzeStory',{completed:[]}],
+ ['story_detail',checkStoryDetailSubmission,'analyzeStoryDetail',{completed:[]}],
+ ['story_outcome',checkStoryOutcomeSubmission,'analyzeStoryOutcome',{completed:[]}],
+ ['object_intro',checkObjectSubmission,'analyzeObject',{rounds:[]}],
+ ['person_intro',checkPersonSubmission,'analyzePerson',{completed:[]}],
 ];
-for (const [section,check,shape] of kinds) {
+for (const [section,check,analyzer,shape] of kinds) {
  test(section+' keeps a partial snapshot in the technical state and labels observed incompletion',async()=>{
   const outcome=context=>check({section,url},{
    readShare:async()=>snapshot,
-   analyze:async()=>({confidence:.93,context,...shape}),
+   [analyzer]:async()=>({confidence:.93,context,...shape}),
    analyzeCompletion:async()=>({completed:false,confidence:.93}),
   });
   const partial=await outcome('insufficient');
