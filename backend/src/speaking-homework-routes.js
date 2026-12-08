@@ -4,6 +4,7 @@ import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { createSpeakingHomeworkService, SpeakingHomeworkError } from './speaking-homework.js';
 import { SHARE_OPENING_ATTACHMENT } from './speaking-share-reader.js';
+import { createSpeakingFormShareReader } from './speaking-form-share-reader.js';
 import { createSpeakingDocsJobs } from './speaking-docs-jobs.js';
 import { createSpeakingAlerts } from './speaking-alerts.js';
 import { createSpeakingClassroomCopies } from './speaking-classroom-copies.js';
@@ -256,6 +257,8 @@ export function createSpeakingHomeworkRouter({ pool, workerSecret, accessSecret,
     }) });
   }));
 
+  const formShareReader = createSpeakingFormShareReader({ token: process.env.SPEAKING_FORM_SHARE_READER_TOKEN });
+  if (formShareReader) router.post('/internal/form-share/read', formShareReader);
   router.use('/internal', workerAuth(workerSecret));
   const independentSource = createIndependentSource({ pool,workerSecret,
     independentBase:process.env.SPEAKING_INDEPENDENT_API_URL||'http://speaking67-independent-api:4338/api/speaking-homework-independent' });
