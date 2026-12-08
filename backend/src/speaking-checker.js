@@ -54,6 +54,9 @@ export async function analyzeConversation(section, messages) {
     `Chỉ trả một JSON object, không markdown. Schema ví dụ: ${schema}.`,
     'Chỉ số tin nhắn bắt đầu từ 1. Với Paraphrase/Làm rõ, questionMessage là tin nhắn đầu tiên nêu câu IELTS đó và answerMessage là lượt học viên bắt đầu luyện câu ấy; chỉ dùng hai chỉ số này. Với Speaking/Freestyle, dùng cả bốn chỉ số theo đúng thứ tự thời gian. Không tự thêm chu trình nếu thiếu bước.',
     'Rà toàn bộ hội thoại. Nếu một đoạn thiếu bước, có thể chọn lượt đầy đủ khác trong cùng bản. Không dùng câu trả lời cho câu hỏi mới làm lượt nói lại.',
+    'Ví dụ chatbot hỏi cùng một câu dưới hai cách diễn đạt liên tiếp vẫn chỉ là một câu. Khi chatbot chuyển sang câu mới, lời học viên trả lời câu mới không phải lượt nói lại. Góp ý dành cho câu khác không chứng minh đã hoàn thành chu trình.',
+    'Thêm context là sufficient khi có thể đọc mạch cần kiểm đến đúng chỗ hội thoại dừng, hoặc insufficient nếu Share cắt mất ngữ cảnh cần thiết. Chỉ liệt kê chu trình đủ bằng chứng.',
+
     'Không đánh giá cách nhập bằng giọng nói hay bàn phím. Confidence từ 0 đến 1 cho độ chắc chắn khi đếm chu trình.',
     'HỘI THOẠI:', transcript,
   ].join('\n\n');
@@ -101,10 +104,16 @@ export function analyzeInsertionStages(messages) {
 }
 
 // Chỉ nhận dẫn chứng AI nếu thứ tự và vai trò từng lượt chat khớp bản đã đọc.
+function exactSpeakingQuestion(text) {
+  const question = text.match(/\b(?:what|why|how|where|when|who|which|do|does|did|is|are|was|were|have|has|can|could|would|should|will)\b[^?\n]*\?/iu)?.[0];
+  return question?.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu,'');
+}
+
 export function validCompleted(section, messages, proposed) {
   const short = sectionRules[section]?.mode === 'short';
   const usedAnswers = new Set();
   const usedQuestions = new Set();
+  const exactQuestions = new Set();
   const completed = [];
   for (const item of proposed) {
     const positions = short
@@ -116,6 +125,9 @@ export function validCompleted(section, messages, proposed) {
     const expected = short ? ['assistant', 'user'] : ['assistant', 'user', 'assistant', 'user'];
     if (!roles.every((role, index) => role === expected[index])) continue;
     if (usedQuestions.has(positions[0]) || usedAnswers.has(positions.at(-1))) continue;
+    const exactQuestion = sectionRules[section]?.mode === 'full' ? exactSpeakingQuestion(messages[positions[0]-1].text) : null;
+    if (exactQuestion && exactQuestions.has(exactQuestion)) continue;
+    if (exactQuestion) exactQuestions.add(exactQuestion);
     usedQuestions.add(positions[0]);
     usedAnswers.add(positions.at(-1));
     completed.push({ positions, category: typeof item.category === 'string' ? item.category.toLowerCase() : '' });
@@ -250,6 +262,10 @@ async function checkSpeakingSection(input, dependencies) {
   const covered = new Set(completed.map((item) => item.category));
   const missingCategories = (categories || []).filter((item) => !covered.has(item));
   if (count < minimum || missingCategories.length) {
+    if (analysis.context === 'insufficient') {
+      return { kind:'error', errorCode:'SPEAKING_CONTEXT_INSUFFICIENT', title:'Chưa xác minh được hội thoại',
+        message:'Đã lưu link. Hệ thống chưa xác minh được đủ ngữ cảnh để kết luận phần luyện.' };
+    }
     return {
       kind: 'blocked', title: 'Cần hoàn thành thêm bài luyện', count, fingerprint,
       coveredCategories: [...covered],

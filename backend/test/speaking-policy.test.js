@@ -9,7 +9,8 @@ import { bindFixtureReferences } from '../test-support/speaking-reference-fixtur
 function conversation(count) {
   const messages = [], completed = [];
   for (let i = 0; i < count; i++) {
-    const questionMessage = messages.push({ role: 'assistant', text: 'What do you enjoy?' });
+    const questions = ['What do you enjoy?', 'What helps you relax?', 'Do you read at home?'];
+    const questionMessage = messages.push({ role: 'assistant', text: questions[i] });
     const answerMessage = messages.push({ role: 'user', text: 'I typed this answer with a typo.' });
     const feedbackMessage = messages.push({ role: 'assistant', text: 'Please improve your answer.' });
     const repeatMessage = messages.push({ role: 'user', text: 'I enjoy reading because it helps me relax.' });
@@ -50,4 +51,12 @@ test('prompt bài bổ trợ không yêu cầu AI xác định nói hay gõ', as
   });
   assert.equal(result.completed,true);
   assert.doesNotMatch(prompt,/typingEvidence|lỗi gõ|dấu hiệu gõ/i);
+});
+
+test('Freestyle không đếm hai lần cùng câu hỏi và giữ ngưỡng từng bài giao', async () => {
+  const data = conversation(2);
+  data.messages[4].text = 'Now answer again: What do you enjoy ?';
+  const result = await checkSubmission({ section:'freestyle',url,minimum:2 },deps(data));
+  assert.equal(result.kind,'blocked');
+  assert.equal(result.count,1);
 });
