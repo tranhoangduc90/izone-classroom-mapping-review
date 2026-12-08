@@ -12,7 +12,7 @@ import {
 import { canRetrySpeakingCheck, speakingCheckView } from './speaking-check-retry.js';
 import {applyDoctorPromptDelivery,readIndependentDoctorPromptDelivery} from './speaking-doctor-prompt-delivery.js';
 
-const checkRevision='speaking-20261207-review-v1';
+const checkRevision='speaking-20261208-share-evidence-v1';
 const hash = s => createHash('sha256').update(s).digest('hex');
 const fail = (code,message,status=409) => { throw new SpeakingHomeworkError(code,message,status); };
 const latestSql = `SELECT DISTINCT ON(kind,part) * FROM speaking_independent.link
