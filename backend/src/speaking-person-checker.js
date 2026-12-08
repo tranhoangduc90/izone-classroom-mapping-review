@@ -28,6 +28,7 @@ async function analyzePerson(section, messages) {
       'Chấp nhận nỗ lực còn lỗi, câu tiếng Việt nếu chatbot cho phép; không ép số giây, micro hay nói lại sau mọi góp ý. Thử thách cuối bài là bắt buộc theo prompt gốc. Menu gợi ý và phần tổng kết không phải lượt luyện riêng.',
       'Giữ cùng một nhân vật cho các lượt giới thiệu, đặc điểm và kết. Với đặc điểm hay kết, chọn lời của học viên có nội dung tương ứng theo yêu cầu đang xét, kể cả khi câu còn lỗi.',
       'Ví dụ chatbot nêu một đức tính rồi học viên đồng ý chưa chứng minh học viên tự miêu tả. Lời khuyên của chatbot về phần kết không thay được phần kết học viên đã làm.',
+    'Thêm context là sufficient khi hội thoại đọc được tới đúng điểm học viên dừng. Chỉ dùng insufficient khi bắt đầu giữa phần chữa bài hoặc có dấu cắt khiến không thể biết nguyên nhân thiếu bước. Hội thoại đầy đủ nhưng dừng trước một bước và hội thoại đọc được về bài khác đều là sufficient. Chỉ trả bước có bằng chứng thật.',
       `Chỉ trả JSON {"confidence":0.95,"completed":{"${rule.stages[0]}":[3,4,5]}}. Mỗi tên bước chỉ có một bộ ba SỐ TIN NHẮN: chatbot giao việc, học viên thực hành, chatbot góp ý. Ba số trong ví dụ chỉ để minh họa; chọn đúng chỉ số từ hội thoại. Không chép, viết lại hoặc thêm trường trích dẫn. Bỏ hẳn bước thiếu một trong ba tin nhắn.`,
       transcript
     ].join('\n\n') })
@@ -56,7 +57,7 @@ function resolvePersonEvidence(rule, messages, analysis) {
     return { stage, questionMessage, answerMessage, feedbackMessage,
       questionText: messages[questionMessage - 1]?.text, answerQuote: messages[answerMessage - 1]?.text };
   });
-  return { confidence: analysis.confidence, completed };
+  return { confidence: analysis.confidence, context: analysis.context, completed };
 }
 
 function validateEvidence(messages, proposed, stages) {
@@ -98,6 +99,7 @@ export async function checkPersonSubmission(input, dependencies = {}) {
     const analysis = await (dependencies.analyzePerson || analyzePerson)(input.section, messages);
     const completed = validatePersonAnalysis(input.section, messages, analysis);
     const count = completed.length === rule.stages.length ? 1 : 0;
+    if (count < (input.minimum || 1) && analysis.context === 'insufficient') throw new Error('SPEAKING_CONTEXT_INSUFFICIENT');
     standard = { kind: count >= (input.minimum || 1) ? 'pass' : 'blocked', count, countVerified: true,
       title: count ? 'Đã kiểm tra hội thoại' : 'Cần hoàn thành thêm bài luyện',
       message: count ? 'Đã xác nhận một lượt luyện Tả người đầy đủ.' : 'Hãy hoàn thành phần thực hành và thử thách cuối bài rồi chia sẻ lại cả hội thoại.',

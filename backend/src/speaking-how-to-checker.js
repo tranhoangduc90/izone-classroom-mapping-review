@@ -18,6 +18,7 @@ export async function analyzeHowTo(messages) {
     'Một câu có nhiều bước/tin nhắn chỉ tính một lần trong cùng giai đoạn. Câu hỏi được luyện lại ở giai đoạn khác có thể tính riêng khi có lượt làm riêng. questionText là mã đoạn ngắn nhất chứa câu hỏi trong questionMessage. stageEvidenceMessage là tin nhắn CHATGPT thể hiện rõ phần đang luyện.',
     'Giữ bằng chứng cho cùng một việc ở cả câu hỏi và lượt trả lời. Lượt học viên nêu tên việc hoặc chỉ chọn một bước chưa phải nỗ lực giải thích cách làm.',
     'Ví dụ chatbot liệt kê các bước rồi học viên nói đồng ý chưa chứng minh bài tự do. Học viên tự giải thích trình tự bằng cách diễn đạt riêng có thể được tính dù còn lỗi.',
+    'Thêm context là sufficient khi hội thoại đọc được tới đúng điểm học viên dừng. Chỉ dùng insufficient khi bắt đầu giữa phần chữa bài hoặc có dấu cắt khiến không thể biết nguyên nhân thiếu bước. Hội thoại đầy đủ nhưng dừng trước một bước và hội thoại đọc được về bài khác đều là sufficient. Chỉ trả bước có bằng chứng thật.',
     'Chỉ trả JSON: {"confidence":0.9,"completed":[{"stage":"guided","stageEvidenceMessage":1,"questionMessage":2,"questionText":"@m2.s1","answerMessage":3}]}. Chỉ số bắt đầu từ 1. Không tự tạo dẫn chứng.',
     'Không phân biệt nói hay gõ. Không yêu cầu thành thạo kỹ thuật để nhận một nỗ lực luyện.',
     transcript
@@ -110,6 +111,10 @@ export async function checkHowToSubmission(input, dependencies = {}) {
   const counts = { guided: 0, free: 0 };
   for (const item of completed) counts[item.stage] += 1;
   const pass = counts.guided >= 2 && counts.free >= 2;
+  if (!pass && analysis.context === 'insufficient') return {
+    kind: 'error', errorCode: 'SPEAKING_CONTEXT_INSUFFICIENT', title: 'Chưa xác minh được hội thoại',
+    message: 'Đã lưu link. Hệ thống chưa đủ ngữ cảnh để kiểm hai phần luyện.',
+  };
   return {
     kind: pass ? 'pass' : 'blocked', title: pass ? 'Đã kiểm tra hội thoại' : 'Cần luyện thêm',
     message: `Đã xác nhận ${counts.guided}/2 câu có hướng dẫn và ${counts.free}/2 câu tự do.${pass ? '' : ' Hãy hoàn thành phần còn thiếu rồi chia sẻ lại.'}`,

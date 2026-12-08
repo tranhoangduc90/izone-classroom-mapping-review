@@ -34,6 +34,7 @@ async function analyzeObject(section, messages, { totalMs, maxAttempts } = {}) {
       'Mỗi stage cần questionMessage (chatbot giao việc), answerMessage (học viên thực hành), feedbackMessage (chatbot góp ý sau đó). Lượt tự luyện có thể dùng cùng bộ tin cho nhiều stage khi câu trả lời thực sự chứa các ý. Chỉ số tin từ 1.',
       'Giữ toàn bộ bằng chứng trong một lượt luyện về cùng một vật. Không ghép giới thiệu của vật A, chi tiết của vật B hoặc công dụng từ đoạn chatbot tự viết.',
       'Chỉ đánh dấu mốc What if khi học viên thực sự nêu điều kiện hoặc giả định và nội dung đáp lại tương ứng. Lời đồng ý thử giả định hoặc lời mẫu của chatbot không chứng minh đã làm.',
+    'Thêm context là sufficient khi hội thoại đọc được tới đúng điểm học viên dừng. Chỉ dùng insufficient khi bắt đầu giữa phần chữa bài hoặc có dấu cắt khiến không thể biết nguyên nhân thiếu bước. Hội thoại đầy đủ nhưng dừng trước một bước và hội thoại đọc được về bài khác đều là sufficient. Chỉ trả bước có bằng chứng thật.',
       `Chỉ trả JSON {"confidence":0.9,"rounds":[{"evidence":[{"stage":"${rule.stages[0]}","questionMessage":3,"questionText":"@m3.s1","answerMessage":4,"answerQuote":"@m4.s1","feedbackMessage":5}]}]}. Các số và mã trong ví dụ chỉ minh họa. Chỉ questionText và answerQuote dùng mã đoạn; ba trường Message luôn là số nguyên. Mỗi stage tối đa một lần trong một lượt, chọn bộ tin đúng nhất. Đừng tạo lượt mới chỉ để liệt kê nhiều phương án cho cùng stage. Thiếu bước nào thì bỏ bước đó, không bịa dẫn chứng.`,
       transcript
     ].join('\n\n'), anh_minh_hoa: '' }), signal: AbortSignal.timeout(45_000)
@@ -97,6 +98,7 @@ export async function checkObjectSubmission(input, dependencies = {}) {
   try {
     const analysis = await analyze(input.section, messages);
     const completed = validateObjectAnalysis(input.section, messages, analysis);
+    if (completed.length < minimum && analysis.context === 'insufficient') throw new Error('SPEAKING_CONTEXT_INSUFFICIENT');
     standard = { kind: completed.length >= minimum ? 'pass' : 'blocked',
       title: completed.length >= minimum ? 'Đã kiểm tra hội thoại' : 'Cần hoàn thành thêm bài luyện',
       message: `Đã xác nhận ${completed.length}/${minimum} lượt luyện đầy đủ: ${rule.title}.`,
