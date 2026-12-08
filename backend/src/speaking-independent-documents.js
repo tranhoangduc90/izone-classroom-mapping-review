@@ -238,11 +238,13 @@ export function createIndependentDocuments({pool,source,accessSecret,gateway,sel
     return rows[0];
   }
   async function plan(input) {
+    await classroomCopyBoundary?.requireLegacyDocument(input.documentId);
     const b=await binding(input.documentId);
     validateIndependentDocument(input.document,{documentId:input.documentId,assignmentCode:b.assignment_code});
     return {...planSpeakingCopyCta({...input,classCode:b.class_code,assignmentCode:b.assignment_code}),documentId:input.documentId};
   }
   async function verify(input) {
+    await classroomCopyBoundary?.requireLegacyDocument(input.documentId);
     const b=await binding(input.documentId);
     const v=validateIndependentDocument(input.document,{documentId:input.documentId,assignmentCode:b.assignment_code});
     if(!verifySpeakingCopyCta({...input,classCode:b.class_code,assignmentCode:b.assignment_code})) error('DOC_CTA_NOT_VERIFIED','CTA chưa trỏ đúng bản Docs.');
