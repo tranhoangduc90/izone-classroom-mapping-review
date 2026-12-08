@@ -52,3 +52,13 @@ for (const section of ['comparison_direct','comparison_extended']) {
     assert.equal(calls.length,3);
   });
 }
+test('So sánh chuyển lỗi kỹ thuật khi thiếu ngữ cảnh, giữ ngưỡng 3+3', async () => {
+  const {messages,completed}=fixture();
+  const partial=completed.slice(0,-1);
+  const input={section:'comparison_extended',url:'https://chatgpt.com/share/11111111-1111-4111-8111-111111111111'};
+  const run=context=>checkComparisonSubmission(input,{
+    readShare:async()=>({messages}),analyzeComparison:async()=>({context,completed:partial,confidence:0.98}),
+  });
+  assert.equal((await run('insufficient')).errorCode,'COMPARISON_CONTEXT_INSUFFICIENT');
+  assert.deepEqual((await run('sufficient')).stageCounts,{guided:3,free:2});
+});

@@ -36,6 +36,12 @@ export function speakingCheckView(link, job, statusKey = 'status') {
     const checkMessage = `Chưa đọc được nội dung đoạn chat của em vì nó khởi đầu bằng một tệp. Em hãy quay lại nhấn ${action} và chat ngay trong đoạn chat vừa mở. Nếu vẫn không được, hãy gửi link cho giảng viên kèm theo ảnh chụp màn hình để được hỗ trợ.`;
     return { ...link, [statusKey]: 'rejected', retryable, evidence: { ...link.evidence, checkMessage } };
   }
+  if (speakingCheckNeedsReview(link, job) &&
+      ['COMPARISON_CONTEXT_INSUFFICIENT','SPEAKING_CONTEXT_INSUFFICIENT','PRACTICE_CONTEXT_INSUFFICIENT'].includes(job?.last_error)) {
+    const checkMessage = 'Đã lưu link. Hệ thống chưa xác minh được đủ ngữ cảnh. Hãy thử kiểm tra lại với cùng link hoặc báo giảng viên.';
+    return { ...link, [statusKey]: 'rejected', retryable,
+      check_code: 'CHECK_REVIEW_REQUIRED', evidence: { ...link.evidence, contextStatus: 'insufficient', checkMessage } };
+  }
   if (speakingCheckNeedsReview(link, job) && evidenceErrors.has(job?.last_error)) {
     const checkMessage = 'Hệ thống chưa xác minh được dẫn chứng trong hội thoại. Hãy bấm Thử kiểm tra lại với cùng link.';
     return { ...link, [statusKey]: 'rejected', retryable,

@@ -35,7 +35,9 @@ export async function analyzePracticeConversation(messages, exerciseTitle, call 
     'Để đạt, phải thấy học viên thực hiện bài tập, sau đó áp dụng vào một câu hỏi IELTS Speaking thực tế: có câu hỏi, câu trả lời, ChatGPT góp ý, rồi học viên nói/viết lại TRỌN câu trả lời cho CHÍNH câu hỏi đó. Không lấy bài dịch câu/nhận diện/sửa lỗi ngắn làm câu hỏi IELTS. Chỉ sửa một từ như “Help.” hoặc “is” chưa phải nói lại trọn câu trả lời. Không đếm lời hứa sẽ nói lại.',
     'Trả JSON object {"confidence":0.9,"matched":true,"completed":true,"questionMessage":2,"questionText":"@m2.s1","answerMessage":3,"answerQuote":"@m3.s1","feedbackMessage":4,"repeatMessage":5,"repeatQuote":"@m5.s1"}. Chọn mã đoạn chứa câu hỏi IELTS, câu trả lời và lượt nói lại từ đúng tin gốc. Chỉ số từ 1. Không đánh giá cách nhập bằng giọng nói hay bàn phím.',
     'Rà toàn bộ hội thoại và chọn một chu trình đầy đủ bắt đầu bằng câu hỏi IELTS Speaking bằng tiếng Anh, gồm chỉ dẫn đề IELTS như Tell me about hoặc Describe. Có thể chọn chu trình ở trước nếu chu trình cuối không đáp ứng tiêu chí.',
-    'Nếu chưa đủ chu trình, đặt completed=false, chỉ trả confidence, matched và completed. Bỏ các trường vị trí và dẫn chứng.',
+    'Nếu đúng bài và đã đọc đủ nhưng thiếu một bước, trả completed=false, matched=true và review: {status:"missing",next:"question|answer|feedback|repeat"}. Chọn đúng một giá trị next. Nếu đã thấy câu hỏi, giữ questionMessage, questionText. Nếu đã thấy học viên trả lời, giữ thêm answerMessage, answerQuote. Nếu đã thấy góp ý thuộc chính câu đó, giữ thêm feedbackMessage. Chỉ trả các trường đứng trước bước còn thiếu.',
+    'Ví dụ đã có câu hỏi, học viên trả lời, nhận góp ý nhưng chưa nói lại trọn câu: next=repeat và trả dẫn chứng cho ba bước đã thấy. Nếu chatbot đã sang câu IELTS mới, câu trả lời sau đó không phải lượt nói lại của câu cũ.',
+    'Nếu hội thoại bị cắt hoặc bắt đầu giữa chu trình nên chưa thể xác định điều còn thiếu, giữ completed=false và trả review: {status:"insufficient_context"}. Trường hợp đã đọc đủ và xác định là bài khác, trả matched=false và completed=false. Không thêm mã dẫn chứng giả.',
     transcript
   ].join('\n\n');
   const response = await fetchSpeakingEvidence(AI_ENDPOINT, {
@@ -43,9 +45,8 @@ export async function analyzePracticeConversation(messages, exerciseTitle, call 
     body: JSON.stringify({ prompt, anh_minh_hoa: '' }),
     signal: AbortSignal.timeout(45_000)
   },{
-    messages, call, requireReferences: true,
-    // Kết luận chưa hoàn thành vẫn qua kiểm kiểu và độ tin cậy, không dùng dẫn chứng.
-    shouldBindReferences: result => result?.completed !== false,
+    messages, call, requireReferences: true, branch: 'practice-progress-v2',
+    shouldBindReferences: result => result?.completed !== false || result?.review?.status==='missing',
     validate: result => validatePracticeAnalysis(messages,result)
   });
   if (!response.ok) throw new Error(`PRACTICE_AI_HTTP_${response.status}`);
@@ -78,10 +79,54 @@ function distinctNumberedQuestion(messages,answer,repeat,original) {
   return null;
 }
 
+const practiceMissing = {
+  question: 'Chưa thấy câu hỏi IELTS Speaking để áp dụng bài bổ trợ.',
+  answer: 'Chưa thấy bạn trả lời câu hỏi IELTS Speaking.',
+  feedback: 'Chưa thấy chatbot góp ý cho câu trả lời của bạn.',
+  repeat: 'Bạn còn thiếu lượt trả lời lại trọn câu cho chính câu hỏi đó sau khi nhận góp ý.',
+};
+
+function validatePracticeProgress(messages,result) {
+  const review = result.review;
+  // Phản hồi cũ và các caller nhập fixture vẫn trả được kết luận chung.
+  if (review === undefined) return {};
+  if (review?.status === 'insufficient_context') return { needsReview: true };
+  if (review?.status !== 'missing' || !Object.hasOwn(practiceMissing,review.next) || !result.matched) {
+    throw new Error('PRACTICE_PROGRESS_INVALID');
+  }
+  const fields = ['questionMessage', 'answerMessage', 'feedbackMessage', 'repeatMessage'];
+  const quoteFields = ['questionText', 'answerQuote', null, 'repeatQuote'];
+  const roles = ['assistant', 'user', 'assistant', 'user'];
+  const required = Object.keys(practiceMissing).indexOf(review.next);
+  let previous = 0;
+  for (const [index,field] of fields.entries()) {
+    const position = result[field];
+    const quoteField = quoteFields[index];
+    const quote = quoteField && result[quoteField];
+    if (index >= required) {
+      if (position != null || quote) throw new Error('PRACTICE_PROGRESS_INVALID');
+      continue;
+    }
+    const message = messages[position-1];
+    if (!Number.isInteger(position) || position <= previous || message?.role !== roles[index]
+      || quoteField && (typeof quote !== 'string' || quote.length < 5 || !message.text.includes(quote))) {
+      throw new Error('PRACTICE_PROGRESS_INVALID');
+    }
+    previous = position;
+  }
+  const question = required > 0 ? questionText(result.questionText) : null;
+  if (required > 0 && !question) throw new Error('PRACTICE_PROGRESS_INVALID');
+  if (required === 3 && distinctNumberedQuestion(messages,result.answerMessage,result.feedbackMessage+1,question)) {
+    throw new Error('PRACTICE_PROGRESS_INVALID');
+  }
+  return { missingStep: review.next };
+}
+
 function validatePracticeAnalysis(messages,result){
   if (!Number.isFinite(result?.confidence) || result.confidence < 0.65 || result.confidence > 1
     || typeof result.matched !== 'boolean' || typeof result.completed !== 'boolean') throw new Error('PRACTICE_AI_UNCERTAIN');
-  if (!result.completed || !result.matched) return { completed: false, matched: result.matched, completedTurns: [], typingEvidence: [] };
+  if (!result.completed || !result.matched) return { completed: false, matched: result.matched,
+    completedTurns: [], typingEvidence: [], ...validatePracticeProgress(messages,result) };
   const positions = [result.questionMessage, result.answerMessage,
     result.feedbackMessage, result.repeatMessage];
   const roles = ['assistant', 'user', 'assistant', 'user'];
@@ -144,6 +189,7 @@ async function checkPracticeJob(service, job, {
         })),
         () => analyze(messages, job.exercise_title),
       );
+      if (result.needsReview) standardError=new Error('PRACTICE_CONTEXT_INSUFFICIENT');
     }
     catch (error) {
       if (error?.message === 'PRACTICE_SHARE_TOO_LONG') throw error;
@@ -161,7 +207,8 @@ async function checkPracticeJob(service, job, {
       evidence: { policyVersion: COMPLETION_POLICY, acceptanceBasis: decision.acceptanceBasis,
         completionEvidence: decision.completionEvidence || null, countVerified: decision.countVerified,
         completedTurns: result.completedTurns || [],
-        checkMessage: decision.message || (result.completed ? 'Đã xác nhận bài bổ trợ và lượt áp dụng Speaking.' : 'Chưa xác nhận được lượt áp dụng Speaking có góp ý và nói lại.') },
+        ...(result.missingStep ? {missingStep:result.missingStep} : {}),
+        checkMessage: decision.message || practiceMissing[result.missingStep] || (result.completed ? 'Đã xác nhận bài bổ trợ và lượt áp dụng Speaking.' : 'Chưa xác nhận được lượt áp dụng Speaking có góp ý và nói lại.') },
       typingWarning: null, snapshot: conversationSnapshot(conversation)
     });
   } catch (error) {
