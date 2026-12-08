@@ -16,6 +16,8 @@ export async function analyzeHowTo(messages) {
     'Phân biệt PHẦN 1: LUYỆN TẬP XÂY DỰNG CÓ HƯỚNG DẪN (guided) và PHẦN 2: LUYỆN TẬP TỰ DO (free) theo diễn tiến thực tế. Không suy giai đoạn từ lời học viên tự khai đã hoàn thành.',
     'Đếm mỗi câu hỏi IELTS khác nhau mà học viên thực sự thử phát triển câu trả lời theo cách làm một việc. Chấp nhận nỗ lực còn lỗi. Không yêu cầu nói lại sau góp ý. Không đếm prompt, lời chào, yêu cầu next question hoặc câu hỏi chưa có lượt làm.',
     'Một câu có nhiều bước/tin nhắn chỉ tính một lần trong cùng giai đoạn. Câu hỏi được luyện lại ở giai đoạn khác có thể tính riêng khi có lượt làm riêng. questionText là mã đoạn ngắn nhất chứa câu hỏi trong questionMessage. stageEvidenceMessage là tin nhắn CHATGPT thể hiện rõ phần đang luyện.',
+    'Giữ bằng chứng cho cùng một việc ở cả câu hỏi và lượt trả lời. Lượt học viên nêu tên việc hoặc chỉ chọn một bước chưa phải nỗ lực giải thích cách làm.',
+    'Ví dụ chatbot liệt kê các bước rồi học viên nói đồng ý chưa chứng minh bài tự do. Học viên tự giải thích trình tự bằng cách diễn đạt riêng có thể được tính dù còn lỗi.',
     'Chỉ trả JSON: {"confidence":0.9,"completed":[{"stage":"guided","stageEvidenceMessage":1,"questionMessage":2,"questionText":"@m2.s1","answerMessage":3}]}. Chỉ số bắt đầu từ 1. Không tự tạo dẫn chứng.',
     'Không phân biệt nói hay gõ. Không yêu cầu thành thạo kỹ thuật để nhận một nỗ lực luyện.',
     transcript

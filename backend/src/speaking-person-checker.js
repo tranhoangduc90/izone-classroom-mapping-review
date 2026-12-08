@@ -26,6 +26,8 @@ async function analyzePerson(section, messages) {
       rule.criteria,
       `Tìm đủ các bước THEO THỨ TỰ: ${rule.stages.join(', ')}. Các bước trước transfer phải thuộc cùng chủ đề/người; transfer là đề mới. Mỗi bước có yêu cầu chatbot → nỗ lực thực hành học viên → phản hồi chatbot. Phản hồi có thể đồng thời giao bước kế tiếp. Các bước có thể được gộp trong cùng câu trả lời hoàn chỉnh; khi đó có thể dùng chung bộ chỉ số nhưng phải thực sự có nội dung từng bước.`,
       'Chấp nhận nỗ lực còn lỗi, câu tiếng Việt nếu chatbot cho phép; không ép số giây, micro hay nói lại sau mọi góp ý. Thử thách cuối bài là bắt buộc theo prompt gốc. Menu gợi ý và phần tổng kết không phải lượt luyện riêng.',
+      'Giữ cùng một nhân vật cho các lượt giới thiệu, đặc điểm và kết. Với đặc điểm hay kết, chọn lời của học viên có nội dung tương ứng theo yêu cầu đang xét, kể cả khi câu còn lỗi.',
+      'Ví dụ chatbot nêu một đức tính rồi học viên đồng ý chưa chứng minh học viên tự miêu tả. Lời khuyên của chatbot về phần kết không thay được phần kết học viên đã làm.',
       `Chỉ trả JSON {"confidence":0.95,"completed":{"${rule.stages[0]}":[3,4,5]}}. Mỗi tên bước chỉ có một bộ ba SỐ TIN NHẮN: chatbot giao việc, học viên thực hành, chatbot góp ý. Ba số trong ví dụ chỉ để minh họa; chọn đúng chỉ số từ hội thoại. Không chép, viết lại hoặc thêm trường trích dẫn. Bỏ hẳn bước thiếu một trong ba tin nhắn.`,
       transcript
     ].join('\n\n') })
