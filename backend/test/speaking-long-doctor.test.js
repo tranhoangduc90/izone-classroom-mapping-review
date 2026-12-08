@@ -56,3 +56,13 @@ test('Doctor rejects a reference from another snapshot after one correction',asy
   }),{message:'DOCTOR_AI_EVIDENCE_INVALID'});
   assert.equal(attempts,2);
 });
+
+test('Doctor does not use example corrections that precede the first learner turn',async()=>{
+  const conversation={messages:[
+    {role:'assistant',text:'Here is a sample. She often play chess → She often plays chess.'},
+    {role:'user',text:'I understand the example.'},
+  ]};
+  const result=await analyzeDoctorConversation('practice',conversation,{exercises:[{id:'verb',title:'Subject verb agreement'}]},
+    'https://example.invalid',async()=>{throw Error('MODEL_WITHOUT_EVIDENCE');});
+  assert.deepEqual(result,[]);
+});
