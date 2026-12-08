@@ -40,7 +40,7 @@ export function speakingCheckView(link, job, statusKey = 'status') {
       ['COMPARISON_CONTEXT_INSUFFICIENT','SPEAKING_CONTEXT_INSUFFICIENT','PRACTICE_CONTEXT_INSUFFICIENT'].includes(job?.last_error)) {
     const checkMessage = 'Đã lưu link. Hệ thống chưa xác minh được đủ ngữ cảnh. Hãy thử kiểm tra lại với cùng link hoặc báo giảng viên.';
     return { ...link, [statusKey]: 'rejected', retryable,
-      check_code: 'CHECK_REVIEW_REQUIRED', evidence: { ...link.evidence, checkMessage } };
+      check_code: 'CHECK_REVIEW_REQUIRED', evidence: { ...link.evidence, contextStatus: 'insufficient', checkMessage } };
   }
   if (speakingCheckNeedsReview(link, job) && evidenceErrors.has(job?.last_error)) {
     const checkMessage = 'Hệ thống chưa xác minh được dẫn chứng trong hội thoại. Hãy bấm Thử kiểm tra lại với cùng link.';
