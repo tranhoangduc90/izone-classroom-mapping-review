@@ -57,7 +57,8 @@ async function checkSpeakingJob(service, job, check) {
       policyVersion: COMPLETION_POLICY, acceptanceBasis: result.acceptanceBasis || 'standard',
       completionEvidence: result.completionEvidence || null, countVerified: result.countVerified !== false,
       coveredCategories: result.coveredCategories || [], completedTurns: result.completedTurns || [],
-      stageCounts: result.stageCounts || null, checkMessage: result.message || '' };
+      stageCounts: result.stageCounts || null, checkMessage: result.message || '',
+      ...(result.insertionStages ? { insertionStages: result.insertionStages, promptVersion: result.promptVersion } : {}) };
     const response = await service.completeCheck({
       checkJobId: job.job_id, fingerprint: result.fingerprint,
       ...(result.checkCode === 'CHECK_REVIEW_REQUIRED' ? { checkCode: result.checkCode } : {}),

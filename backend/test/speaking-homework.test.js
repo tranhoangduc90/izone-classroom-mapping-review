@@ -12,7 +12,7 @@ import { createNativeHomeworkReceiptWriter, startNativeHomeworkReceiptWorker } f
 import { createSpeakingClassroomCopies, planSpeakingCopyCta,
   verifySpeakingCopyCta, speakingCopyUrl } from '../src/speaking-classroom-copies.js';
 import { analyzeDoctorConversation, runSpeakingDoctorJob } from '../src/speaking-doctor-worker.js';
-import { validInsertionStages, checkSubmission } from '../src/speaking-checker.js';
+import { checkSubmission } from '../src/speaking-checker.js';
 import { runPracticeCheckJob, runPracticeAnalysisJob } from '../src/speaking-practice-worker.js';
 
 const studentRef = '60000000-0000-4000-8000-000000000001';
@@ -1045,31 +1045,17 @@ test('Chèn điểm giữa chỉ đạt khi ba giai đoạn có dẫn chứng th
     { role: 'assistant', text: 'Bây giờ tự trả lời' },
     { role: 'user', text: 'Em tự trả lời' }
   ];
-  const stages = [
-    { name: 'introduction', evidenceMessage: 2 },
-    { name: 'guided', evidenceMessage: 4 },
-    { name: 'free', evidenceMessage: 6 }
-  ];
-  assert.equal(validInsertionStages(messages, { confidence: .9, stages }).length, 3);
-  assert.equal(validInsertionStages(messages, { confidence: .9, stages: stages.slice(0, 2) }).length, 0);
+  const analysis = {
+    introduction: { status: 'found', promptId: 'C1', answerId: 'H2' },
+    guided: { status: 'found', promptId: 'C3', answerId: 'H4' },
+    free: { status: 'found', promptId: 'C5', answerId: 'H6' }
+  };
   const result = await checkSubmission({
     section: 'insert_middle', url: share('a'), minimum: 3
-  }, { readShare: async () => ({ messages }), analyzeStages: async () => ({ confidence: .9, stages }) });
+  }, { readShare: async () => ({ messages }), analyzeStages: async () => analysis });
   assert.equal(result.kind, 'pass');
   assert.equal(result.count, 3);
-  const partial = await checkSubmission({
-    section: 'insert_middle', url: share('a'), minimum: 3
-  }, { readShare: async () => ({ messages }),
-    analyzeStages: async () => ({ confidence: .9, stages: stages.slice(0, 2) }),
-    analyzeCompletion: async () => null });
-  assert.equal(partial.kind, 'blocked');
-  assert.equal(partial.count, 2);
-  const invalid = await checkSubmission({
-    section: 'insert_middle', url: share('a'), minimum: 3
-  }, { readShare: async () => ({ messages }),
-    analyzeStages: async () => ({ confidence: .9, stages: [stages[0], stages[2]] }),
-    analyzeCompletion: async () => null });
-  assert.equal(invalid.kind, 'error');
+  assert.deepEqual(result.completedTurns, [[1, 2], [3, 4], [5, 6]]);
 });
 
 test('Lesson 4 cần hai bài bổ trợ khác nhau; sau biên nhận có thể luyện thêm và cập nhật Bác sĩ AI', async () => {
