@@ -397,3 +397,21 @@ test('Doctor evidence remains bound to the original learner message',async()=>{
  });
  assert.equal(JSON.parse((await result.json()).text).evidenceQuote,messages[1].text);
 });
+
+test('bài bổ trợ chỉ nêu thiếu nói lại khi dẫn chứng ba bước đầu có vai và thứ tự đúng', async () => {
+  const messages = [
+    {role:'assistant',text:'How often do you use the local library?'},
+    {role:'user',text:'I visit the library two or three times a month.'},
+    {role:'assistant',text:'Please add a reason and give your full answer again.'},
+  ];
+  const partial={confidence:0.98,matched:true,completed:false,review:{status:'missing',next:'repeat'},
+    questionMessage:1,questionText:'@m1.s1',answerMessage:2,answerQuote:'@m2.s1',feedbackMessage:3};
+  const call=result=>async(_url,options)=>Response.json({
+    text:JSON.stringify(bindFixtureReferences(result,JSON.parse(options.body).prompt))
+  });
+  assert.equal((await analyzePracticeConversation(messages,'Luyện nói',call(partial))).missingStep,'repeat');
+  await assert.rejects(analyzePracticeConversation(messages,'Luyện nói',call({...partial,feedbackMessage:2})),
+    {code:'PRACTICE_PROGRESS_INVALID'});
+  const incomplete={confidence:0.98,matched:true,completed:false,review:{status:'insufficient_context'}};
+  assert.equal((await analyzePracticeConversation(messages,'Luyện nói',call(incomplete))).needsReview,true);
+});
