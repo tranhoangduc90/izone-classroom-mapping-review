@@ -21,7 +21,11 @@ test('Speaking checkers share the snapshot limit and retain the final turn', asy
     requests += 1;
     const prompt = JSON.parse(body).prompt;
     const completed = prompt.includes('luyện bài bổ trợ') ? false : [];
-    return new Response(JSON.stringify({ text: JSON.stringify({ confidence: 0.9, completed, stages: [], matched: false }) }));
+    const absent = {status:'not_observed',promptId:null,answerId:null};
+    const result = prompt.includes('<transcript>')
+      ? {introduction:absent,guided:absent,free:absent}
+      : {confidence:0.9,completed,stages:[],matched:false};
+    return Response.json({text:JSON.stringify(result)});
   };
   for (const [name, analyze, code] of [
     ['standard', messages => analyzeConversation('speaking', messages), 'SHARE_TOO_LONG'],
