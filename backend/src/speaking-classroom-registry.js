@@ -1,4 +1,5 @@
 import { SpeakingHomeworkError } from './speaking-homework.js';
+import { erpIdentityMatches } from './speaking-classroom-erp.js';
 
 const columns = 'class_name,title,template_document_id,classroom_update_time,template_digest,template';
 const forKey = 'FROM speaking_independent.classroom_assignment WHERE course_id=$1 AND course_work_id=$2 AND assignment_code=$3';
@@ -51,7 +52,25 @@ export function createSpeakingClassroomRegistry({ pool, source, catalogue }) {
     const row=await read(input);
     if(!row || row.template_digest!==input.version)
       throw new SpeakingHomeworkError('CLASSROOM_ASSIGNMENT_MISMATCH', 'Chưa đăng ký đúng phiên bản Speaking Classroom.');
-    return {...await source.verifyCopy(input,published(input,row,false),options),lesson:row.template.lesson};
+    const assignment=published(input,row,false);
+    try {
+      return {...await source.verifyCopy(input,assignment,options),lesson:row.template.lesson};
+    } catch(error) {
+      if(error.code!=='CLASSROOM_SPEAKING_EXISTING_SOURCE') throw error;
+      // A later legacy registration must not prevent verification of a previously issued link.
+      const {rows:[copy]}=await pool.query(`SELECT erp_class_id,erp_class_code,erp_student_ref
+        FROM speaking_independent.classroom_copy
+        WHERE course_id=$1 AND course_work_id=$2 AND assignment_code=$3 AND template_digest=$4
+          AND document_id=$5 AND submission_id=$6 AND google_user_id=$7
+          AND cta_verified_at IS NOT NULL AND erp_student_ref IS NOT NULL`,
+      [...key(input),input.version,input.documentId,input.submissionId,input.googleUserId]);
+      if(!copy) throw error;
+      const registeredMapping={state:'mapped',classId:String(copy.erp_class_id),classCode:copy.erp_class_code};
+      const verified=await source.verifyCopy(input,assignment,{...options,registeredMapping});
+      if(!erpIdentityMatches(copy,verified))
+        throw new SpeakingHomeworkError('CLASSROOM_ERP_REVIEW_REQUIRED','Tài khoản Classroom không còn khớp hồ sơ ERP đã xác minh.',403);
+      return {...verified,lesson:row.template.lesson};
+    }
   }
 
   async function inspectCopy(input) {

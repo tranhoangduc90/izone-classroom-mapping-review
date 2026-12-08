@@ -58,7 +58,7 @@ test('Classroom copy reservation pins the source, Docs, owner and version per as
   }
 });
 
-test('Docs and old selected-name routes refuse a reserved Classroom copy before touching old grants', async t => {
+test('Docs, old selected-name routes and legacy CTA writers refuse a reserved Classroom copy', async t => {
   const { pool, boundary } = await fixture(t);
   await boundary.reserveVerifiedCopy(copy,version);
   const unexpected=async()=>assert.fail('must deny before legacy lookup');
@@ -71,6 +71,9 @@ test('Docs and old selected-name routes refuse a reserved Classroom copy before 
   const input={documentId:copy.documentId, assignmentCode:copy.assignmentCode};
   await assert.rejects(documents.open(input), privateBoundary);
   await assert.rejects(documents.start(input), privateBoundary);
+  const ctaInput={documentId:copy.documentId,document:{}};
+  await assert.rejects(documents.plan(ctaInput), privateBoundary);
+  await assert.rejects(documents.verify(ctaInput), privateBoundary);
   const denied=await request(app).post(route+'/assignment/open').send(input).expect(403);
   assert.equal(denied.body.error,privateBoundary.code);
   const session=await request(app).post(route+'/session/start-selected').send({
