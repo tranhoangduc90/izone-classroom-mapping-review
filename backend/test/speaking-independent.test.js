@@ -7,6 +7,7 @@ import request from 'supertest';
 import { createIndependentSpeaking } from '../src/speaking-independent.js';
 import { createIndependentApp } from '../src/speaking-independent-server.js';
 import { runSpeakingCheckJob } from '../src/speaking-check-worker.js';
+import { checkSubmission } from '../src/speaking-checker.js';
 import { checkObjectSubmission } from '../src/speaking-object-checker.js';
 import { runPracticeCheckJob,runPracticeAnalysisJob } from '../src/speaking-practice-worker.js';
 import { createIndependentDocuments,validateIndependentDocument,writeIndependentDocument } from '../src/speaking-independent-documents.js';
@@ -1087,4 +1088,67 @@ test('a resent Share reuses the verified result until its conversation changes',
     await assert.rejects(service.requestCheck(same),{code:'CHECK_REVISION_CHANGED'});
     assert.equal((await service.claimJob()).link_id,next.id);
   } finally {await f.db.close();}
+});
+
+test('Chèn điểm giữa đi qua lưu link, kiểm lại, báo đúng bước thiếu và cấp một biên nhận', async () => {
+  const f = await fixture({ templates: [{ ...template, title: 'Lesson 4 QA', lesson: 4,
+    requiredPracticeCount: 0, parts: [{ part_key: 'insert_middle', min_questions: 3 }] }] });
+  try {
+    const app = createIndependentApp({ service: f.service });
+    const base = '/api/speaking-homework-independent';
+    const chat = [
+      { role: 'assistant', text: 'Chèn X giữa A và B để giải thích sự liên hệ.' },
+      { role: 'user', text: 'Em sẽ giải thích mắt xích X giữa nguyên nhân và kết quả.' },
+      { role: 'assistant', text: 'Em thử nối rẻ vé xe với giảm khói.' },
+      { role: 'user', text: 'Vé rẻ khiến người dân ít dùng ô tô nên giảm khói thải.' },
+      { role: 'assistant', text: 'Giờ tự trả lời. Why should people use public libraries?' },
+      { role: 'user', text: 'They can borrow more books, making it easier to read often and learn new ideas.' },
+    ];
+    const open = async () => (await request(app).post(base + '/open').send(f.identity).expect(200)).body;
+    const submitLink = share => request(app).post(base + '/checks/request')
+      .send({ ...f.identity, part: 'insert_middle', url: share }).expect(202);
+    const withWorker = async (snapshot, analysis, requireSaved = false) => {
+      const job = await f.service.claimJob();
+      assert.equal(job.kind, 'check_main');
+      const adapter = f.service.workerService(job);
+      const saved = await adapter.getReviewConversation();
+      if (requireSaved) assert.deepEqual(saved.messages, snapshot);
+      await runSpeakingCheckJob({ ...adapter, getReviewConversation: async () =>
+        saved || { messages: snapshot, source: 'fixture' } }, job, (input, deps) =>
+        checkSubmission(input, { ...deps, analyzeStages: async () => analysis }));
+    };
+    const noFree = { status: 'not_observed', promptId: null, answerId: null };
+    const found = (promptId, answerId) => ({ status: 'found', promptId, answerId });
+    const guided = { introduction: found('C1', 'H2'), guided: found('C3', 'H4'), free: noFree };
+    await submitLink(url(551));
+    const pending = (await open()).links[0];
+    assert.equal(pending.check_status, 'pending');
+    await withWorker(chat.slice(0, 4), { ...guided, free: { ...noFree, status: 'insufficient_context' } });
+    const review = (await open()).links[0];
+    assert.equal(review.id, pending.id);
+    assert.equal(review.share_url, url(551));
+    assert.equal(review.check_code, 'CHECK_REVIEW_REQUIRED');
+    assert.equal(review.retryable, true);
+    const retry = { ...f.identity, linkId: review.id, requestId: exercise(551) };
+    for (let copy = 0; copy < 2; copy++) {
+      const response = await request(app).post(base + '/checks/retry').send(retry).expect(202);
+      assert.equal(response.body.check.id, review.id);
+    }
+    await withWorker(chat.slice(0, 4), guided, true);
+    const missing = (await open()).links[0];
+    assert.equal(missing.id, review.id);
+    assert.equal(missing.check_code, 'PRACTICE_INCOMPLETE');
+    assert.match(missing.evidence.checkMessage, /thiếu phần luyện tự do/);
+    assert.equal(missing.evidence.insertionStages.free, 'not_observed');
+    assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM speaking_independent.receipt')).rows[0].n, 0);
+    await submitLink(url(552));
+    await withWorker(chat, { ...guided, free: found('C5', 'H6') });
+    assert.equal((await open()).links[0].check_status, 'accepted');
+    const receipt = await f.service.finish(f.identity);
+    assert.equal((await f.service.finish(f.identity)).id, receipt.id);
+    assert.equal((await open()).receipt.id, receipt.id);
+    assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM speaking_independent.receipt')).rows[0].n, 1);
+  } finally {
+    await f.db.close();
+  }
 });
