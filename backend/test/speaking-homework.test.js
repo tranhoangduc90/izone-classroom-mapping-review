@@ -525,7 +525,7 @@ test('Lesson 3 phân tích bốn link, ghi danh sách Bác sĩ AI đúng học v
           const prompt=JSON.parse(options.body).prompt;
           const [,evidenceRef]=prompt.match(/\[(E[a-f0-9]{16}\.\d+)\] Chủ ngữ/);
           const matches=part==='clarify_1'||part==='freestyle'
-            ? [{exerciseNumber:1,evidenceRef,reason:'Lỗi hòa hợp chủ ngữ và động từ.'}]
+            ? [{exerciseNumber:1,evidenceRef,learnerMessage:2,learnerQuote:'I goes to school',reason:'Lỗi hòa hợp chủ ngữ và động từ.'}]
             : [];
           return Response.json({text:JSON.stringify({confidence:0.9,matches})});
         }),
@@ -662,7 +662,7 @@ test('AI Bác sĩ chỉ nhận ID trong danh mục và trích dẫn đúng lời
   const call = async (_url,options) => {
     const prompt=JSON.parse(options.body).prompt;
     const [,evidenceRef]=prompt.match(/\[(E[a-f0-9]{16}\.1)\] Chủ ngữ/);
-    return Response.json({text:JSON.stringify({confidence:0.9,matches:[{exerciseNumber:1,evidenceRef,reason:'S-V'}]})});
+    return Response.json({text:JSON.stringify({confidence:0.9,matches:[{exerciseNumber:1,evidenceRef,learnerMessage:1,learnerQuote:'I goes to school',reason:'S-V'}]})});
   };
   assert.equal((await analyzeDoctorConversation('freestyle', conversation, catalog,
     'https://example.test/ai', call)).length, 1);

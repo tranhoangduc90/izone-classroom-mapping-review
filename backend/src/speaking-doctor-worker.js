@@ -37,7 +37,7 @@ function collectDoctorMatches(part, proposed, available, resolveEvidence) {
 function doctorEvidenceTranscript(messages, excerpts) {
   const scope=createHash('sha256').update(JSON.stringify(messages.map(({role,text})=>[role,text]))).digest('hex').slice(0,16);
   return messages.map((message, index) => {
-    if (message.role === 'user') return 'HỌC VIÊN: ' + message.text;
+    if (message.role === 'user') return 'HỌC VIÊN [tin ' + (index + 1) + ']: ' + message.text;
     // Up to 80 Unicode code points, so every original excerpt fits the 160-unit storage limit.
     const segments = message.text.match(/[^\r\n]{1,80}/gu) || [];
     return 'CHATGPT:\n' + segments.map(segment => {
@@ -70,7 +70,7 @@ export async function analyzeDoctorConversation(part, conversation, catalog,
     JSON.stringify(catalog.exercises.map((exercise, index) => ({ number: index + 1, title: exercise.title }))),
   ];
   async function propose(attempt) {
-    const format='Chỉ trả JSON object dạng {"confidence":0.9,"matches":[{"exerciseNumber":12,"evidenceRef":"E0123456789abcdef.1","reason":"lý do ngắn bằng tiếng Việt"}]}. evidenceRef là mã đầy đủ trong ngoặc vuông ngay trước lời CHATGPT trực tiếp chỉ ra lỗi hoặc điểm cần cải thiện. Dùng mã thuộc hội thoại dưới đây. Nếu không chắc về ghép bài, bỏ bài đó.';
+    const format='Chỉ trả JSON object dạng {"confidence":0.9,"matches":[{"exerciseNumber":12,"evidenceRef":"E0123456789abcdef.1","learnerMessage":2,"learnerQuote":"cụm nguyên văn của học viên","reason":"lý do ngắn bằng tiếng Việt"}]}. evidenceRef là mã đầy đủ trong ngoặc vuông ngay trước lời CHATGPT trực tiếp chỉ ra lỗi hoặc điểm cần cải thiện. Dùng mã thuộc hội thoại dưới đây. learnerMessage là số tin HỌC VIÊN trước góp ý. Sao chép learnerQuote từ đúng tin đó, gồm những từ khiến chatbot góp ý. Chỉ chọn khi câu của học viên và góp ý cùng một vấn đề. Nếu không chắc, bỏ đề xuất.';
     const correction=attempt===2?'Phản hồi trước có DOCTOR_AI_EVIDENCE_INVALID. Kiểm lại mã nguồn và giữ tiêu chí.':'';
     const prompt = [...instructions, format, correction, 'HỘI THOẠI:', transcript].join('\n\n');
     const response = await speakingProviderCall('doctor_ai', call, {
@@ -84,8 +84,16 @@ export async function analyzeDoctorConversation(part, conversation, catalog,
     return parseAiBody(await response.json());
   }
 
-  const resolve=match=>Object.hasOwn(match,'evidenceQuote')||Object.hasOwn(match,'evidenceMessage')
-    ? null : excerpts.get(match.evidenceRef);
+  const resolve = match => {
+    if (Object.hasOwn(match,'evidenceQuote') || Object.hasOwn(match,'evidenceMessage')) return null;
+    const evidence = excerpts.get(match.evidenceRef);
+    const position = match.learnerMessage;
+    const learner = messages[position - 1];
+    const quote = typeof match.learnerQuote === 'string' ? match.learnerQuote.trim() : '';
+    if (!evidence || !Number.isSafeInteger(position) || position >= evidence.evidenceMessage
+        || learner?.role !== 'user' || !quote || quote.length > 160 || !learner.text.includes(quote)) return null;
+    return evidence;
+  };
   const proposed = await propose(1);
   const matches = collectDoctorMatches(part, proposed, available, resolve);
   if (!proposed.length || matches.length) return matches;
