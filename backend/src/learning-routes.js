@@ -271,14 +271,14 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   const monitoredReader = createScheduleMonitor(erpScheduleReader, {classIds:warmClasses});
   const configuredIds=value=>new Set(value.split(',').map(id=>id.trim()).filter(id=>/^[1-9]\d{0,17}$/u.test(id)));
   const portalClassIds=configuredIds(portalFirstClasses),portalCourseIds=configuredIds(portalFirstCourses);
-  const portalFirstForClass=async classId=>portalClassIds.has(String(classId))
-    ||Boolean(portalCourseIds.size&&portalCourseIds.has(await classPolicy?.sourceCourseId?.(classId)));
+  const portalFirstForClass=async (classId,timing)=>portalClassIds.has(String(classId))
+    ||Boolean(portalCourseIds.size&&portalCourseIds.has(await classPolicy?.sourceCourseId?.(classId,timing)));
   const commentSessionIds=configuredIds(commentPortalSessionClassIds);
   const commentPortalSessionForClass=async classId=>commentSessionIds.has(String(classId))&&await portalFirstForClass(classId);
   const portalWindowIds=configuredIds(process.env.LEARNING_PORTAL_WINDOW_CLASS_IDS||'');
   const portalWindowCourses=configuredIds(process.env.LEARNING_PORTAL_WINDOW_COURSES||'');
-  const portalWindowForClass=async classId=>portalWindowIds.has(String(classId))
-    ||Boolean(portalWindowCourses.size&&portalWindowCourses.has(await classPolicy?.sourceCourseId?.(classId)));
+  const portalWindowForClass=async (classId,timing)=>portalWindowIds.has(String(classId))
+    ||Boolean(portalWindowCourses.size&&portalWindowCourses.has(await classPolicy?.sourceCourseId?.(classId,timing)));
   const readPortal=portalAssignmentScheduleReader&&(async classId=>{
     const started=performance.now();
     let status='ok';

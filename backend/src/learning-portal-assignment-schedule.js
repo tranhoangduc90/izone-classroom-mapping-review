@@ -80,8 +80,10 @@ export function createPortalTokenReader({ credentialsFile, fetchImpl, logger }) 
 
 // Portal supplies the ID, start and status. A faulty end time is kept in the
 // attendance fingerprint, but does not change the identity or order of a lesson.
-export function createPortalAssignmentScheduleReader({ credentialsFile, fetchImpl = fetch, logger } = {}) {
-  const auth = createPortalTokenReader({ credentialsFile, fetchImpl, logger });
+export function createPortalAssignmentScheduleReader({
+  credentialsFile, fetchImpl = fetch, logger, tokenReader
+} = {}) {
+  const auth = tokenReader ?? createPortalTokenReader({ credentialsFile, fetchImpl, logger });
   return async classId => {
     if (!/^[1-9]\d{0,17}$/u.test(classId)) throw Error('PORTAL_CLASS_INVALID');
     const token = await auth.get();
