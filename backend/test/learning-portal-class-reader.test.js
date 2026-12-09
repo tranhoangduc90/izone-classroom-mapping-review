@@ -118,6 +118,7 @@ test('Portal timeouts and invalid payloads are distinct in source telemetry', as
   const traces = [];
   const responses = [
     () => { throw new DOMException('fixture', 'TimeoutError'); },
+    () => { throw new DOMException('fixture', 'TimeoutError'); },
     () => new Response('invalid JSON'),
     () => Response.json({data: {id: 12}})
   ];
@@ -129,4 +130,57 @@ test('Portal timeouts and invalid payloads are distinct in source telemetry', as
   const outcomes = ['PORTAL_CLASS_TIMEOUT', 'PORTAL_CLASS_JSON_INVALID', 'PORTAL_CLASS_ROW_INVALID'];
   for (const code of outcomes) await assert.rejects(reader.detail('12'), {code});
   assert.deepEqual(traces.map(trace => trace.status), outcomes);
+});
+
+test('a missing class stays missing and a failed directory page can be retried', async () => {
+  const visited = [];
+  let broken = true;
+  const reader = createLearningPortalClassReader({
+    auth: tokenReader(),
+    fetchImpl: async url => {
+      const target = new URL(url);
+      if (target.pathname.endsWith('/99')) return Response.json({}, {status:404});
+      const page = target.searchParams.get('page_index');
+      visited.push(page);
+      if (page === '1' && broken) return Response.json({}, {status:503});
+      return Response.json({total:2,data:page==='0'?[row(10,4)]:[row(11,5)]});
+    }
+  });
+  await assert.rejects(reader.detail('99'), {httpStatus:404});
+  await assert.rejects(reader.list(), {httpStatus:503});
+  broken = false;
+  assert.deepEqual((await reader.list()).map(value=>value.class_id), ['10','11']);
+  assert.deepEqual(visited, ['0','1','0','1']);
+});
+
+test('a foreground network error shares one retry and a new process cache starts cold', async () => {
+  const traces = [];
+  let calls = 0;
+  let fail = false;
+  const reader = createLearningPortalClassReader({
+    auth: tokenReader(),
+    logger: {info: message => traces.push(JSON.parse(message))},
+    fetchImpl: async () => {
+      calls++;
+      if (fail || calls === 1) throw new TypeError('fixture network unavailable');
+      return Response.json({data:row(10,4)});
+    }
+  });
+  const cache = createLearningPortalClassCache(reader.detail,{backgroundRefresh:false});
+  const timing = [{},{}];
+  await Promise.all(timing.map(entry=>cache('10',{timing:entry})));
+  assert.equal(calls,2);
+  assert.equal(traces[0].networkRetries,1);
+  assert.deepEqual(timing.map(entry=>entry.classMetadataCache),['miss','coalesced']);
+  await cache('10');
+  assert.equal(calls,2);
+  const afterRestart = createLearningPortalClassCache(reader.detail,{backgroundRefresh:false});
+  const cold = {};
+  await afterRestart('10',{timing:cold});
+  assert.equal(cold.classMetadataCache,'miss');
+  assert.equal(calls,3);
+  fail = true;
+  await assert.rejects(reader.detail('10',{background:true}),{code:'PORTAL_CLASS_SOURCE_ERROR'});
+  assert.equal(calls,4);
+  assert.equal(traces.at(-1).networkRetries,0);
 });

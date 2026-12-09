@@ -34,21 +34,34 @@ export function createLearningPortalClassReader({auth, fetchImpl = fetch, logger
     const started = performance.now();
     let httpStatus;
     let outcome = 'ok';
+    let networkRetries = 0;
     try {
       if (now() < retryAt) throw portalReadError('PORTAL_CLASS_RATE_LIMITED', 429);
-      async function request(token) {
+      let token = await auth.get();
+      const deadline = performance.now() + 5000;
+      function request(maximumMs) {
+        const remaining = Math.floor(deadline - performance.now());
+        if (remaining < 1) throw new DOMException('Portal deadline elapsed', 'TimeoutError');
         return fetchImpl(url, {
           headers: {Accept: 'application/json', Authorization: `Bearer ${token}`},
           redirect: 'error',
-          signal: AbortSignal.timeout(5000)
+          signal: AbortSignal.timeout(Math.min(maximumMs, remaining))
         });
       }
-      let token = await auth.get();
-      let response = await request(token);
+      let response;
+      try {
+        response = await request(background ? 5000 : 3500);
+      } catch (error) {
+        // The shared cache lets one foreground read retry for all waiting callers.
+        if (background || performance.now() >= deadline ||
+            !(error instanceof TypeError || error.name === 'TimeoutError')) throw error;
+        networkRetries = 1;
+        response = await request(5000);
+      }
       if (response.status === 401) {
         auth.invalidate(token);
         token = await auth.get();
-        response = await request(token);
+        response = await request(5000);
       }
       httpStatus = response.status;
       if (httpStatus === 401) auth.invalidate(token);
@@ -76,7 +89,7 @@ export function createLearningPortalClassReader({auth, fetchImpl = fetch, logger
     } finally {
       try {
         logger?.info?.(JSON.stringify({type: 'progress_log_read', operation, source: 'portal', background,
-          status: outcome, httpStatus, durationMs: Math.round(performance.now() - started),
+          status: outcome, httpStatus, networkRetries, durationMs: Math.round(performance.now() - started),
           serverOccurredAt: new Date().toISOString()}));
       } catch { /* Telemetry must not change the API result. */ }
     }
