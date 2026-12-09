@@ -4,8 +4,11 @@ const localDate = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Ho_Chi_Minh'}
 const isRunning = (row,today) => row?.class_status === 'on_going'
   && Boolean(row.class_started_at) && row.class_started_at <= today;
 
-export function createLearningClassPolicy({pool,directoryReader,now=()=>new Date()}) {
+export function createLearningClassPolicy({
+  pool,directoryReader,classReader,portalSourceForClass=()=>true,now=()=>new Date()
+}) {
   const readCourseId='4';
+  const readPortalClass = classId => Boolean(classReader && portalSourceForClass(classId));
   let directory=null,lastDirectory=null,expires=0,pending;
 
   async function load({fresh=false}={}) {
@@ -34,12 +37,22 @@ export function createLearningClassPolicy({pool,directoryReader,now=()=>new Date
       canReadCourse56:!all&&scope.course_scope===true};
   }
 
+  async function readClass(classId, options) {
+    try {
+      return await classReader(String(classId), options);
+    } catch {
+      throw new LearningError('CLASS_STATUS_UNAVAILABLE',
+        'Chưa xác minh được thông tin lớp trên Portal. Hãy thử lại.',503);
+    }
+  }
+
   async function courseClass(actor,classId) {
     if(!actor.canReadCourse56)return null;
-    const catalog=await load();
-    if(!catalog)throw new LearningError('CLASS_STATUS_UNAVAILABLE',
-      'Chưa xác minh được trạng thái lớp trên ERP. Hãy tải lại danh sách.',503);
-    const entry=catalog.get(String(classId));
+    const direct=readPortalClass(classId);
+    const catalog=direct?null:await load();
+    if(!direct&&!catalog)throw new LearningError('CLASS_STATUS_UNAVAILABLE',
+      'Chưa xác minh được trạng thái lớp. Hãy tải lại danh sách.',503);
+    const entry=direct?await readClass(classId):catalog.get(String(classId));
     if(entry?.course_id===readCourseId&&!isRunning(entry,localDate.format(now())))
       throw new LearningError('CLASS_ACCESS_DENIED','Bạn chỉ được xem các lớp khóa 56 đang học.',403);
     return entry?.course_id===readCourseId?entry:null;
@@ -82,17 +95,22 @@ export function createLearningClassPolicy({pool,directoryReader,now=()=>new Date
   function deliveryCheck({fresh=false}={}) {
     // Share one source read across the targets, including when the source fails.
     let snapshot;
+    const destinations=new Map();
     return async classId=>{
-      const catalog=await (snapshot??=load({fresh}));
-      if(!catalog?.has(String(classId)))throw new LearningError('CLASS_STATUS_UNAVAILABLE',
-        'Chưa xác minh được trạng thái lớp trên ERP. Hãy tải lại danh sách.',503);
-      if(!isRunning(catalog.get(String(classId)),localDate.format(now())))throw new LearningError('CLASS_NOT_ONGOING',
+      classId=String(classId);
+      const direct=readPortalClass(classId);
+      if(direct&&!destinations.has(classId))destinations.set(classId,readClass(classId,{fresh}));
+      const entry=direct?await destinations.get(classId):(await (snapshot??=load({fresh})))?.get(classId);
+      if(!entry)throw new LearningError('CLASS_STATUS_UNAVAILABLE',
+        'Chưa xác minh được trạng thái lớp. Hãy tải lại danh sách.',503);
+      if(!isRunning(entry,localDate.format(now())))throw new LearningError('CLASS_NOT_ONGOING',
         'Lớp hiện không ở trạng thái đang học. Hãy chọn lớp khác.',409);
     };
   }
 
   // Course identity can use the last known directory during an outage. Never use it for access checks.
-  async function sourceCourseId(classId){
+  async function sourceCourseId(classId,timing){
+    if(readPortalClass(classId))return (await readClass(classId,{timing})).course_id;
     const catalog=await load()||lastDirectory;
     return catalog?.get(String(classId))?.course_id||null;
   }

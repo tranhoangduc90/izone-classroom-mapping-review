@@ -7,10 +7,12 @@ import helmet from 'helmet';
 import { z } from 'zod';
 import { createAuthService } from './auth.js';
 import { createLearningRouter } from './learning-routes.js';
+import { createLearningPortalClassReader } from './learning-portal-class-reader.js';
 import { createLearningErpScheduleReader, createLearningErpClassDirectoryReader } from './learning-erp-schedule.js';
+import { createLearningPortalClassCache } from './learning-portal-class-cache.js';
 import { createLearningClassPolicy } from './learning-class-policy.js';
 import {createPortalClassRosterReader} from './learning-portal-class-roster.js';
-import { createPortalAssignmentScheduleReader } from './learning-portal-assignment-schedule.js';
+import { createPortalAssignmentScheduleReader, createPortalTokenReader } from './learning-portal-assignment-schedule.js';
 import { createLearningTestSourceReader } from './learning-test-sources.js';
 import { createLearningTestResultReader } from './learning-test-results.js';
 import { createSpeakingHomeworkRouter } from './speaking-homework-routes.js';
@@ -1353,14 +1355,44 @@ export function createApp({
     throw new Error('LEARNING_ENABLED cần một database pool riêng cho schema learning.');
   }
   if (config.learningEnabled) {
-    const erpSource = {
+    const credentialsFile = config.learningPortalScheduleCredentialsFile;
+    const tokenReader = credentialsFile ? createPortalTokenReader({credentialsFile, fetchImpl: fetch, logger}) : null;
+    const portalClassReader = createLearningPortalClassReader({auth: tokenReader, logger});
+    const portalScheduleReader = tokenReader
+      ? createPortalAssignmentScheduleReader({tokenReader, logger}) : null;
+    const portalScheduleForLegacy = portalScheduleReader && (async classId => {
+      const schedule = await portalScheduleReader(String(classId));
+      // Older schedule consumers break equal-time ties by the ERP session ID.
+      schedule.sessions.sort((a, b) => a.startsAt.localeCompare(b.startsAt)
+        || a.erpSessionId.length - b.erpSessionId.length || a.erpSessionId.localeCompare(b.erpSessionId));
+      return {...schedule, fetchedAt: new Date().toISOString()};
+    });
+    const pilotIds = new Set((process.env.LEARNING_PORTAL_READ_PILOT_CLASS_IDS || '')
+      .split(',').map(id=>id.trim()).filter(Boolean));
+    if ([...pilotIds].some(id=>!/^[1-9]\d{0,17}$/u.test(id))) {
+      throw Error('LEARNING_PORTAL_READ_PILOT_CLASS_IDS_INVALID');
+    }
+    const portalSourceForClass = id => !pilotIds.size || pilotIds.has(String(id));
+    // The previous readers serve only classes outside the rollout. An already
+    // migrated class always stays on Portal, including during a source error.
+    const previousSource = pilotIds.size ? {
       url: config.learningErpScheduleMetabaseUrl,
       username: config.learningErpScheduleMetabaseUsername,
       password: config.learningErpScheduleMetabasePassword,
       timeoutMs: config.learningErpScheduleTimeoutMs
-    };
-    const scheduleReader = learningErpScheduleReader ?? createLearningErpScheduleReader(erpSource);
-    const classPolicy=createLearningClassPolicy({pool:learningPool,directoryReader:createLearningErpClassDirectoryReader(erpSource)});
+    } : null;
+    const previousSchedule = previousSource && createLearningErpScheduleReader(previousSource);
+    const scheduleReader = learningErpScheduleReader ?? (previousSchedule && portalScheduleForLegacy
+      ? id => (portalSourceForClass(id) ? portalScheduleForLegacy : previousSchedule)(id)
+      : portalScheduleForLegacy);
+    const classPolicy = createLearningClassPolicy({
+      pool: learningPool,
+      directoryReader: previousSource ? createLearningErpClassDirectoryReader(previousSource) : portalClassReader?.list,
+      classReader: createLearningPortalClassCache(portalClassReader?.detail, {
+        backgroundRefresh: process.env.LEARNING_PORTAL_CLASS_WARMING_ENABLED === '1'
+      }),
+      portalSourceForClass
+    });
     app.use('/api/learning', (req, res, next) => {
       if (req.get('x-progress-log-demo') === '1') {
         return res.status(403).json({ ok: false, error: 'DEMO_REQUEST_ON_LIVE_API', message: 'Trang thử đang kết nối sai dịch vụ.' });
@@ -1381,9 +1413,7 @@ export function createApp({
       classPolicy,
       portalClassRosterReader: config.learningPortalScheduleCredentialsFile?createPortalClassRosterReader({
         credentialsFile:config.learningPortalScheduleCredentialsFile,logger}):null,
-      portalAssignmentScheduleReader: createPortalAssignmentScheduleReader({
-        credentialsFile: config.learningPortalScheduleCredentialsFile, logger
-      }),
+      portalAssignmentScheduleReader: portalScheduleReader,
       testSourceReader: createLearningTestSourceReader({ pool }),
       testResultReader: learningTestResultReader ?? createLearningTestResultReader({ pool })
     });

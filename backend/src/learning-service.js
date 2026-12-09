@@ -380,20 +380,25 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       classId?'Lớp không thuộc phạm vi được cấp quyền.':'Không tìm thấy phiếu trong phạm vi được cấp quyền.',classId?403:404);
   }
 
-  async function resolvePortalWindow(database,assignmentId,classId,window,{forDisplay=false}={}){
-    if(!portalAssignmentReader||!await portalWindowForClass(classId))return window;
-    const {rows:[row]}=await database.query(`SELECT a.session_number,p.session_dates,
+  async function resolvePortalWindow(database,assignmentId,classId,window,{
+    forDisplay=false,fresh=false,portalWindowKnown=false,timing
+  }={}){
+    if(!portalAssignmentReader||(!portalWindowKnown&&!await portalWindowForClass(classId)))return window;
+    const {rows:[row]}=await measureJourney(timing,'portalBindingMs',()=>database.query(`SELECT a.session_number,p.session_dates,
       target.portal_session_id::text AS pinned_id,binding.target_session_id::text AS binding_id,binding.review_required
       FROM learning.form_assignment a
       LEFT JOIN learning.form_assignment_portal_target target ON target.assignment_id=a.id
       LEFT JOIN learning.portal_attendance_binding binding ON binding.assignment_id=a.id
-      LEFT JOIN learning.class_journey_plan p ON p.erp_course_class_id=a.erp_course_class_id WHERE a.id=$1::uuid`,[assignmentId]);
+      LEFT JOIN learning.class_journey_plan p ON p.erp_course_class_id=a.erp_course_class_id WHERE a.id=$1::uuid`,[assignmentId]));
     const portalId=row?.pinned_id||row?.binding_id||normalizeJourneySessionDates(row?.session_dates)
       .find(item=>item.sessionNumber===Number(row?.session_number))?.erpSessionId;
     if(!portalId)return window;
     let schedule;
     try{
-      const raw=await portalAssignmentReader(classId,{allowEmpty:true,displayOnly:forDisplay,allowStale:forDisplay});
+      const raw=await measureJourney(timing,'portalScheduleMs',()=>portalAssignmentReader(classId,{
+        allowEmpty:true, fresh, displayOnly:forDisplay, allowStale:forDisplay&&!fresh,
+        observe: timing ? cache=>{timing.portalScheduleCache=cache;} : undefined
+      }));
       schedule=assignmentPortalSchedule(classId,raw,{portalFirst:true});
     }catch{ /* A read failure keeps the last readable worksheet and blocks new admissions. */ }
     const conflict=row.review_required||row.pinned_id&&row.binding_id&&row.pinned_id!==row.binding_id;
@@ -494,29 +499,38 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     catch { throw new LearningError('ERP_SCHEDULE_UNAVAILABLE','Tạm thời chưa đọc được lịch Portal.',503); }
   }
 
-  async function currentPublicWindow(assignment,verifyPortalSchedule){
-    if(await portalWindowForClass(assignment.class.id)){
-      return {...assignment,submissionWindow:await resolvePortalWindow(pool,assignment.assignmentId,
-        assignment.class.id,assignment.submissionWindow,{forDisplay:true})};
+  async function currentPublicWindow(assignment,verifyPortalSchedule,timing){
+    if(timing){
+      timing.classId=assignment.class.id;
+      timing.portalScheduleVerification=verifyPortalSchedule===true;
     }
-    return verifyPortalSchedule?verifyPortalOpen(assignment):assignment;
+    if(await measureJourney(timing,'classMetadataMs',()=>portalWindowForClass(assignment.class.id,timing))){
+      return {...assignment,submissionWindow:await resolvePortalWindow(pool,assignment.assignmentId,
+        assignment.class.id,assignment.submissionWindow,{
+          forDisplay:true, fresh:verifyPortalSchedule, portalWindowKnown:true, timing
+        })};
+    }
+    return verifyPortalSchedule?verifyPortalOpen(assignment,timing):assignment;
   }
 
-  async function verifyPortalOpen(assignment) {
-    if(!await portalFirstForClass(assignment.class.id))return assignment;
-    const [saved,plan]=await Promise.all([
+  async function verifyPortalOpen(assignment,timing) {
+    if(!await measureJourney(timing,'portalFirstPolicyMs',()=>portalFirstForClass(assignment.class.id,timing)))return assignment;
+    const [saved,plan]=await measureJourney(timing,'portalBindingMs',()=>Promise.all([
       pool.query(`SELECT coalesce(t.portal_session_id,b.target_session_id)::text AS portal_id
         FROM learning.form_assignment a
         LEFT JOIN learning.form_assignment_portal_target t ON t.assignment_id=a.id
         LEFT JOIN learning.portal_attendance_binding b ON b.assignment_id=a.id
         WHERE a.id=$1::uuid`,[assignment.assignmentId]),
       pool.query(fetchLearningJourneyPlanSql,[assignment.class.id])
-    ]);
+    ]));
     const id=saved.rows[0]?.portal_id||normalizeJourneySessionDates(plan.rows[0]?.session_dates)
       .find(item=>item.sessionNumber===assignment.sessionNumber)?.erpSessionId;
     let current;
     try {
-      const raw=await portalAssignmentReader(assignment.class.id,{fresh:true,allowEmpty:true});
+      const raw=await measureJourney(timing,'portalScheduleMs',()=>portalAssignmentReader(assignment.class.id,{
+        fresh:true, allowEmpty:true,
+        observe: timing ? cache=>{timing.portalScheduleCache=cache;} : undefined
+      }));
       current=assignmentPortalSchedule(assignment.class.id,raw).sessions.filter(item=>item.erpSessionId===id);
     } catch { throw new LearningError('ERP_SCHEDULE_UNAVAILABLE','Chưa kiểm được lịch Portal trước khi mở phiếu.',503); }
     const lesson=current.length===1?current[0]:null;
@@ -641,7 +655,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       if(pendingPublicAssignments.has(publicToken)){
         if(timing)timing.definitionCache='coalesced';
         const assignment=await pendingPublicAssignments.get(publicToken);
-        return currentPublicWindow(assignment,verifyPortalSchedule);
+        return currentPublicWindow(assignment,verifyPortalSchedule,timing);
       }
       const pending=(async()=>{
         const result = await measureJourney(timing,'assignmentSqlMs',()=>pool.query(fetchPublicLearningAssignmentSql,[publicToken]));
@@ -657,7 +671,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       pendingPublicAssignments.set(publicToken,pending);
       try{
         const assignment=await pending;
-        return currentPublicWindow(assignment,verifyPortalSchedule);
+        return currentPublicWindow(assignment,verifyPortalSchedule,timing);
       }finally{pendingPublicAssignments.delete(publicToken);}
     },
 
