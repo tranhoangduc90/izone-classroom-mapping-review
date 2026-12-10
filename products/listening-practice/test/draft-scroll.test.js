@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {checkpoint,emptyDraft,issueLease,recoverCheckpoint} from '../src/domain.js';
+import request from 'supertest';
+import {createApp} from '../src/app.js';
+import {checkpoint,emptyDraft,issueLease,recoverCheckpoint,uuid} from '../src/domain.js';
 
 const code='67-practice-listening_c21_t1_full_test';
 
 function attempt(){
- const a={id:'fixture-full-listening',no:1,code,phase:'listening',usedMs:1146000,draft:{
+ const a={id:uuid(),no:1,code,phase:'listening',usedMs:1146000,draft:{
   ...emptyDraft(code),sequence:1390,activeQuestion:30,audioPosition:1146,
   answers:Object.fromEntries(Array.from({length:27},(_,i)=>[i+1,'fixture'])),
   flags:[27],notes:'Keep this note',annotations:[{id:'fixture',kind:'highlight',rootKey:'listening-part3-left',
@@ -36,15 +38,22 @@ test('full Listening saves and resumes a draft with Safari scroll bounce',()=>{
  assert.equal(snapshot.scroll.passage,-12.5);
 });
 
-test('draft validation keeps rejecting unrelated malformed data and logs the field only',t=>{
+test('HTTP rejects malformed drafts and logs only the field names and request metadata',async t=>{
  const {a,lease}=attempt();
  const warn=t.mock.method(console,'warn',()=>{});
- const malformed={...a.draft,sequence:1391,answers:{41:'private answer'},
+ const snapshot={...a.draft,sequence:1391,answers:{41:'private answer'},
   scroll:{passage:'private value',questions:{all:-5}}};
- assert.throws(()=>recoverCheckpoint(a,malformed,lease,300000),{code:'INVALID_DRAFT'});
+ const service={resume({recovery}){recoverCheckpoint(a,recovery.snapshot,recovery.lease,300000);}};
+ const app=createApp({pool:{},service,origins:[]});
+ const response=await request(app).post('/api/resume').set('Authorization','Bearer fixture-token')
+  .send({attemptId:a.id,owner:'original-tab',operationId:uuid(),recovery:{snapshot,lease}});
+ assert.equal(response.status,400);
+ assert.equal(response.body.error.code,'INVALID_DRAFT');
  assert.equal(a.draft.sequence,1390);
  assert.equal(warn.mock.callCount(),1);
  assert.deepEqual(JSON.parse(warn.mock.calls[0].arguments[0]),{
-  event:'listening_draft_rejected',code:'INVALID_DRAFT',attemptId:a.id,fields:['answers','scroll'],
+  event:'listening_draft_rejected',requestId:response.body.error.requestId,action:'resume',
+  code:'INVALID_DRAFT',attemptId:a.id,fields:['answers','scroll'],annotationCount:1,
+  annotationLimit:200,snapshotBytes:Buffer.byteLength(JSON.stringify(snapshot)),
  });
 });
