@@ -114,11 +114,9 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
     if (templates.includes(documentId) ||
         (work.assigneeMode === 'INDIVIDUAL_STUDENTS' && !work.individualStudentsOptions?.studentIds?.includes(googleUserId)))
       fail('CLASSROOM_COPY_NOT_ASSIGNED', 'File không phải bản Docs cá nhân được giao cho học viên.');
-    const [selected, submission, student] = await Promise.all([
+    const [, submission, student] = await Promise.all([
       selectDocument(templates, assignmentCode), google.submission(courseId, courseWorkId, submitted), google.student(courseId, googleUserId),
     ]);
-    if (selected.file.id !== assignment.templateDocumentId)
-      fail('CLASSROOM_COPY_TEMPLATE_CHANGED', 'Mẫu Homework đã đổi sau khi đăng ký.');
     if (submission?.id !== submitted || submission.courseId !== courseId || submission.courseWorkId !== courseWorkId
         || submission.userId !== googleUserId || student?.courseId !== courseId || student.userId !== googleUserId
         || student.profile?.id !== googleUserId || !hasEmail(student.profile.emailAddress) || !student.profile.name?.fullName?.trim())
@@ -150,10 +148,9 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
       ...(includeDocument?{document:chosen.document}:{}) };
   }
 
-  async function inspectTeachingScope(input,assignment) {
+  async function inspectTeachingScope(input) {
     const {course,work,mapping}=await coursework(input);
-    if(!materialIds(work).includes(assignment.templateDocumentId))
-      fail('CLASSROOM_COPY_TEMPLATE_CHANGED','Mẫu Speaking đã thay đổi. Cần đối soát trước khi xem.',409);
+    await selectDocument(materialIds(work),input.assignmentCode);
     return {className:course.name,title:work.title,mapping};
   }
 
