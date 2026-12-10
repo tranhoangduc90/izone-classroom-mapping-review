@@ -415,3 +415,36 @@ test('bài bổ trợ chỉ nêu thiếu nói lại khi dẫn chứng ba bước
   const incomplete={confidence:0.98,matched:true,completed:false,review:{status:'insufficient_context'}};
   assert.equal((await analyzePracticeConversation(messages,'Luyện nói',call(incomplete))).needsReview,true);
 });
+
+test('story evidence derives positions from scoped references when the model omits duplicate indices',async t=>{
+ const refs=completed.map(({questionMessage,answers,...entry})=>({
+   ...entry,answers:answers.map(({quote})=>({quote}))
+ }));
+ const f=await fixture(t,[{confidence:0.95,completed:refs}]);
+ const result=await f.run();
+ assert.equal(result.kind,'pass');
+ assert.equal(result.completedTurns.length,4);
+ assert.equal(f.calls.length,1);
+});
+
+test('supplemental speaking recognizes a revision after feedback explicitly returns to the first question',async()=>{
+ const chat=[
+   {role:'assistant',text:'Who was your favourite teacher at school, and why did you like him or her?'},
+   {role:'user',text:'I really liked my secondary school physics teacher because he made lessons quite interesting. He showed us simple experiments in class.'},
+   {role:'assistant',text:'Question 2:\nWhat do you like most about your hometown?'},
+   {role:'user',text:'Could you give feedback on my earlier answer?'},
+   {role:'assistant',text:'Your first answer was: I really liked my secondary school physics teacher because he made lessons quite interesting. Use a relative clause with who.'},
+   {role:'user',text:'I really liked my secondary school physics teacher, who made his lessons engaging with simple experiments.'},
+ ];
+ let calls=0;
+ const outcome=await analyzePracticeConversation(chat,'Mệnh đề quan hệ',async(_url,options)=>{
+   calls++;
+   const prompt=JSON.parse(options.body).prompt;
+   const reply={confidence:.95,matched:true,completed:true,questionMessage:1,questionText:'@m1.s1',
+     answerMessage:2,answerQuote:'@m2.s1',feedbackMessage:5,repeatMessage:6,repeatQuote:'@m6.s1'};
+   return Response.json({text:JSON.stringify(bindFixtureReferences(reply,prompt))});
+ });
+ assert.equal(outcome.completed,true);
+ assert.deepEqual(outcome.completedTurns,[[1,2,5,6]]);
+ assert.equal(calls,1);
+});
