@@ -110,3 +110,54 @@ for(const [label,code] of [['Buổi 8',CODE],['Buổi 10',C10],['Full 4 part',FU
   }finally{await f.close();}
  });
 }
+
+test('L19-OLD-TAB-101: tiếp tục đúng lượt và giữ 29 câu khi nháp cũ có mục tô sáng 101',async t=>{
+ const f=await setup(FULL);t.after(f.close);
+ const {default:request}=await import('supertest');
+ const {createApp}=await import('../src/app.js');
+ const app=createApp({pool:f.pool,service:f.service,origins:['https://page.test']});
+ const post=(action,body)=>request(app).post('/api/'+action).set('Authorization','Bearer '+f.token).send(body);
+ const answers=Object.fromEntries(Array.from({length:29},(_,i)=>[i+1,'fixture '+(i+1)]));
+ const annotation=i=>({id:'mark-'+i,kind:'highlight',rootKey:'listening-part3-right',skill:'reading',start:2*i,end:2*i+1,quote:'x',questionRef:'29'});
+ Object.assign(f.d,{answers,annotations:Array.from({length:100},(_,i)=>annotation(i))});
+ await f.advanceListening(50000);
+ const before=f.d.audioPosition;
+ const newer={...f.d,sequence:f.d.sequence+1,annotations:[...f.d.annotations,annotation(100)]};
+ f.advance(300000);
+ const payload={attemptId:f.id,owner:'device1',operationId:uuid(),recovery:{lease:f.input.lease,snapshot:newer}};
+ const resumed=await post('resume',payload);
+ assert.equal(resumed.status,200,resumed.body.error?.code);
+ const attempt=resumed.body.attempts[0];
+ assert.equal(resumed.body.attempts.length,1);
+ assert.equal(attempt.id,f.id);
+ assert.equal(attempt.no,1);
+ assert.equal(attempt.audioPosition,before);
+ assert.equal(attempt.usedMs,50000);
+ assert.deepEqual(attempt.answers,answers);
+ assert.deepEqual(attempt.annotations,newer.annotations);
+ const replay=await post('resume',payload);
+ assert.equal(replay.body.lease.id,resumed.body.lease.id);
+ const row=(await f.pool.query('SELECT state FROM listening_practice.work WHERE binding_id=$1',[f.start.identity.bindingId])).rows[0];
+ assert.equal(row.state.attempts.length,1);
+ assert.deepEqual(row.state.attempts[0].draft.answers,answers);
+
+ const annotations=Array.from({length:200},(_,i)=>annotation(i));
+ const edge={...newer,sequence:newer.sequence+1,activeMs:0,annotations};
+ const proof=resumed.body.lease;
+ const paused=await post('pause',{attemptId:f.id,lease:proof,snapshot:edge});
+ assert.equal(paused.status,200,paused.body.error?.code);
+ const continuation={attemptId:f.id,owner:'device1',recovery:{lease:proof,snapshot:{...edge,sequence:edge.sequence+1}}};
+ const overflow=await post('resume',{...continuation,operationId:uuid(),recovery:{lease:proof,snapshot:{...continuation.recovery.snapshot,annotations:[...annotations,annotation(200)]}}});
+ assert.equal(overflow.body.error?.code,'ANNOTATION_LIMIT');
+ const tooLarge=await post('resume',{...continuation,operationId:uuid(),recovery:{lease:proof,snapshot:{...edge,annotations:annotations.map(item=>({...item,note:'x'.repeat(3000)}))}}});
+ assert.equal(tooLarge.status,413);
+ assert.equal(tooLarge.body.error?.code,'DRAFT_TOO_LARGE');
+ const rest=await post('resume',{...continuation,operationId:uuid()});
+ assert.equal(rest.status,200,rest.body.error?.code);
+ const done=await post('submit',{attemptId:f.id,operationId:uuid(),method:'manual',lease:rest.body.lease,snapshot:continuation.recovery.snapshot});
+ assert.equal(done.status,200,done.body.error?.code);
+ assert.equal(done.body.attempts[0].id,f.id);
+ assert.equal(done.body.attempts[0].status,'submitted');
+ assert.deepEqual(done.body.attempts[0].answers,answers);
+ assert.equal(done.body.attempts[0].annotations.length,200);
+});

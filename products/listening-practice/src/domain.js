@@ -21,12 +21,13 @@ const answer=z.string().max(80);
 // Safari can report an offset below zero while the scroll container bounces at the top.
 const scrollOffset=z.number().transform(offset=>Math.max(0,offset));
 export const timingFor=(code=CODE)=>authoredLesson(code)||{code,audioMs:AUDIO_MS,reviewMs:REVIEW_MS,totalMs:TOTAL_MS,questionIds};
+export const LISTENING_ANNOTATION_LIMIT=200;
 export const snapshotSchema=z.object({
  answers:z.record(z.string(),answer).refine(a=>Object.keys(a).every(n=>questionIds.includes(n))),
  flags:z.array(z.number().int().min(21).max(30)).max(10),notes:z.string().max(10000),
  annotations:z.array(z.object({id:z.string().max(80),kind:z.enum(['highlight','note']),
  rootKey:z.string().max(80),skill:z.literal('reading'),start:z.number().int().nonnegative(),end:z.number().int().positive(),
- quote:z.string().max(10000),questionRef:z.string().max(100),note:z.string().max(10000).optional()}).strict()).max(100),
+ quote:z.string().max(10000),questionRef:z.string().max(100),note:z.string().max(10000).optional()}).strict()).max(LISTENING_ANNOTATION_LIMIT),
  scroll:z.object({passage:scrollOffset,questions:z.record(z.string(),scrollOffset)}),
  activeQuestion:z.number().int().min(21).max(30),tab:z.enum(['mcq','flowchart']),
  mobilePane:z.enum(['passage','questions']).optional(),notesOpen:z.boolean().optional(),
@@ -42,8 +43,12 @@ export function validateSnapshot(input,code=CODE,attemptId){
  const parsed=schema.safeParse(input);
  if(!parsed.success){
   const fields=[...new Set(parsed.error.issues.map(({path:[field]})=>Object.hasOwn(snapshotSchema.shape,field)?field:'snapshot'))];
-  console.warn(JSON.stringify({event:'listening_draft_rejected',code:'INVALID_DRAFT',attemptId,fields}));
-  fail('INVALID_DRAFT','Nháp gửi lên không hợp lệ.',400);
+  const annotationCount=Array.isArray(input?.annotations)?input.annotations.length:undefined;
+  const overLimit=parsed.error.issues.every(issue=>issue.path.length===1&&issue.path[0]==='annotations'&&issue.code==='too_big');
+  const error=new ListeningError(overLimit?'ANNOTATION_LIMIT':'INVALID_DRAFT',
+   overLimit?`Bài này hỗ trợ tối đa ${LISTENING_ANNOTATION_LIMIT} mục Highlight và Note.`:'Nháp gửi lên không hợp lệ.',400);
+  error.draftDiagnostic={attemptId,fields,annotationCount,annotationLimit:LISTENING_ANNOTATION_LIMIT,snapshotBytes:Buffer.byteLength(JSON.stringify(input??null))};
+  throw error;
  }
  return parsed.data;
 }
