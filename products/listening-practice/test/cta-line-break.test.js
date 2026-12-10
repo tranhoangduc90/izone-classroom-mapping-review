@@ -107,3 +107,14 @@ test('Biên nhận Classroom hợp lệ đi qua tuyến cũ mà không ghi lại
   selectedLink=undefined;
   await assert.rejects(handle(event),{code:'DOC_READBACK_FAILED'});
 });
+
+test('Mã ở ô khác bị giữ chờ, mẫu nút lồng ngay trước mã vẫn được nhận',()=>{
+  const label=paragraph(1,CTA),marker=paragraph(100,CODE);
+  const table=(...contents)=>({table:{tableRows:[{tableCells:contents.map(content=>({content}))}]}});
+  const wrong=example([table([label],[marker])]);
+  assert.throws(()=>findListeningCta(wrong),{code:'CTA_CODE_MISMATCH'});
+  assert.throws(()=>planDocWrite(wrong,binding,job),{code:'DOC_CODE_MISMATCH'});
+  const nested=example([table([table([label]),marker])]);
+  assert.deepEqual(findListeningCta(nested),{tabId});
+  assert.equal(planDocWrite(nested,binding,job).requests.length,1);
+});

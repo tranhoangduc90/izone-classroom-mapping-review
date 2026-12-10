@@ -52,18 +52,21 @@ const normalizeCtaLabel=value=>value.normalize('NFKC').trim().replace(/\s+/gu,' 
 
 export function ctaParagraphs(content){
  const paragraphs=[];
- function scan(items){
+ function scan(items,oneCellTable){
   let flow={};
   for(const element of items||[]){
    if(element.paragraph){
     const parts=element.paragraph.elements||[],rs=runs([element]);
     const textOnly=parts.every(part=>part.textRun);
-    paragraphs.push({runs:rs,text:rs.map(run=>run.text).join(''),flow:textOnly?flow:null});
+    paragraphs.push({runs:rs,text:rs.map(run=>run.text).join(''),flow:textOnly?flow:null,series:items,element,oneCellTable});
     if(!textOnly)flow={};
     continue;
    }
    flow={};
-   for(const row of element.table?.tableRows||[])for(const cell of row.tableCells||[])scan(cell.content);
+   const rows=element.table?.tableRows||[];
+   const single=rows.length===1&&rows[0].tableCells?.length===1;
+   for(const row of rows)for(const cell of row.tableCells||[])
+    scan(cell.content,single?{parent:items,element}:undefined);
   }
  }
  scan(content);
@@ -105,8 +108,14 @@ export function findCtaLabels(paragraphs,{legacyInline=false}={}){
 }
 
 export function ctaCodeAfter(paragraphs,match){
- const next=paragraphs.slice(paragraphs.indexOf(match.last)+1).find(p=>p.text.trim());
- return next?.tabId===match.last.tabId ? next?.text.trim() : undefined;
+ const last=match.last;
+ const next=paragraphs.slice(paragraphs.indexOf(last)+1).find(p=>p.text.trim()||!p.flow);
+ if(!next?.flow||next.tabId!==last.tabId)return;
+ if(next.flow===last.flow)return next.text.trim();
+ if(last.oneCellTable?.parent!==next.series)return;
+ const previous=next.series.slice(0,next.series.indexOf(next.element)).findLast(element=>
+  !element.paragraph?.elements?.every(part=>part.textRun&&!part.textRun.content.trim()));
+ if(previous===last.oneCellTable.element)return next.text.trim();
 }
 
 function ctaRanges(match){
@@ -135,7 +144,7 @@ export function planDocWrite(document,binding,job){
   const matches=labels.length>1?labels.filter(match=>ctaCodeAfter(paragraphs,match)===lessonFor(binding.code||CODE).code):labels;
   if(matches.length!==1)fail('DOC_CTA_AMBIGUOUS','Nút mở bài bị thiếu hoặc trùng.');
   const match=matches[0];
-  if(match.requiresPair){
+  if(match.requiresPair||paragraphs.some(p=>/^67-(?:practice-)?reading[-_]/.test(p.text.trim()))){
    if(ctaCodeAfter(paragraphs,match)!==lessonFor(binding.code||CODE).code)fail('DOC_CODE_MISMATCH','Mã bài phải nằm ngay dưới đúng nút mở bài.');
   }
   const ranges=ctaRanges(match);
