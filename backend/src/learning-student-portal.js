@@ -42,7 +42,7 @@ export function registerStudentPortalRoutes(router,{pool,service,testResultReade
     const candidates=[...(journey.externalTests||[]),...journey.sessions.map(s=>s.testResult).filter(Boolean)];
     const source=candidates.find(r=>r.testSlug===testSlug&&r.resultRef===resultRef&&r.writing?.status==='ready');
     if(!source||!testResultReader?.readWriting)throw new LearningError('WRITING_RESULT_NOT_READY','Kết quả Writing đã thay đổi hoặc chưa sẵn sàng. Quay lại Hành trình để làm mới.',409);
-    const result=await testResultReader.readWriting({classId:journey.class.classId,studentRef:journey.student.studentRef,testSlug,resultRef});
+    const result=await testResultReader.readWriting({classId:journey.class.classId,studentRef:journey.student.studentRef,testSlug,resultRef,studentVisibility:true});
     if(!result)throw new LearningError('WRITING_RESULT_NOT_READY','Chưa mở được bản kết quả này. Quay lại Hành trình để làm mới.',409);
     res.set('Cache-Control','no-store');res.json({ok:true,result:{...result,title:source.title,class:journey.class,student:journey.student,readOnly:true}});
   }));
