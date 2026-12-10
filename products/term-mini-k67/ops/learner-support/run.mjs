@@ -55,7 +55,9 @@ try {
       return item;
     },
   }, pool);
-  const result = await reconcileK67Support({pool, ...source, expectedAt});
+  const result = await reconcileK67Support({
+    pool, ...source, expectedAt, projectScores: process.env.K67_SUPPORT_SCORE_PROJECTION === '1',
+  });
   log('k67_support_run', {...result, mode: shadow ? 'shadow' : 'active'});
   if (result.status === 'partial') process.exitCode = 2;
 } catch (error) {

@@ -97,7 +97,7 @@ function examsForStudent(book, slots, contactId) {
     const status = states.includes('conflict') ? 'conflict'
       : states.every(value => value === 'final') ? 'verified'
       : states.every(value => value === 'missing') ? 'missing' : 'pending';
-    const observation = {status, revision: versionOf(skills)};
+    const observation = {status, revision: versionOf(skills), displaySkills: Object.fromEntries(skills)};
     if (status === 'verified') {
       observation.grades = Object.fromEntries(skills.map(([skill, grade]) => [
         skill, {band: grade.band, receipt: grade.receipt, status: 'final', retake: grade.retake},

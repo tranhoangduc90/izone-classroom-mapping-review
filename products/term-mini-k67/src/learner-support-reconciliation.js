@@ -1,5 +1,7 @@
 import {decideK67LearnerSupport, k67SupportPolicyVersion} from './learner-support-policy.js';
 
+import {projectK67ScoreSummary} from './learner-support-scores.js';
+
 const erpId = /^[1-9]\d{0,18}$/u;
 const isErpId = value => typeof value === 'string' && erpId.test(value);
 const lockKey = 'learner-support:latest-complete-k67-v1';
@@ -31,6 +33,21 @@ const deactivateClosed = `
   WHERE policy_version = $1 AND active
     AND NOT (erp_course_class_id = ANY($2::bigint[]))`;
 
+const upsertScores = `
+  INSERT INTO assessment_support.k67_score_projection
+    (policy_version, erp_course_class_id, erp_student_contact_id, assessments, decision_source_test)
+  VALUES ($1, $2, $3, $4::jsonb, $5)
+  ON CONFLICT (policy_version, erp_course_class_id, erp_student_contact_id) DO UPDATE
+  SET assessments = EXCLUDED.assessments, decision_source_test = EXCLUDED.decision_source_test,
+    verified_at = now(), source_unavailable = false`;
+
+async function markScoresUnavailable(client, classId, contactId = null) {
+  await client.query(`UPDATE assessment_support.k67_score_projection SET source_unavailable = true
+    WHERE policy_version = $1 AND erp_course_class_id = $2 AND NOT source_unavailable
+      AND ($3::bigint IS NULL OR erp_student_contact_id = $3)`,
+  [k67SupportPolicyVersion, classId, contactId]);
+}
+
 const legacyDecisions = `
   SELECT erp_student_contact_id::text AS contact_id, decision
   FROM assessment_support.learner_classification
@@ -61,10 +78,11 @@ function verifyRoster(snapshot, classId, revision) {
   return ids;
 }
 
-async function reconcileClass(client, classId, snapshot, scopeRevision, counts) {
+async function reconcileClass(client, classId, snapshot, scopeRevision, counts, projectScores) {
   const ids = verifyRoster(snapshot, classId, scopeRevision);
   if (!ids) {
     counts.unverifiedClasses++;
+    if (projectScores) await markScoresUnavailable(client, classId);
     return;
   }
   counts.classes++;
@@ -81,6 +99,7 @@ async function reconcileClass(client, classId, snapshot, scopeRevision, counts) 
     const result = decideK67LearnerSupport(student.tests);
     if (result.decision === null) {
       counts.unverifiedStudents++;
+      if (projectScores) await markScoresUnavailable(client, classId, student.contactId);
       // The independently verified roster still permits reading a label from the last
       // successful assessment snapshot after a member rejoins the same class.
       counts.updated += (await client.query(reactivate, [k67SupportPolicyVersion, classId, student.contactId])).rowCount;
@@ -96,6 +115,18 @@ async function reconcileClass(client, classId, snapshot, scopeRevision, counts) 
     counts.updated += (await client.query(upsert, [
       k67SupportPolicyVersion, classId, student.contactId, result.decision, result.sourceTest, result.evidenceVersion,
     ])).rowCount;
+    if (projectScores) {
+      const assessments = projectK67ScoreSummary(student.tests);
+      if (assessments) {
+        await client.query(upsertScores, [
+          k67SupportPolicyVersion, classId, student.contactId, JSON.stringify(assessments), result.sourceTest,
+        ]);
+        counts.scoresRefreshed++;
+      } else {
+        await markScoresUnavailable(client, classId, student.contactId);
+        counts.scoresUnverified++;
+      }
+    }
   }
 }
 
@@ -106,12 +137,13 @@ async function reconcileClass(client, classId, snapshot, scopeRevision, counts) 
  * snapshot. Provider outages must never be translated to an empty verified roster.
  */
 export async function reconcileK67Support({
-  pool, readScope, readClass, canaryClassIds, expectedAt,
+  pool, readScope, readClass, canaryClassIds, expectedAt, projectScores = false,
 }) {
   const counts = {
     classes: 0, members: 0, noCompleteAssessment: 0, updated: 0, deactivated: 0,
     sameAsLegacy: 0, gainedSupport: 0, lostSupport: 0, unverifiedClasses: 0, unverifiedStudents: 0,
     byTest: {}, observations: Object.create(null),
+    ...(projectScores ? {scoresRefreshed: 0, scoresUnverified: 0} : {}),
   };
   const startedAt = new Date().toISOString();
   const client = await pool.connect();
@@ -128,9 +160,10 @@ export async function reconcileK67Support({
         snapshot = await readClass(classId, scope);
       } catch {
         counts.unverifiedClasses++;
+        if (projectScores) await markScoresUnavailable(client, classId);
         continue;
       }
-      await reconcileClass(client, classId, snapshot, scope.revision, counts);
+      await reconcileClass(client, classId, snapshot, scope.revision, counts, projectScores);
     }
     if (canaryClassIds === undefined) {
       counts.deactivated += (await client.query(deactivateClosed, [k67SupportPolicyVersion, classIds])).rowCount;
@@ -138,7 +171,7 @@ export async function reconcileK67Support({
     await client.query('COMMIT');
     committed = true;
     return {
-      status: counts.unverifiedClasses || counts.unverifiedStudents ? 'partial' : 'ok',
+      status: counts.unverifiedClasses || counts.unverifiedStudents || counts.scoresUnverified ? 'partial' : 'ok',
       policy: k67SupportPolicyVersion, expectedAt, startedAt, finishedAt: new Date().toISOString(), ...counts,
     };
   } finally {
