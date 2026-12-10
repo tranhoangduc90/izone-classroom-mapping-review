@@ -66,11 +66,19 @@ async function readClassroomCta(pool,event,document,target,code,pageBase){
  return {documentId:event.doc_id,status:'verified',code,entryMode:'classroom',bindingId:b.id,entryUrl};
 }
 
+async function runCtaStep(reason,operation){
+ try{return await operation();}
+ catch(error){
+  if(error?.name!=='TimeoutError')throw error;
+  fail('CTA_DEPENDENCY_TIMEOUT','Hết thời gian xác minh ở bước gắn link Listening. Hãy thử lại.',503,{reason});
+ }
+}
+
 // Nhận một sự kiện Classroom đã chuẩn hóa; đối chiếu chủ Docs trước đăng ký, giữ link ổn định khi chạy lại.
 // Hàng Docs hiện có chịu trách nhiệm ghi/đọc lại; timeout trả lỗi để thử lại an toàn, không báo đã gắn khi mới xếp hàng.
 export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publishPending,verifyClassroomCopy,pageBase,entryKey,contentVersion,code=CODE,waitMs=12000,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  return async event=>{
-  const document=await docs.read(event.doc_id);
+  const document=await runCtaStep('CTA_DOC_READ_TIMEOUT',()=>docs.read(event.doc_id));
   if(document.documentId!==event.doc_id)fail('DOC_IDENTITY_MISMATCH','Nguồn Docs trả sai tài liệu.',409,{reason:'SOURCE_DOC_ID_MISMATCH',fields:['documentId']});
   // Mã hiển thị trong Docs quyết định bài; hyperlink cũ không được dùng để chọn buổi.
   const authoredCodes=documentParagraphs(document).filter(p=>authoredLesson(p.text)).map(p=>p.text);
@@ -97,7 +105,7 @@ export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publi
    if(!catalog.classes.some(c=>c.classCode===event.class_name))fail('CTA_CLASS_MISMATCH','Lớp chưa mở bài Listening.',403);
   };
   if(event.check_only)await checkOpen();
-  await verifyClassroomCopy(event);
+  await runCtaStep('CTA_CLASSROOM_PROOF_TIMEOUT',()=>verifyClassroomCopy(event));
   if(event.check_only){
    return {documentId:event.doc_id,status:'eligible',code:selectedCode};
   }
@@ -106,7 +114,9 @@ export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publi
    if(native)return native;
   }
   let owner;
-  try { owner=await resolveOwner({courseId:event.classroom_course_id,googleUserId:event.student_id}); }
+  try { owner=await runCtaStep('CTA_OWNER_LOOKUP_TIMEOUT',()=>resolveOwner({
+   courseId:event.classroom_course_id,googleUserId:event.student_id
+  })); }
   catch(error){
    if(!publishPending||error.code!=='OWNER_NOT_MAPPED')throw error;
    await checkOpen();
@@ -118,8 +128,9 @@ export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publi
   const found=snapshot.classes.filter(c=>c.erp_course_class_id===owner.classId&&c.erp_class_name_snapshot===event.class_name);
   if(found.length!==1)fail('CTA_CLASS_MISMATCH','Lớp sự kiện không khớp mapping đã duyệt.',403);
   if(shared){
-   const registered=await service.registerSharedHomework({code:selectedCode,classId:owner.classId,classCode:event.class_name,studentRef:owner.studentRef,
-    documentId:event.doc_id,tabId:target.tabId,courseId:event.classroom_course_id,courseWorkId:event.coursework_id,submissionId:event.submission_id});
+   const registered=await runCtaStep('CTA_BINDING_CHECK_TIMEOUT',()=>service.registerSharedHomework({
+    code:selectedCode,classId:owner.classId,classCode:event.class_name,studentRef:owner.studentRef,
+    documentId:event.doc_id,tabId:target.tabId,courseId:event.classroom_course_id,courseWorkId:event.coursework_id,submissionId:event.submission_id}));
    const binding={document_id:event.doc_id,tab_id:target.tabId,code:selectedCode},job={kind:'cta',payload:{url:registered.entryUrl}};
    if(!planDocWrite(document,binding,job).verified)await pool.query(`UPDATE listening_practice.doc_job SET status='pending',available_at=now(),attempts=0,verified_at=null
     WHERE binding_id=$1 AND kind='cta' AND sequence=0 AND status='verified'`,[registered.bindingId]);

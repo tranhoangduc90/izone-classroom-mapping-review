@@ -145,3 +145,15 @@ test('Nguồn chủ Docs: tra course/Google user chính xác, từ chối thiế
  rows=[row,row];assert.equal((await request(app).get('/v1/owner-by-classroom?courseId=123&googleUserId=789').set('x-listening-owner-key',key)).status,403);
  rows=[row];assert.equal((await request(app).get('/v1/owner?classId=1124&studentRef='+row.student_ref).set('x-listening-owner-key',key)).status,200);
 });
+
+test('Listening CTA identifies the provider timeout step without leaking its message',async()=>{
+ const adminKey=secret();
+ const timedOut=()=>{throw Object.assign(Error('private transport dump'),{name:'TimeoutError'});};
+ const registerCta=createCtaRegistrar({docs:{read:timedOut}});
+ const app=createApp({pool:{},service:{},origins:[],adminKey,registerCta});
+ const response=await request(app).post('/api/admin/register-cta').set('X-Listening-Admin',adminKey).send(event);
+ assert.equal(response.status,503);
+ assert.equal(response.body.error.code,'CTA_DEPENDENCY_TIMEOUT');
+ assert.equal(response.body.error.ctaDiagnostic.reason,'CTA_DOC_READ_TIMEOUT');
+ assert.ok(!JSON.stringify(response.body).includes('private transport dump'));
+});
