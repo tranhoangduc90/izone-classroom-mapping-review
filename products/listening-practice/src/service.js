@@ -1,5 +1,5 @@
 import {CODE,TOTAL_MS,ListeningError,fail,hash,secret,uuid,emptyDraft,validateContent,grade,statusMessage,
- issueLease,checkpoint,recoverCheckpoint,publicAttempt,checkLease,canonical} from './domain.js';
+ issueLease,checkpoint,recoverCheckpoint,publicAttempt,checkLease,canonical,LISTENING_ANNOTATION_LIMIT} from './domain.js';
 import {timingFor} from './domain.js';
 import {authoredLesson} from './authored-content.js';
 import {r2Eligible,R2_POLICY} from './audio-r2.js';
@@ -63,7 +63,7 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
   const preparation=classroomPreparation(b,clock);
   return{identity:{studentRef:b.student_ref,name:b.member.name,classCode:b.class_code,assignmentId:b.assignment_id||b.classroom_delivery_id,
    bindingId:b.id,entryMode:preparation?'classroom':b.document_id?'homework':'shared',documentId:b.document_id||b.owner_proof?.homework?.documentId||null,documentUrl:(b.document_id||b.owner_proof?.homework?.documentId)?`https://docs.google.com/document/d/${b.document_id||b.owner_proof.homework.documentId}/edit?tab=${encodeURIComponent(b.tab_id||b.owner_proof.homework.tabId)}`:null},
-   lesson:authoredLesson(b.code),attempts:state.attempts.map(publicAttempt),events,firstCompleted:state.firstCompleted,
+   lesson:authoredLesson(b.code),attempts:state.attempts.map(publicAttempt),events,firstCompleted:state.firstCompleted,annotationLimit:LISTENING_ANNOTATION_LIMIT,
    ...(preparation?{preparation,contentVersion:b.version}:{}),...(lease?{lease}:{}),...(definition?{definition:b.definition}:{})};
  }
  async function work(db,b){
