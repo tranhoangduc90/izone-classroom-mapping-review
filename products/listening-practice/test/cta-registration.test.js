@@ -157,3 +157,22 @@ test('Listening CTA identifies the provider timeout step without leaking its mes
  assert.equal(response.body.error.ctaDiagnostic.reason,'CTA_DOC_READ_TIMEOUT');
  assert.ok(!JSON.stringify(response.body).includes('private transport dump'));
 });
+
+test('Legacy Listening accepts two codes independently, including the original MCQ',async()=>{
+ const authoredCode='67-practice-listening_c20_t3_p4_inclusive_design';
+ const d=document();
+ const paragraph=text=>({paragraph:{elements:[{textRun:{content:text+'\n'}}]}});
+ body(d).push(paragraph(CTA),paragraph(authoredCode));
+ const checked=[];
+ const getPool=sql=>({rows:sql.includes('FROM listening_practice.content')?[{id:'fixture-content'}]:[]});
+ const legacy=createCtaRegistrar({docs:{read:async()=>d},pool:{query:async sql=>getPool(sql)},
+  context:{classes:async()=>[{classCode:event.class_name}]},
+  service:{lessonCatalog:async({code})=>{checked.push(code);return{classes:[{classCode:event.class_name}]};}},
+  contentVersion:'fixture',verifyClassroomCopy:async()=>{}});
+ assert.deepEqual((await legacy({...event,check_only:true})).targets.map(target=>target.code),[CODE,authoredCode]);
+ body(d).push(paragraph(CTA),paragraph(CODE));
+ const result=await legacy({...event,check_only:true});
+ assert.equal(result.status,'review');
+ assert.deepEqual(result.targets.map(target=>target.code),[authoredCode]);
+ assert.deepEqual(checked,[authoredCode,authoredCode]);
+});

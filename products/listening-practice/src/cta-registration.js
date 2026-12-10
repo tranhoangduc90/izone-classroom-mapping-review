@@ -77,13 +77,12 @@ async function runCtaStep(reason,operation){
 // Nhận một sự kiện Classroom đã chuẩn hóa; đối chiếu chủ Docs trước đăng ký, giữ link ổn định khi chạy lại.
 // Hàng Docs hiện có chịu trách nhiệm ghi/đọc lại; timeout trả lỗi để thử lại an toàn, không báo đã gắn khi mới xếp hàng.
 export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publishPending,verifyClassroomCopy,pageBase,entryKey,contentVersion,code=CODE,waitMs=12000,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
- return async event=>{
+ async function readDocument(event){
   const document=await runCtaStep('CTA_DOC_READ_TIMEOUT',()=>docs.read(event.doc_id));
   if(document.documentId!==event.doc_id)fail('DOC_IDENTITY_MISMATCH','Nguồn Docs trả sai tài liệu.',409,{reason:'SOURCE_DOC_ID_MISMATCH',fields:['documentId']});
-  // Mã hiển thị trong Docs quyết định bài; hyperlink cũ không được dùng để chọn buổi.
-  const authoredCodes=documentParagraphs(document).filter(p=>authoredLesson(p.text)).map(p=>p.text);
-  if(authoredCodes.length>1)fail('CTA_SCOPE_AMBIGUOUS','Có nhiều mã Listening mới trong tài liệu.');
-  const selectedCode=authoredCodes[0]||code;
+  return document;
+ }
+ async function registerCode(event,document,selectedCode){
   const target=findListeningCta(document,selectedCode);
   if(!target)return{documentId:event.doc_id,status:'not_applicable',code};
   // Keep published personal links on replay. Unbound Buổi 8 copies use the shared catalog.
@@ -175,5 +174,28 @@ export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publi
    await sleep(250);
   }while(true);
   fail('CTA_PENDING','CTA đang chờ ghi; thử lại cùng sự kiện để kiểm kết quả.',503);
+ }
+ async function registerTargets(event,document,codes){
+  if(codes.length===1)return registerCode(event,document,codes[0]);
+  const targets=[];
+  let errorCode;
+  for(const selectedCode of codes){
+   const current=targets.length&&!event.check_only?await readDocument(event):document;
+   try{
+    targets.push(await registerCode(event,current,selectedCode));
+   }catch(error){
+    // A different authored code can still be processed after a local pairing error.
+    if(!['CTA_SCOPE_AMBIGUOUS','CTA_CODE_MISMATCH'].includes(error?.code))throw error;
+    errorCode??=error.code;
+   }
+  }
+  return {documentId:event.doc_id,status:errorCode?'review':event.check_only?'eligible':'verified',
+   targets,...(errorCode?{errorCode}:{})};
+ }
+ return async event=>{
+  const document=await readDocument(event);
+  const codes=documentParagraphs(document).map(paragraph=>paragraph.text)
+   .filter(candidate=>authoredLesson(candidate)||candidate===code);
+  return registerTargets(event,document,codes.length?[...new Set(codes)]:[code]);
  };
 }

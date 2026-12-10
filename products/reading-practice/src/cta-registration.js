@@ -39,7 +39,7 @@ async function readPersonalCta({pool,event,owner,target,code,document,pageBase})
   FROM reading_practice.binding b JOIN reading_practice.assignment a ON a.id=b.assignment_id
   JOIN reading_practice.content c ON c.id=a.content_id
   LEFT JOIN reading_practice.doc_job j ON j.binding_id=b.id AND j.sequence=0 AND j.kind='cta'
-  WHERE b.document_id=$1`,[event.doc_id]);
+  WHERE b.document_id=$1 AND c.code=$2`,[event.doc_id,code]);
  const [b]=rows;
  if(!b)return null;
  const proof=b.owner_proof;
@@ -94,16 +94,13 @@ async function readClassroomCta(pool,event,document,target,code,pageBase){
 // Nhận một sự kiện Classroom đã chuẩn hóa; đối chiếu chủ Docs trước đăng ký, giữ link ổn định khi chạy lại.
 // Hàng Docs hiện có chịu trách nhiệm ghi/đọc lại; timeout trả lỗi để thử lại an toàn, không báo đã gắn khi mới xếp hàng.
 export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publishPending,verifyClassroomCopy,pageBase,entryKey,contentVersion,code=CODE,legacyCtaSources=new Set((process.env.READING_LEGACY_CTA_SOURCES||'').split(',').filter(Boolean)),waitMs=12000,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
- return async event=>{
+ async function readDocument(event){
   const document=await docs.read(event.doc_id);
   if(document.documentId!==event.doc_id)fail('DOC_IDENTITY_MISMATCH','Nguồn Docs trả sai tài liệu.');
-  // Mã hiển thị trong Docs quyết định bài; hyperlink cũ không được dùng để chọn buổi.
-  const legacyScope=legacyCtaSources.has(event.classroom_course_id+':'+event.coursework_id);
-  const authoredCodes=documentParagraphs(document)
-   .filter(p=>authoredLesson(p.text)||p.text===ROBOTS_CODE||(legacyScope&&p.text===CODE)).map(p=>p.text);
-  if(authoredCodes.length>1)fail('CTA_SCOPE_AMBIGUOUS','Có nhiều mã Reading mới trong tài liệu.');
-  if(!authoredCodes.length)return{documentId:event.doc_id,status:'not_applicable',code};
-  const selectedCode=authoredCodes[0],shared=true;
+  return document;
+ }
+ async function registerCode(event,document,selectedCode){
+  const shared=true;
   const target=findReadingCta(document,selectedCode);
   if(!target)return{documentId:event.doc_id,status:'not_applicable',code};
   const checkOpen=async()=>{
@@ -182,5 +179,30 @@ export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publi
    await sleep(250);
   }while(true);
   fail('CTA_PENDING','CTA đang chờ ghi; thử lại cùng sự kiện để kiểm kết quả.',503);
+ }
+ async function registerTargets(event,document,codes){
+  if(codes.length===1)return registerCode(event,document,codes[0]);
+  const targets=[];
+  let errorCode;
+  for(const selectedCode of codes){
+   const current=targets.length&&!event.check_only?await readDocument(event):document;
+   try{
+    targets.push(await registerCode(event,current,selectedCode));
+   }catch(error){
+    // A different authored code can still be processed after a local pairing error.
+    if(!['CTA_SCOPE_AMBIGUOUS','CTA_CODE_MISMATCH'].includes(error?.code))throw error;
+    errorCode??=error.code;
+   }
+  }
+  return {documentId:event.doc_id,status:errorCode?'review':event.check_only?'eligible':'verified',
+   targets,...(errorCode?{errorCode}:{})};
+ }
+ return async event=>{
+  const document=await readDocument(event);
+  const legacyScope=legacyCtaSources.has(event.classroom_course_id+':'+event.coursework_id);
+  const codes=documentParagraphs(document).map(paragraph=>paragraph.text)
+   .filter(code=>authoredLesson(code)||code===ROBOTS_CODE||(legacyScope&&code===CODE));
+  if(!codes.length)return{documentId:event.doc_id,status:'not_applicable',code};
+  return registerTargets(event,document,[...new Set(codes)]);
  };
 }

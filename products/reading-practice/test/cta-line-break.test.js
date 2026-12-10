@@ -143,3 +143,23 @@ test('Practice keeps the stored edition with an independently verified replaceme
  assert.equal(delivery.template_document_id,oldId);
  await assert.rejects(make().copy(input),{code:'CLASSROOM_PRACTICE_SOURCE_CHANGED'});
 });
+
+test('Legacy Reading registers each paired code and isolates a duplicated code', async()=>{
+ const codes=['67-practice-reading_c19_t4_p2_deep_sea_mining','67-practice-reading_c20_t3_p1_frozen_food'];
+ const event={doc_id:id,classroom_course_id:'100',coursework_id:'200',submission_id:'300',student_id:'400',class_name:'QA67',check_only:true};
+ const checked=[];
+ const pair=(code,start)=>[paragraph(start,CTA),paragraph(start+80,code)];
+ const good=[...pair(codes[0],10),...pair(codes[1],200)];
+ let document=example(good);
+ const register=createCtaRegistrar({docs:{read:async()=>document},service:{
+  lessonCatalog:async({code})=>{checked.push(code);return{classes:[{classCode:event.class_name}]};}
+ },verifyClassroomCopy:async value=>assert.equal(value,event)});
+ const eligible=await register(event);
+ assert.equal(eligible.status,'eligible');
+ assert.deepEqual(eligible.targets.map(target=>target.code),codes);
+ document=example([...good,...pair(codes[0],390)]);
+ const mixed=await register(event);
+ assert.equal(mixed.status,'review');
+ assert.deepEqual(mixed.targets.map(target=>target.code),[codes[1]]);
+ assert.deepEqual(checked,[...codes,codes[1]]);
+});
