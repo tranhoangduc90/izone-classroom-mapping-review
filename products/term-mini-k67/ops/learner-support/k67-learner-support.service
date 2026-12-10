@@ -1,0 +1,18 @@
+[Unit]
+Description=Reconcile K67 learner support labels
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=k67-support
+Group=k67-support
+WorkingDirectory=/opt/izone-k67-learner-support
+ExecStart=/usr/bin/node /opt/izone-k67-learner-support/ops/learner-support/run.mjs
+LoadCredential=pg-url:/etc/izone/k67-support/pg-url
+EnvironmentFile=-/etc/izone/k67-support/runtime.conf
+TimeoutStartSec=175
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
