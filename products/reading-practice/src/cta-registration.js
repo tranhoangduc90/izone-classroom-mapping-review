@@ -1,6 +1,7 @@
+import {classroomPracticeEntryUrl} from './classroom-practice-entry.js';
 import {createHmac} from 'node:crypto';
 import {CODE,fail,hash} from './domain.js';
-import {ctaParagraphs,findCtaLabels,planDocWrite} from './docs.js';
+import {ctaParagraphs,ctaCodeAfter,findCtaLabels,planDocWrite} from './docs.js';
 import {authoredLesson} from './authored-content.js';
 import {lessonFor,ROBOTS_CODE} from './lessons.js';
 
@@ -21,13 +22,12 @@ function documentParagraphs(document){
 }
 export function findReadingCta(document,code=CODE){
  const paragraphs=documentParagraphs(document);
- const labels=findCtaLabels(paragraphs).map(match=>match.last),codes=paragraphs.filter(p=>p.text===code);
+ const matches=findCtaLabels(paragraphs),labels=matches.map(match=>match.last),codes=paragraphs.filter(p=>p.text===code);
  if(!labels.length&&!codes.length)return null;
- if(labels.length!==1||codes.length!==1)fail('CTA_SCOPE_AMBIGUOUS','CTA hoặc mã Reading bị thiếu/trùng.');
- const index=paragraphs.indexOf(labels[0]);
- const next=paragraphs.slice(index+1).find(p=>p.text);
- if(next!==codes[0]||next.tabId!==labels[0].tabId)fail('CTA_CODE_MISMATCH','Mã Reading phải nằm ngay dưới đúng CTA trong cùng tab.');
- return{tabId:labels[0].tabId};
+ if(!matches.length||codes.length!==1)fail('CTA_SCOPE_AMBIGUOUS','CTA hoặc mã Reading bị thiếu/trùng.');
+ const paired=matches.filter(match=>ctaCodeAfter(paragraphs,match)===code);
+ if(paired.length!==1)fail('CTA_CODE_MISMATCH','Mã Reading phải nằm ngay dưới đúng CTA trong cùng tab.');
+ return{tabId:paired[0].last.tabId};
 }
 
 // Khi Homework đã được đăng ký cá nhân, đối soát đúng link đó thay vì đòi
@@ -70,6 +70,27 @@ async function readPersonalCta({pool,event,owner,target,code,document,pageBase})
    bindingId:b.binding_id,assignmentId:b.assignment_id,studentRef:owner.studentRef,entryUrl:href.href};
 }
 
+// Only acknowledge a native Classroom receipt when the current event and CTA still match.
+async function readClassroomCta(pool,event,document,target,code,pageBase){
+ const {rows}=await pool.query(`
+  SELECT b.id,b.tab_id,b.classroom_google_user_id,b.classroom_submission_id,b.cta_verified_at,
+   d.id AS delivery_id,d.course_id,d.coursework_id
+  FROM reading_practice.binding b JOIN reading_practice.classroom_delivery d ON d.id=b.classroom_delivery_id
+  WHERE b.document_id=$1 AND d.code=$2 LIMIT 2`,[event.doc_id,code]);
+ const [b]=rows;
+ if(!b)return null;
+ if(rows.length!==1||b.course_id!==event.classroom_course_id||b.coursework_id!==event.coursework_id||
+    b.classroom_google_user_id!==event.student_id||b.classroom_submission_id!==event.submission_id||b.tab_id!==target.tabId){
+  fail('DOC_IDENTITY_MISMATCH','Biên nhận Classroom không khớp đúng bài giao và chủ tài liệu.');
+ }
+ if(!b.cta_verified_at)fail('CTA_PENDING','Link Classroom đang chờ xác minh.',503);
+ const entryUrl=classroomPracticeEntryUrl(pageBase,code,b.id);
+ const binding={document_id:event.doc_id,tab_id:target.tabId,code};
+ if(!planDocWrite(document,binding,{kind:'cta',payload:{url:entryUrl}}).verified)
+  fail('DOC_READBACK_FAILED','Nút CTA chưa khớp link Classroom đã xác minh.',503);
+ return {documentId:event.doc_id,status:'verified',code,entryMode:'classroom',bindingId:b.id,entryUrl};
+}
+
 // Nhận một sự kiện Classroom đã chuẩn hóa; đối chiếu chủ Docs trước đăng ký, giữ link ổn định khi chạy lại.
 // Hàng Docs hiện có chịu trách nhiệm ghi/đọc lại; timeout trả lỗi để thử lại an toàn, không báo đã gắn khi mới xếp hàng.
 export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publishPending,verifyClassroomCopy,pageBase,entryKey,contentVersion,code=CODE,legacyCtaSources=new Set((process.env.READING_LEGACY_CTA_SOURCES||'').split(',').filter(Boolean)),waitMs=12000,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
@@ -93,6 +114,10 @@ export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publi
   await verifyClassroomCopy(event);
   if(event.check_only){
    return {documentId:event.doc_id,status:'eligible',code:selectedCode};
+  }
+  if(selectedCode!==CODE){
+   const native=await readClassroomCta(pool,event,document,target,selectedCode,pageBase);
+   if(native)return native;
   }
   let owner;
   try { owner=await resolveOwner({courseId:event.classroom_course_id,googleUserId:event.student_id}); }

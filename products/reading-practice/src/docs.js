@@ -104,6 +104,11 @@ export function findCtaLabels(paragraphs,{legacyInline=false}={}){
  return matches;
 }
 
+export function ctaCodeAfter(paragraphs,match){
+ const next=paragraphs.slice(paragraphs.indexOf(match.last)+1).find(p=>p.text.trim());
+ return next?.tabId===match.last.tabId ? next?.text.trim() : undefined;
+}
+
 function ctaRanges(match){
  return match.spans.map(({paragraph,offset,length})=>{
   const rs=paragraph.runs;
@@ -126,12 +131,12 @@ export function planDocWrite(document,binding,job){
  const tab=checkedTab(document,binding),tabId=binding.tab_id;
  if(job.kind==='cta'){
   const paragraphs=ctaParagraphs(tab.documentTab?.body?.content);
-  const matches=findCtaLabels(paragraphs,{legacyInline:true});
+  const labels=findCtaLabels(paragraphs,{legacyInline:true});
+  const matches=labels.length>1?labels.filter(match=>ctaCodeAfter(paragraphs,match)===lessonFor(binding.code||CODE).code):labels;
   if(matches.length!==1)fail('DOC_CTA_AMBIGUOUS','Nút mở bài bị thiếu hoặc trùng.');
   const match=matches[0];
   if(match.requiresPair){
-   const next=paragraphs.slice(paragraphs.indexOf(match.last)+1).find(p=>p.text.trim());
-   if(next?.text.trim()!==lessonFor(binding.code||CODE).code)fail('DOC_CODE_MISMATCH','Mã bài phải nằm ngay dưới đúng nút mở bài.');
+   if(ctaCodeAfter(paragraphs,match)!==lessonFor(binding.code||CODE).code)fail('DOC_CODE_MISMATCH','Mã bài phải nằm ngay dưới đúng nút mở bài.');
   }
   const ranges=ctaRanges(match);
   const urls=new Set(ranges.flatMap(range=>range.runs.map(run=>run.style.link?.url).filter(Boolean)));

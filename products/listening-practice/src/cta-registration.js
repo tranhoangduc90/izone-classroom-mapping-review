@@ -1,6 +1,7 @@
+import {classroomPracticeEntryUrl} from './classroom-practice-entry.js';
 import {createHmac} from 'node:crypto';
 import {CODE,fail,hash} from './domain.js';
-import {ctaParagraphs,findCtaLabels,planDocWrite} from './docs.js';
+import {ctaParagraphs,ctaCodeAfter,findCtaLabels,planDocWrite} from './docs.js';
 import {authoredLesson} from './authored-content.js';
 
 // Match the exact codes accepted by the Listening Homework CTA workflow.
@@ -29,7 +30,7 @@ function documentParagraphs(document){
 }
 export function findListeningCta(document,code=CODE){
  const paragraphs=documentParagraphs(document);
- const labels=findCtaLabels(paragraphs).map(match=>match.last),codes=paragraphs.filter(p=>p.text===code);
+ const matches=findCtaLabels(paragraphs),labels=matches.map(match=>match.last),codes=paragraphs.filter(p=>p.text===code);
  if(!labels.length&&!codes.length)return null;
  // The shared CTA label also belongs to Listening Homework. Require one exact Homework code.
  if(labels.length===1&&!codes.length){
@@ -38,11 +39,31 @@ export function findListeningCta(document,code=CODE){
   if(listeningCodes.length===1&&next===listeningCodes[0]&&labels[0].tabId&&
    next.tabId===labels[0].tabId&&LISTENING_HOMEWORK_CODES.has(next.text))return null;
  }
- if(labels.length!==1||codes.length!==1)fail('CTA_SCOPE_AMBIGUOUS','CTA hoặc mã Listening bị thiếu/trùng.');
- const index=paragraphs.indexOf(labels[0]);
- const next=paragraphs.slice(index+1).find(p=>p.text);
- if(next!==codes[0]||next.tabId!==labels[0].tabId)fail('CTA_CODE_MISMATCH','Mã Listening phải nằm ngay dưới đúng CTA trong cùng tab.');
- return{tabId:labels[0].tabId};
+ if(!matches.length||codes.length!==1)fail('CTA_SCOPE_AMBIGUOUS','CTA hoặc mã Listening bị thiếu/trùng.');
+ const paired=matches.filter(match=>ctaCodeAfter(paragraphs,match)===code);
+ if(paired.length!==1)fail('CTA_CODE_MISMATCH','Mã Listening phải nằm ngay dưới đúng CTA trong cùng tab.');
+ return{tabId:paired[0].last.tabId};
+}
+
+// Only acknowledge a native Classroom receipt when the current event and CTA still match.
+async function readClassroomCta(pool,event,document,target,code,pageBase){
+ const {rows}=await pool.query(`
+  SELECT b.id,b.tab_id,b.classroom_google_user_id,b.classroom_submission_id,b.cta_verified_at,
+   d.id AS delivery_id,d.course_id,d.coursework_id
+  FROM listening_practice.binding b JOIN listening_practice.classroom_delivery d ON d.id=b.classroom_delivery_id
+  WHERE b.document_id=$1 AND d.code=$2 LIMIT 2`,[event.doc_id,code]);
+ const [b]=rows;
+ if(!b)return null;
+ if(rows.length!==1||b.course_id!==event.classroom_course_id||b.coursework_id!==event.coursework_id||
+    b.classroom_google_user_id!==event.student_id||b.classroom_submission_id!==event.submission_id||b.tab_id!==target.tabId){
+  fail('DOC_IDENTITY_MISMATCH','Biên nhận Classroom không khớp đúng bài giao và chủ tài liệu.');
+ }
+ if(!b.cta_verified_at)fail('CTA_PENDING','Link Classroom đang chờ xác minh.',503);
+ const entryUrl=classroomPracticeEntryUrl(pageBase,code,b.id);
+ const binding={document_id:event.doc_id,tab_id:target.tabId,code};
+ if(!planDocWrite(document,binding,{kind:'cta',payload:{url:entryUrl}}).verified)
+  fail('DOC_READBACK_FAILED','Nút CTA chưa khớp link Classroom đã xác minh.',503);
+ return {documentId:event.doc_id,status:'verified',code,entryMode:'classroom',bindingId:b.id,entryUrl};
 }
 
 // Nhận một sự kiện Classroom đã chuẩn hóa; đối chiếu chủ Docs trước đăng ký, giữ link ổn định khi chạy lại.
@@ -50,7 +71,7 @@ export function findListeningCta(document,code=CODE){
 export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publishPending,verifyClassroomCopy,pageBase,entryKey,contentVersion,code=CODE,waitMs=12000,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  return async event=>{
   const document=await docs.read(event.doc_id);
-  if(document.documentId!==event.doc_id)fail('DOC_IDENTITY_MISMATCH','Nguồn Docs trả sai tài liệu.');
+  if(document.documentId!==event.doc_id)fail('DOC_IDENTITY_MISMATCH','Nguồn Docs trả sai tài liệu.',409,{reason:'SOURCE_DOC_ID_MISMATCH',fields:['documentId']});
   // Mã hiển thị trong Docs quyết định bài; hyperlink cũ không được dùng để chọn buổi.
   const authoredCodes=documentParagraphs(document).filter(p=>authoredLesson(p.text)).map(p=>p.text);
   if(authoredCodes.length>1)fail('CTA_SCOPE_AMBIGUOUS','Có nhiều mã Listening mới trong tài liệu.');
@@ -79,6 +100,10 @@ export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publi
   await verifyClassroomCopy(event);
   if(event.check_only){
    return {documentId:event.doc_id,status:'eligible',code:selectedCode};
+  }
+  if(authored){
+   const native=await readClassroomCta(pool,event,document,target,selectedCode,pageBase);
+   if(native)return native;
   }
   let owner;
   try { owner=await resolveOwner({courseId:event.classroom_course_id,googleUserId:event.student_id}); }

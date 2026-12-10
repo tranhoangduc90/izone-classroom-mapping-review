@@ -216,7 +216,8 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   }
   const invalid=error instanceof z.ZodError||error.type==='entity.parse.failed';
   if(!known&&!invalid)console.error(JSON.stringify({event:'reading_request_error',requestId,type:error.name}));
-  res.status(known?error.status:invalid?400:500).json({error:{code:known?error.code:invalid?'INVALID_INPUT':'INTERNAL_ERROR',message:known?error.message:invalid?'Dữ liệu gửi lên chưa hợp lệ.':'Chưa xử lý được thao tác. Hãy thử lại.',requestId}});
+  const ctaDiagnostic=known&&req.path==='/api/admin/register-cta'?error.ctaDiagnostic:undefined;
+  res.status(known?error.status:invalid?400:500).json({error:{code:known?error.code:invalid?'INVALID_INPUT':'INTERNAL_ERROR',message:known?error.message:invalid?'Dữ liệu gửi lên chưa hợp lệ.':'Chưa xử lý được thao tác. Hãy thử lại.',requestId,...(ctaDiagnostic?{ctaDiagnostic}:{})}});
  });
  return app;
 }

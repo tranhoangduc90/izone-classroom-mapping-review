@@ -58,13 +58,27 @@ test('API đăng ký CTA: bắt quyền, identity và chuyển đúng một sự
  const response=await request(app).post('/api/admin/register-cta').set('X-Listening-Admin',adminKey).send({...event,ignored:'not an identity'});
  assert.equal(response.status,200);assert.equal(response.body.status,'verified');assert.deepEqual(seen,event);
 });
+test('API trả đúng bước sai Docs và mã tra cứu, không đưa định danh Docs vào lý do',async()=>{
+ const adminKey=secret();
+ const wrongDocument='fixture_wrong_document_from_google';
+ const registerCta=createCtaRegistrar({docs:{read:async()=>document(wrongDocument)}});
+ const app=createApp({pool:{},service:{},origins:[],adminKey,registerCta});
+ const response=await request(app).post('/api/admin/register-cta').set('X-Listening-Admin',adminKey).send(event);
+ assert.equal(response.status,409);
+ assert.equal(response.body.error.code,'DOC_IDENTITY_MISMATCH');
+ assert.match(response.body.error.requestId,/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+ assert.deepEqual(response.body.error.ctaDiagnostic,{reason:'SOURCE_DOC_ID_MISMATCH',fields:['documentId']});
+ assert.ok(!JSON.stringify(response.body).includes(wrongDocument));
+ assert.ok(!JSON.stringify(response.body).includes(event.doc_id));
+});
+
 test('CTA: child tab, mã cạnh CTA; thiếu, trùng và nhầm tab đều dừng trước ghi',()=>{
  const d=document();assert.deepEqual(findListeningCta(d),{tabId:'t.0'});
  const none=structuredClone(d);body(none).splice(2);assert.equal(findListeningCta(none),null);
- const duplicate=structuredClone(d);body(duplicate).push(body(duplicate)[2]);assert.throws(()=>findListeningCta(duplicate),e=>e.code==='CTA_SCOPE_AMBIGUOUS');
+ const duplicate=structuredClone(d);body(duplicate).push(...body(duplicate).slice(2));assert.throws(()=>findListeningCta(duplicate),e=>e.code==='CTA_SCOPE_AMBIGUOUS');
  const wrong=structuredClone(d);body(wrong).splice(3,0,{paragraph:{elements:[{textRun:{content:'67-listening-01\n'}}]}});assert.throws(()=>findListeningCta(wrong),e=>e.code==='CTA_CODE_MISMATCH');
 });
-test('Homework-only CTA is skipped without resolving an owner; ambiguous and mixed Docs still fail closed',async()=>{
+test('Homework-only CTA is skipped without resolving an owner; ambiguous pairs fail closed and two correctly paired codes work',async()=>{
  const homework='67-listening-scandinavian-studies';
  const paragraph=text=>({paragraph:{elements:[{textRun:{content:text+'\n'}}]}});
  const make=(...texts)=>{
@@ -76,11 +90,12 @@ test('Homework-only CTA is skipped without resolving an owner; ambiguous and mix
   resolveOwner:async()=>assert.fail('Homework does not reach the practice registrar')
  });
  assert.deepEqual(await registrar(event),{documentId:event.doc_id,status:'not_applicable',code:CODE});
+ assert.deepEqual(findListeningCta(make(CTA,homework,CTA,CODE)),{tabId:'t.0'});
  const splitTab=make(CTA);
  splitTab.tabs[0].childTabs.push({tabProperties:{tabId:'other'},documentTab:{body:{content:[paragraph(homework)]}}});
  for(const d of [make(CTA),make(CTA,'67-listening-unknown'),make(CTA,'other text',homework),
   make(CTA,homework,homework),make(CTA,homework,'67-listening-horton-castle'),
-  make(CTA,homework,CTA,CODE),make(CTA,homework,CODE),splitTab]){
+  make(CTA,homework,CODE),splitTab]){
   assert.throws(()=>findListeningCta(d),e=>['CTA_SCOPE_AMBIGUOUS','CTA_CODE_MISMATCH'].includes(e.code));
  }
 });
@@ -113,7 +128,9 @@ test('Sai lớp hoặc sai Doc: không đăng ký, không ghi và không phát s
  const f=await fixture();t.after(f.close);f.context.snapshot=async()=>({classes:[{erp_course_class_id:'1124',erp_class_name_snapshot:'OTHER'}]});
  const make=docs=>createCtaRegistrar({pool:f.pool,service:f.service,context:f.context,docs,verifyClassroomCopy:async()=>{},resolveOwner:async()=>({classId:'1124',studentRef:f.studentRef}),entryKey:secret(),contentVersion:f.content.version});
  await assert.rejects(make({read:async()=>document()})(event),e=>e.code==='CTA_CLASS_MISMATCH');
- await assert.rejects(make({read:async()=>document('wrong')})(event),e=>e.code==='DOC_IDENTITY_MISMATCH');
+ await assert.rejects(make({read:async()=>document('wrong')})(event),{
+  code:'DOC_IDENTITY_MISMATCH',ctaDiagnostic:{reason:'SOURCE_DOC_ID_MISMATCH',fields:['documentId']},
+ });
  assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM listening_practice.binding WHERE document_id=$1',[event.doc_id])).rows[0].n,0);
 });
 test('Nguồn chủ Docs: tra course/Google user chính xác, từ chối thiếu key và mapping trùng',async()=>{

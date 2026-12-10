@@ -24,13 +24,15 @@ export function requireClassroomStart(b,clock){
   fail('CLASSROOM_PRACTICE_NOT_STARTED','Bài thực chiến chưa đến giờ bắt đầu.',409);
 }
 
+export function classroomPracticeEntryUrl(pageBase,code,id){
+ const url=new URL(pageBase);
+ url.searchParams.set('lesson',code);
+ url.hash='classroom='+id;
+ return url.href;
+}
+
 export function createClassroomPracticeEntry({pool,transaction,clock,pageBase,verifyClassroomEntry,binding,view,initialState}){
- function entryUrl(code,id){
-  const url=new URL(pageBase);
-  url.searchParams.set('lesson',code);
-  url.hash='classroom='+id;
-  return url.href;
- }
+ const entryUrl=(code,id)=>classroomPracticeEntryUrl(pageBase,code,id);
 
  async function copy(input){
   return transaction(pool,async db=>{

@@ -13,9 +13,9 @@ function sort(value){return Array.isArray(value)?value.map(sort):value&&typeof v
 export const secret=()=>crypto.randomBytes(32).toString('base64url');
 export const uuid=()=>crypto.randomUUID();
 export class ListeningError extends Error {
- constructor(code,message,status=409){super(message);this.code=code;this.status=status;}
+ constructor(code,message,status=409,ctaDiagnostic){super(message);this.code=code;this.status=status;if(ctaDiagnostic)this.ctaDiagnostic=ctaDiagnostic;}
 }
-export const fail=(code,message,status)=>{throw new ListeningError(code,message,status);};
+export const fail=(code,message,status,ctaDiagnostic)=>{throw new ListeningError(code,message,status,ctaDiagnostic);};
 export const questionIds=Array.from({length:10},(_,i)=>String(i+21));
 const answer=z.string().max(80);
 // Safari can report an offset below zero while the scroll container bounces at the top.

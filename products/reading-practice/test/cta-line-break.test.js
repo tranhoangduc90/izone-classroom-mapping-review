@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CODE} from '../src/domain.js';
-import {findReadingCta} from '../src/cta-registration.js';
+import {createCtaRegistrar,findReadingCta} from '../src/cta-registration.js';
 import {CTA,planDocWrite} from '../src/docs.js';
 
 const url='https://example.test/exact-entry';
@@ -51,11 +51,54 @@ test('Không ghép CTA qua hai ô và giữ chốt mã, tab, Doc và URL xung đ
   const wrong=example([paragraph(1,first),paragraph(30,second),paragraph(100,'fixture-wrong-code')]);
   assert.throws(()=>findReadingCta(wrong),{code:'CTA_SCOPE_AMBIGUOUS'});
   assert.throws(()=>planDocWrite(wrong,binding,job),{code:'DOC_CODE_MISMATCH'});
-  const twice=example([paragraph(1,CTA),paragraph(50,first),paragraph(70,second),paragraph(150,CODE)]);
+  const twice=example([paragraph(1,CTA),paragraph(45,CODE),paragraph(100,first),paragraph(130,second),paragraph(180,CODE)]);
   assert.throws(()=>findReadingCta(twice),{code:'CTA_SCOPE_AMBIGUOUS'});
-  assert.throws(()=>planDocWrite(twice,binding,job),{code:'DOC_CTA_AMBIGUOUS'});
+  assert.throws(()=>planDocWrite(twice,binding,job),{code:'DOC_CODE_MISMATCH'});
   const closed=example([paragraph(1,first,url),paragraph(30,second,'https://example.test/other'),paragraph(100,CODE)]);
   assert.throws(()=>planDocWrite(closed,binding,job),{code:'DOC_CTA_AMBIGUOUS'});
   assert.throws(()=>planDocWrite(closed,{...binding,document_id:'different-id'},job),{code:'DOC_IDENTITY_MISMATCH'});
   assert.throws(()=>planDocWrite(closed,{...binding,tab_id:'different-tab'},job),{code:'DOC_TAB_NOT_FOUND'});
+});
+
+test('Hai nút cùng nhãn nhận link theo mã và giữ link của nút bên cạnh',()=>{
+  const otherCode='67-reading-materials-beyond-concrete-matching-information-nen-cap-1';
+  const document=example([paragraph(1,CTA,'https://example.test/other'),paragraph(60,otherCode),paragraph(180,CTA),paragraph(240,CODE)]);
+  assert.deepEqual(findReadingCta(document),{tabId});
+  assert.deepEqual(planDocWrite(document,binding,job).requests.map(r=>r.updateTextStyle.range.startIndex),[180]);
+  const replay=example([paragraph(1,CTA,'https://example.test/other'),paragraph(60,otherCode),paragraph(180,CTA,url),paragraph(240,CODE)]);
+  assert.equal(planDocWrite(replay,binding,job).verified,true);
+});
+
+test('Biên nhận Classroom hợp lệ đi qua tuyến cũ mà không ghi lại CTA',async()=>{
+  const code='67-practice-reading_c19_t4_p2_deep_sea_mining';
+  const pageBase='https://example.test/reading-practice/';
+  const classroomBinding='01923291-abcd-7123-a456-123456789abc';
+  const entryUrl=pageBase+'?lesson='+code+'#classroom='+classroomBinding;
+  const event={doc_id:id,classroom_course_id:'100',coursework_id:'200',submission_id:'300',student_id:'400'};
+  const row={id:classroomBinding,tab_id:tabId,classroom_google_user_id:'400',classroom_submission_id:'300',
+    cta_verified_at:'2026-12-10T00:04:59.313Z',course_id:'100',coursework_id:'200'};
+  let current=row, selectedLink=entryUrl, queries=0, checks=0;
+  const handle=createCtaRegistrar({pageBase,
+    pool:{query:async(sql,params)=>{
+      queries++;
+      assert.match(sql,/JOIN reading_practice[.]classroom_delivery/);
+      assert.deepEqual(params,[id,code]);
+      return {rows:[current]};
+    }},
+    docs:{read:async()=>example([paragraph(14,CTA,selectedLink),paragraph(95,code)]),
+      write:()=>assert.fail('verified receipt must not write')},
+    verifyClassroomCopy:async value=>{checks++;assert.deepEqual(value,event);},
+    resolveOwner:()=>assert.fail('native receipt must not register a second owner'),
+  });
+  for(let i=0;i<2;i++){
+    assert.deepEqual(await handle(event),{documentId:id,status:'verified',code,entryMode:'classroom',
+      bindingId:classroomBinding,entryUrl});
+  }
+  assert.equal(queries,2);
+  assert.equal(checks,2);
+  current={...row,classroom_submission_id:'other'};
+  await assert.rejects(handle(event),{code:'DOC_IDENTITY_MISMATCH'});
+  current=row;
+  selectedLink=undefined;
+  await assert.rejects(handle(event),{code:'DOC_READBACK_FAILED'});
 });
