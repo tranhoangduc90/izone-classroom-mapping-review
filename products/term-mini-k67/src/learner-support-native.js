@@ -32,6 +32,25 @@ function nativeGrade(band, receipt) {
   return {band, receipt, status: 'final', scale: 'native_k67_band'};
 }
 
+function partialNativeSkills(test, attempts) {
+  return Object.fromEntries(test.skills.map(skill => {
+    if (skill === 'writing') {
+      const row = attempts.find(attempt => attempt.writing_scope === 'exam' && attempt.writing_submitted_at);
+      if (!row) return [skill, {state: 'missing'}];
+      const available = row.writing_status === 'ready' && row.writing_score != null &&
+        row.task_2_score != null && row.task_2_run_id &&
+        (test.slug !== 'term-test-2' || (row.task_1_score != null && row.task_1_run_id));
+      return [skill, available ? nativeGrade(row.writing_score, row.receipt) : {state: 'waiting'}];
+    }
+    const rows = attempts.filter(row => row[skill + '_submitted_at']);
+    const graded = rows.filter(row => row[skill] != null && row.receipt);
+    const found = new Set(graded.map(row => row[skill] === '<2.5' ? row[skill] : Number(row[skill])));
+    if (found.size > 1) return [skill, {state: 'conflict'}];
+    if (graded.length) return [skill, nativeGrade(graded[0][skill], graded[0].receipt)];
+    return [skill, {state: rows.length ? 'waiting' : 'missing'}];
+  }));
+}
+
 export function resolveNativeAssessment(test, attempts, paper = []) {
   const activeAttempts = attempts.filter(row => !row.superseded_at);
   const submitted = [
@@ -43,7 +62,7 @@ export function resolveNativeAssessment(test, attempts, paper = []) {
   if (malformed) return observation('unavailable');
   if (!submitted.length) {
     if (activeAttempts.length || paper.length) {
-      return {...observation('pending', history), stage: 'awaiting_lr_receipt'};
+      return {...observation('pending', history), stage: 'awaiting_lr_receipt', displaySkills: partialNativeSkills(test, activeAttempts)};
     }
     if (attempts.length) return observation('revoked', attempts.map(row => row.receipt));
     return observation('missing');
@@ -52,7 +71,13 @@ export function resolveNativeAssessment(test, attempts, paper = []) {
   const normalizedBand = band => Number.isFinite(Number(band)) ? String(Number(band)) : band;
   const pairs = new Set(submitted.map(row => JSON.stringify([normalizedBand(row.reading), normalizedBand(row.listening)])));
   const evidence = submitted.map(row => [row.receipt, row.reading, row.listening]).sort();
-  if (pairs.size > 1) return observation('conflict', evidence);
+  if (pairs.size > 1) {
+    const displaySkills = partialNativeSkills(test, activeAttempts);
+    for (const skill of ['reading', 'listening']) {
+      if (new Set(submitted.map(row => normalizedBand(row[skill]))).size > 1) displaySkills[skill] = {state: 'conflict'};
+    }
+    return {...observation('conflict', evidence), displaySkills};
+  }
 
   const [pair] = submitted;
   const grades = {
@@ -71,6 +96,7 @@ export function resolveNativeAssessment(test, attempts, paper = []) {
     return {
       ...observation('pending', [evidence, writing?.receipt, writing?.writing_status]),
       stage: writing ? 'awaiting_writing_grade' : 'awaiting_writing_receipt',
+      displaySkills: {...grades, writing: {state: writing ? 'waiting' : 'missing'}},
     };
   }
   grades.writing = nativeGrade(writing.writing_score, writing.receipt);

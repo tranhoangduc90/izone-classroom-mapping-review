@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {readK67NativeAssessments} from './learner-support-native.js';
+import {projectK67TestScores} from './learner-support-scores.js';
 import {k67SupportTests} from './learner-support-policy.js';
 
 const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
@@ -48,10 +49,15 @@ export function createK67CombinedSupportSource(portal, pool) {
         ...confirmed,
         students: confirmed.students.map(student => ({
           contactId: student.contactId,
-          tests: Object.fromEntries(k67SupportTests.map(test => [
-            test.slug,
-            selectK67OfficialAssessment(test, native.get(student.contactId)?.[test.slug], student.tests[test.slug]),
-          ])),
+          tests: Object.fromEntries(k67SupportTests.map(test => {
+            const nativeTest = native.get(student.contactId)?.[test.slug];
+            const portalTest = student.tests[test.slug];
+            const selected = selectK67OfficialAssessment(test, nativeTest, portalTest);
+            return [test.slug, selected.status === 'unavailable' ? selected : {
+              ...selected,
+              scoreProgress: projectK67TestScores(test, selected, nativeTest, portalTest, equalBand),
+            }];
+          })),
         })),
       };
     },

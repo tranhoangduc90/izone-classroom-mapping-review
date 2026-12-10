@@ -13,7 +13,7 @@ function halfBands(value) {
   return Number(value) * 2;
 }
 
-function fitBand(value, type) {
+export function rangeOfK67Band(value, type) {
   const band = halfBands(value.band);
   if (band !== null) return [band, band];
   // K67's native L/R result can store the band's display label only.
@@ -48,7 +48,7 @@ export function decideK67LearnerSupport(snapshot) {
     const ranges = test.skills.map(skill => {
       const grade = result.grades?.[skill];
       if (!grade || grade.status !== 'final' || !grade.receipt) return null;
-      return fitBand(grade, skill);
+      return rangeOfK67Band(grade, skill);
     });
     if (ranges.some(range => range === null)) {
       return {decision: null, sourceTest: null, reason: 'final_result_invalid'};
