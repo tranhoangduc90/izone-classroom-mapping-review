@@ -204,8 +204,8 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
     JOIN listening_practice.content c ON c.id=a.content_id WHERE a.course_id=$1 AND a.coursework_id=$2 AND a.code=$3`,key)).rows[0];
   function receipt(row,created){
    const release=row.classroom_release_at?new Date(row.classroom_release_at).toISOString():null;
-   if(row.template_document_id!==templateDocumentId||release!==classroomReleaseAt)
-    fail('CLASSROOM_PRACTICE_SOURCE_CHANGED','Mẫu hoặc lịch phát của bài đã đổi. Cần đối soát đăng ký đã ghim.',409);
+   if(release!==classroomReleaseAt)
+    fail('CLASSROOM_PRACTICE_SOURCE_CHANGED','Lịch phát của bài đã đổi. Cần đối soát đăng ký đã ghim.',409);
    return{ok:true,status:'registered',created,courseId,courseWorkId,code,templateDocumentId,
     sourceVersion:row.source_version,className:row.class_name,classroomReleaseAt:release,version:row.version,digest:row.digest};
   }
@@ -262,9 +262,11 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
    const target={...proof,classId:input.classId,studentRef:input.studentRef,code:input.code,documentId:input.documentId,tabId:input.tabId,
     courseId:input.courseId,courseWorkId:input.courseWorkId,submissionId:input.submissionId};
    const old=bound.owner_proof.homework,keys=['classId','studentRef','code','documentId','tabId','courseId','courseWorkId','submissionId'];
-   if(old&&keys.some(k=>old[k]!==target[k]))fail('DOC_IDENTITY_MISMATCH','Hồ sơ đã gắn một Homework khác; giữ nguyên bài và đích cũ.');
+   const differentFields=old?keys.filter(key=>old[key]!==target[key]):[];
+   if(differentFields.length)fail('DOC_IDENTITY_MISMATCH','Hồ sơ đã gắn một Homework khác; giữ nguyên bài và đích cũ.',409,
+    {reason:'EXISTING_HOMEWORK_TARGET_MISMATCH',fields:differentFields});
    const conflict=(await db.query("SELECT id FROM listening_practice.binding WHERE id<>$1 AND (document_id=$2 OR owner_proof->'homework'->>'documentId'=$2) LIMIT 1",[bound.id,input.documentId])).rows[0];
-   if(conflict)fail('DOC_IDENTITY_MISMATCH','Docs đã được gắn với hồ sơ khác.');
+   if(conflict)fail('DOC_IDENTITY_MISMATCH','Docs đã được gắn với hồ sơ khác.',409,{reason:'DOC_LINKED_TO_OTHER_BINDING',fields:['documentId']});
    await db.query("UPDATE listening_practice.binding SET owner_proof=jsonb_set(owner_proof,'{homework}',$2::jsonb) WHERE id=$1",[bound.id,JSON.stringify(target)]);
    const generic=new URL(pageBase);generic.searchParams.set('lesson',input.code);
    const url=new URL(generic);url.searchParams.set('mode','student');url.searchParams.set('class',input.classCode);url.searchParams.set('documentId',input.documentId);

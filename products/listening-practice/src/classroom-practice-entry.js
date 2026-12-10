@@ -24,13 +24,15 @@ export function requireClassroomStart(b,clock){
   fail('CLASSROOM_PRACTICE_NOT_STARTED','Bài thực chiến chưa đến giờ bắt đầu.',409);
 }
 
+export function classroomPracticeEntryUrl(pageBase,code,id){
+ const url=new URL(pageBase);
+ url.searchParams.set('lesson',code);
+ url.hash='classroom='+id;
+ return url.href;
+}
+
 export function createClassroomPracticeEntry({pool,transaction,clock,pageBase,verifyClassroomEntry,binding,view,initialState}){
- function entryUrl(code,id){
-  const url=new URL(pageBase);
-  url.searchParams.set('lesson',code);
-  url.hash='classroom='+id;
-  return url.href;
- }
+ const entryUrl=(code,id)=>classroomPracticeEntryUrl(pageBase,code,id);
 
  async function copy(input){
   return transaction(pool,async db=>{
@@ -42,11 +44,18 @@ export function createClassroomPracticeEntry({pool,transaction,clock,pageBase,ve
    const delivery=(await db.query('SELECT d.id,d.template_document_id,c.version FROM '+schema+'.classroom_delivery d '+
     'JOIN '+schema+'.content c ON c.id=d.content_id WHERE d.course_id=$1 AND d.coursework_id=$2 AND d.code=$3',
     [courseId,courseWorkId,code])).rows[0];
-   if(!delivery||delivery.version!==version||delivery.template_document_id!==templateDocumentId||documentId===templateDocumentId)
+   if(!delivery||delivery.version!==version||documentId===templateDocumentId)
     fail('CLASSROOM_PRACTICE_SOURCE_CHANGED','Nguồn Classroom không khớp với đăng ký thực chiến.',409);
+   // A changed material must be attested against the live Coursework and its code.
+   if(delivery.template_document_id!==templateDocumentId){
+    if(!verifyClassroomEntry)fail('CLASSROOM_PRACTICE_SOURCE_CHANGED','Chưa xác minh được mẫu hiện hành.',409);
+    const proof=await verifyClassroomEntry({courseId,courseWorkId,code,version,templateDocumentId,
+      googleUserId,submissionId,documentId,tabId});
+    if(!proof?.name?.trim())fail('CLASSROOM_PRACTICE_SOURCE_CHANGED','Chưa xác minh được mẫu hiện hành.',409);
+   }
 
    if(!checkOnly)await lockPracticeDocument(db,documentId);
-   const read=async()=>(await db.query('SELECT b.*,d.course_id AS source_course_id,d.coursework_id AS source_work_id,d.template_document_id FROM '+schema+'.binding b '+
+   const read=async()=>(await db.query('SELECT b.*,d.course_id AS source_course_id,d.coursework_id AS source_work_id FROM '+schema+'.binding b '+
     'LEFT JOIN '+schema+'.classroom_delivery d ON d.id=b.classroom_delivery_id WHERE b.document_id=$1 OR '+
     "(b.classroom_delivery_id=$2 AND (b.classroom_google_user_id=$3 OR b.classroom_submission_id=$4)) "+
     "OR b.owner_proof->'homework'->>'documentId'=$1"+(checkOnly?'':' FOR UPDATE OF b'),
@@ -57,7 +66,7 @@ export function createClassroomPracticeEntry({pool,transaction,clock,pageBase,ve
     let current;
     for(const row of rows){
      if(row.document_id!==documentId||row.source_course_id!==courseId||row.source_work_id!==courseWorkId||
-       row.template_document_id!==templateDocumentId||row.classroom_google_user_id!==googleUserId||
+       row.classroom_google_user_id!==googleUserId||
        row.classroom_submission_id!==submissionId)conflict();
      if(row.classroom_delivery_id===delivery.id){
       if(current||row.tab_id!==tabId)conflict();

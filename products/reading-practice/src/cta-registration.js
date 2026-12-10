@@ -1,6 +1,7 @@
+import {classroomPracticeEntryUrl} from './classroom-practice-entry.js';
 import {createHmac} from 'node:crypto';
 import {CODE,fail,hash} from './domain.js';
-import {ctaParagraphs,findCtaLabels,planDocWrite} from './docs.js';
+import {ctaParagraphs,ctaCodeAfter,findCtaLabels,planDocWrite} from './docs.js';
 import {authoredLesson} from './authored-content.js';
 import {lessonFor,ROBOTS_CODE} from './lessons.js';
 
@@ -21,13 +22,12 @@ function documentParagraphs(document){
 }
 export function findReadingCta(document,code=CODE){
  const paragraphs=documentParagraphs(document);
- const labels=findCtaLabels(paragraphs).map(match=>match.last),codes=paragraphs.filter(p=>p.text===code);
+ const matches=findCtaLabels(paragraphs),labels=matches.map(match=>match.last),codes=paragraphs.filter(p=>p.text===code);
  if(!labels.length&&!codes.length)return null;
- if(labels.length!==1||codes.length!==1)fail('CTA_SCOPE_AMBIGUOUS','CTA hoặc mã Reading bị thiếu/trùng.');
- const index=paragraphs.indexOf(labels[0]);
- const next=paragraphs.slice(index+1).find(p=>p.text);
- if(next!==codes[0]||next.tabId!==labels[0].tabId)fail('CTA_CODE_MISMATCH','Mã Reading phải nằm ngay dưới đúng CTA trong cùng tab.');
- return{tabId:labels[0].tabId};
+ if(!matches.length||codes.length!==1)fail('CTA_SCOPE_AMBIGUOUS','CTA hoặc mã Reading bị thiếu/trùng.');
+ const paired=matches.filter(match=>ctaCodeAfter(paragraphs,match)===code);
+ if(paired.length!==1)fail('CTA_CODE_MISMATCH','Mã Reading phải nằm ngay dưới đúng CTA trong cùng tab.');
+ return{tabId:paired[0].last.tabId};
 }
 
 // Khi Homework đã được đăng ký cá nhân, đối soát đúng link đó thay vì đòi
@@ -39,7 +39,7 @@ async function readPersonalCta({pool,event,owner,target,code,document,pageBase})
   FROM reading_practice.binding b JOIN reading_practice.assignment a ON a.id=b.assignment_id
   JOIN reading_practice.content c ON c.id=a.content_id
   LEFT JOIN reading_practice.doc_job j ON j.binding_id=b.id AND j.sequence=0 AND j.kind='cta'
-  WHERE b.document_id=$1`,[event.doc_id]);
+  WHERE b.document_id=$1 AND c.code=$2`,[event.doc_id,code]);
  const [b]=rows;
  if(!b)return null;
  const proof=b.owner_proof;
@@ -70,19 +70,37 @@ async function readPersonalCta({pool,event,owner,target,code,document,pageBase})
    bindingId:b.binding_id,assignmentId:b.assignment_id,studentRef:owner.studentRef,entryUrl:href.href};
 }
 
+// Only acknowledge a native Classroom receipt when the current event and CTA still match.
+async function readClassroomCta(pool,event,document,target,code,pageBase){
+ const {rows}=await pool.query(`
+  SELECT b.id,b.tab_id,b.classroom_google_user_id,b.classroom_submission_id,b.cta_verified_at,
+   d.id AS delivery_id,d.course_id,d.coursework_id
+  FROM reading_practice.binding b JOIN reading_practice.classroom_delivery d ON d.id=b.classroom_delivery_id
+  WHERE b.document_id=$1 AND d.code=$2 LIMIT 2`,[event.doc_id,code]);
+ const [b]=rows;
+ if(!b)return null;
+ if(rows.length!==1||b.course_id!==event.classroom_course_id||b.coursework_id!==event.coursework_id||
+    b.classroom_google_user_id!==event.student_id||b.classroom_submission_id!==event.submission_id||b.tab_id!==target.tabId){
+  fail('DOC_IDENTITY_MISMATCH','Biên nhận Classroom không khớp đúng bài giao và chủ tài liệu.');
+ }
+ if(!b.cta_verified_at)fail('CTA_PENDING','Link Classroom đang chờ xác minh.',503);
+ const entryUrl=classroomPracticeEntryUrl(pageBase,code,b.id);
+ const binding={document_id:event.doc_id,tab_id:target.tabId,code};
+ if(!planDocWrite(document,binding,{kind:'cta',payload:{url:entryUrl}}).verified)
+  fail('DOC_READBACK_FAILED','Nút CTA chưa khớp link Classroom đã xác minh.',503);
+ return {documentId:event.doc_id,status:'verified',code,entryMode:'classroom',bindingId:b.id,entryUrl};
+}
+
 // Nhận một sự kiện Classroom đã chuẩn hóa; đối chiếu chủ Docs trước đăng ký, giữ link ổn định khi chạy lại.
 // Hàng Docs hiện có chịu trách nhiệm ghi/đọc lại; timeout trả lỗi để thử lại an toàn, không báo đã gắn khi mới xếp hàng.
 export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publishPending,verifyClassroomCopy,pageBase,entryKey,contentVersion,code=CODE,legacyCtaSources=new Set((process.env.READING_LEGACY_CTA_SOURCES||'').split(',').filter(Boolean)),waitMs=12000,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
- return async event=>{
+ async function readDocument(event){
   const document=await docs.read(event.doc_id);
   if(document.documentId!==event.doc_id)fail('DOC_IDENTITY_MISMATCH','Nguồn Docs trả sai tài liệu.');
-  // Mã hiển thị trong Docs quyết định bài; hyperlink cũ không được dùng để chọn buổi.
-  const legacyScope=legacyCtaSources.has(event.classroom_course_id+':'+event.coursework_id);
-  const authoredCodes=documentParagraphs(document)
-   .filter(p=>authoredLesson(p.text)||p.text===ROBOTS_CODE||(legacyScope&&p.text===CODE)).map(p=>p.text);
-  if(authoredCodes.length>1)fail('CTA_SCOPE_AMBIGUOUS','Có nhiều mã Reading mới trong tài liệu.');
-  if(!authoredCodes.length)return{documentId:event.doc_id,status:'not_applicable',code};
-  const selectedCode=authoredCodes[0],shared=true;
+  return document;
+ }
+ async function registerCode(event,document,selectedCode){
+  const shared=true;
   const target=findReadingCta(document,selectedCode);
   if(!target)return{documentId:event.doc_id,status:'not_applicable',code};
   const checkOpen=async()=>{
@@ -93,6 +111,10 @@ export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publi
   await verifyClassroomCopy(event);
   if(event.check_only){
    return {documentId:event.doc_id,status:'eligible',code:selectedCode};
+  }
+  if(selectedCode!==CODE){
+   const native=await readClassroomCta(pool,event,document,target,selectedCode,pageBase);
+   if(native)return native;
   }
   let owner;
   try { owner=await resolveOwner({courseId:event.classroom_course_id,googleUserId:event.student_id}); }
@@ -157,5 +179,30 @@ export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publi
    await sleep(250);
   }while(true);
   fail('CTA_PENDING','CTA đang chờ ghi; thử lại cùng sự kiện để kiểm kết quả.',503);
+ }
+ async function registerTargets(event,document,codes){
+  if(codes.length===1)return registerCode(event,document,codes[0]);
+  const targets=[];
+  let errorCode;
+  for(const selectedCode of codes){
+   const current=targets.length&&!event.check_only?await readDocument(event):document;
+   try{
+    targets.push(await registerCode(event,current,selectedCode));
+   }catch(error){
+    // A different authored code can still be processed after a local pairing error.
+    if(!['CTA_SCOPE_AMBIGUOUS','CTA_CODE_MISMATCH'].includes(error?.code))throw error;
+    errorCode??=error.code;
+   }
+  }
+  return {documentId:event.doc_id,status:errorCode?'review':event.check_only?'eligible':'verified',
+   targets,...(errorCode?{errorCode}:{})};
+ }
+ return async event=>{
+  const document=await readDocument(event);
+  const legacyScope=legacyCtaSources.has(event.classroom_course_id+':'+event.coursework_id);
+  const codes=documentParagraphs(document).map(paragraph=>paragraph.text)
+   .filter(code=>authoredLesson(code)||code===ROBOTS_CODE||(legacyScope&&code===CODE));
+  if(!codes.length)return{documentId:event.doc_id,status:'not_applicable',code};
+  return registerTargets(event,document,[...new Set(codes)]);
  };
 }

@@ -11,27 +11,20 @@ export function createSpeakingClassroomRegistry({ pool, source, catalogue }) {
     return (await pool.query('SELECT ' + columns + ' ' + forKey, key(input))).rows[0];
   }
 
-  function published(input, row, created) {
+  function published(input, row, created, observed) {
     return {
       courseId: input.courseId, courseWorkId: input.courseWorkId, assignmentCode: input.assignmentCode,
       status: 'registered', created, className: row.class_name, title: row.title,
-      templateDocumentId: row.template_document_id, sourceVersion: row.classroom_update_time,
+      templateDocumentId: observed?.templateDocumentId ?? row.template_document_id,
+      sourceVersion: observed?.sourceVersion ?? row.classroom_update_time,
       version: row.template_digest,
     };
-  }
-
-  function assertTemplate(row, documentId) {
-    if (row.template_document_id !== documentId)
-      throw new SpeakingHomeworkError('CLASSROOM_COPY_TEMPLATE_CHANGED', 'Mẫu Docs không khớp đăng ký đã ghim.');
   }
 
   async function register(input) {
     const verified = await source.inspect(input,{requireUnmapped:true});
     const current = await read(input);
-    if (current) {
-      assertTemplate(current, verified.templateDocumentId);
-      return published(input, current, false);
-    }
+    if (current) return published(input, current, false, verified);
     const { template } = await catalogue.context({ assignmentCode: input.assignmentCode });
     if (template?.assignmentCode !== input.assignmentCode || !/^[a-f0-9]{64}$/.test(template.digest || ''))
       throw new SpeakingHomeworkError('SPEAKING_VERSION_UNAVAILABLE', 'Chưa xác minh được phiên bản mẫu Speaking.');
@@ -44,8 +37,7 @@ export function createSpeakingClassroomRegistry({ pool, source, catalogue }) {
         JSON.stringify(template), template.digest]);
     const row = await read(input);
     if (!row) throw new SpeakingHomeworkError('CLASSROOM_REGISTRATION_NOT_READ_BACK', 'Chưa đọc lại được đăng ký Speaking.', 503);
-    assertTemplate(row, verified.templateDocumentId);
-    return published(input, row, inserted.rows.length === 1);
+    return published(input, row, inserted.rows.length === 1, verified);
   }
 
   async function verifyRegisteredCopy(input,options) {
@@ -87,7 +79,7 @@ export function createSpeakingClassroomRegistry({ pool, source, catalogue }) {
   async function inspectTeachingScope(input) {
     const row=await read(input);
     if(!row)throw new SpeakingHomeworkError('TEACHER_ENTRY_NOT_FOUND','Chưa tìm được bài Speaking Classroom.',404);
-    const scope=await source.inspectTeachingScope(input,published(input,row,false));
+    const scope=await source.inspectTeachingScope(input);
     return {...scope,template:row.template};
   }
 

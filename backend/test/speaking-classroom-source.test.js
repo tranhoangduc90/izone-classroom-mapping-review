@@ -118,10 +118,16 @@ test('internal Speaking registry pins digest per Coursework and keeps read-only 
   assert.equal(calls.filter(receipt=>receipt.created).length,1);
   assert.deepEqual(calls.map(receipt=>receipt.version),['a'.repeat(64),'a'.repeat(64)]);
   state.digest='b'.repeat(64);
-  const repeated=await post('/assignment').send(event).expect(200);
+  const alternate='fixture-template-replaced';
+  state.templateIds=[alternate,'pdf-fixture'];
+  const revised={...event,templateDocumentId:alternate};
+  const repeated=await post('/assignment').send(revised).expect(200);
+  assert.equal(repeated.body.result.templateDocumentId,alternate);
   assert.equal(repeated.body.result.version,'a'.repeat(64));
   assert.equal(repeated.body.result.created,false);
-  const other=await post('/assignment').send({...event,courseWorkId:'910000000009',checkOnly:false}).expect(200);
+  assert.equal((await pool.query('SELECT template_document_id FROM speaking_independent.classroom_assignment')).rows[0].template_document_id,
+    templateDocumentId);
+  const other=await post('/assignment').send({...revised,courseWorkId:'910000000009',checkOnly:false}).expect(200);
   assert.equal(other.body.result.version,'b'.repeat(64));
   assert.equal((await pool.query('SELECT count(*)::int n FROM speaking_independent.classroom_assignment')).rows[0].n,2);
   const copy=await post('/copy/check').send(copyInput).expect(200);
