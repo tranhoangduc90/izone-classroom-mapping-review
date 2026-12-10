@@ -1,3 +1,4 @@
+import {createClassroomPracticeEntry} from '../src/classroom-practice-entry.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CODE} from '../src/domain.js';
@@ -112,4 +113,33 @@ test('Mã ở ô khác bị giữ chờ, mẫu nút lồng ngay trước mã v�
   const nested=example([table([table([label]),marker])]);
   assert.deepEqual(findReadingCta(nested),{tabId});
   assert.equal(planDocWrite(nested,binding,job).requests.length,1);
+});
+
+test('Practice keeps the stored edition with an independently verified replacement template',async()=>{
+ const pageBase='https://example.test/practice/';
+ const oldId='fixture-former-template',templateDocumentId='fixture-replacement-template';
+ const input={courseId:'100',courseWorkId:'200',code:CODE,version:'fixture-v1',templateDocumentId,
+  googleUserId:'400',submissionId:'300',documentId:id,tabId,checkOnly:true,
+  observedUrl:pageBase+'?lesson='+CODE+'#classroom=fixture-binding'};
+ const delivery={id:'fixture-delivery',template_document_id:oldId,version:input.version};
+ const row={id:'fixture-binding',document_id:id,source_course_id:'100',source_work_id:'200',
+  classroom_delivery_id:delivery.id,classroom_google_user_id:'400',classroom_submission_id:'300',
+  tab_id:tabId,cta_verified_at:'2026-12-10T12:00:00Z'};
+ let checkCalls=0;
+ const pool={query:async(sql)=>{
+   if(sql.startsWith('SELECT d.id'))return{rows:[structuredClone(delivery)]};
+   assert.match(sql,/^SELECT b[.][*]/);
+   return{rows:[structuredClone(row)]};
+  }};
+ const make=verifyClassroomEntry=>createClassroomPracticeEntry({pool,pageBase,verifyClassroomEntry,
+  transaction:(db,run)=>run(db)});
+ const supported=make(async evidence=>{checkCalls++;assert.equal(evidence.templateDocumentId,templateDocumentId);
+  assert.equal(evidence.documentId,id);return{name:'QA learner'};});
+ const receipt=await supported.copy(input);
+ assert.equal(receipt.status,'verified');
+ assert.equal(receipt.created,false);
+ assert.equal(receipt.version,input.version);
+ assert.equal(checkCalls,1);
+ assert.equal(delivery.template_document_id,oldId);
+ await assert.rejects(make().copy(input),{code:'CLASSROOM_PRACTICE_SOURCE_CHANGED'});
 });

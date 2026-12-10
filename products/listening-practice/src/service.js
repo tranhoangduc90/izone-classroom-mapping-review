@@ -204,8 +204,8 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
     JOIN listening_practice.content c ON c.id=a.content_id WHERE a.course_id=$1 AND a.coursework_id=$2 AND a.code=$3`,key)).rows[0];
   function receipt(row,created){
    const release=row.classroom_release_at?new Date(row.classroom_release_at).toISOString():null;
-   if(row.template_document_id!==templateDocumentId||release!==classroomReleaseAt)
-    fail('CLASSROOM_PRACTICE_SOURCE_CHANGED','Mẫu hoặc lịch phát của bài đã đổi. Cần đối soát đăng ký đã ghim.',409);
+   if(release!==classroomReleaseAt)
+    fail('CLASSROOM_PRACTICE_SOURCE_CHANGED','Lịch phát của bài đã đổi. Cần đối soát đăng ký đã ghim.',409);
    return{ok:true,status:'registered',created,courseId,courseWorkId,code,templateDocumentId,
     sourceVersion:row.source_version,className:row.class_name,classroomReleaseAt:release,version:row.version,digest:row.digest};
   }
