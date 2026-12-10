@@ -118,7 +118,16 @@ function writingTasks(final){
   return Object.keys(tasks).length?tasks:null;
 }
 
-function decodeTestResult(row, allowed) {
+const k56WritingReleaseDelayMs = 2 * 60 * 60 * 1000;
+
+// Cùng mốc công bố của màn kết quả Term K56. Giảng viên vẫn đọc bản chấm nội bộ.
+function canReleaseStudentWriting(testSlug, readyAt, now) {
+  if (testSlug !== 'term-test-1-k56' && testSlug !== 'term-test-2-k56') return true;
+  const readyMs = readyAt instanceof Date ? readyAt.getTime() : Date.parse(readyAt || '');
+  return Number.isFinite(readyMs) && readyMs > 0 && now >= readyMs + k56WritingReleaseDelayMs;
+}
+
+function decodeTestResult(row, allowed, { studentVisibility = false, now = 0 } = {}) {
   if (!allowed.has(row.test_slug)) throw new Error('TEST_RESULT_ROW_INVALID');
   const data = row.result_json;
   const completed = new Date(row.completed_at);
@@ -128,8 +137,10 @@ function decodeTestResult(row, allowed) {
   const writingScore = row.writing_score == null ? null : Number(row.writing_score);
   if (writingScore !== null && (!Number.isFinite(writingScore)
     || writingScore < 0 || writingScore > 9)) throw new Error('TEST_RESULT_ROW_INVALID');
-  let tasks=writingTasks(row.writing_final);const ref=resultRef(row.result_attempt_id);
-  for(const state of Array.isArray(row.writing_task_states)?row.writing_task_states:[]){if(![1,2].includes(state.number))throw Error('TEST_RESULT_ROW_INVALID');
+  const writingHeld = studentVisibility && (writingScore !== null || row.writing_final != null)
+    && !canReleaseStudentWriting(row.test_slug, row.writing_final?.ready_at, now);
+  let tasks=writingHeld ? null : writingTasks(row.writing_final);const ref=resultRef(row.result_attempt_id);
+  for(const state of !writingHeld && Array.isArray(row.writing_task_states)?row.writing_task_states:[]){if(![1,2].includes(state.number))throw Error('TEST_RESULT_ROW_INVALID');
     tasks??={};if(!tasks[state.number])tasks[state.number]={score:null,status:['review_required','failed'].includes(state.status)?'needs_review':row.writing_submitted_at?'pending':'not_submitted'};}
   return {
     testSlug: row.test_slug,
@@ -139,15 +150,15 @@ function decodeTestResult(row, allowed) {
     listening: sectionScore(data.listening),
     reading: sectionScore(data.reading),
     writing: row.test_slug.startsWith('term-test-')
-      ? { status: writingScore !== null ? 'ready'
+      ? { status: writingHeld ? 'pending' : writingScore !== null ? 'ready'
         : row.writing_submitted_at ? 'pending' : 'not_submitted',
-      score: writingScore,...(tasks?{tasks}:{}) } : null
+      score: writingHeld ? null : writingScore,...(tasks?{tasks}:{}) } : null
   };
 }
 
-export function createLearningTestResultReader({ pool }) {
+export function createLearningTestResultReader({ pool, now = Date.now }) {
   if (!pool) return null;
-  const reader = async ({ classId: rawClassId, studentRef, testSlugs=null }) => {
+  const reader = async ({ classId: rawClassId, studentRef, testSlugs=null, studentVisibility=false }) => {
     const classId = String(rawClassId);
     if (!/^\d{1,19}$/u.test(classId)
       || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(studentRef)
@@ -161,11 +172,12 @@ export function createLearningTestResultReader({ pool }) {
       throw new Error('TEST_RESULT_RESPONSE_INVALID');
     }
     const allowed = new Set(testSlugs||result.rows.map(row=>row.test_slug).filter(slug=>learningTestSlugPattern.test(slug)));
-    return result.rows.map(row => decodeTestResult(row, allowed));
+    const visibility = { studentVisibility, now: now() };
+    return result.rows.map(row => decodeTestResult(row, allowed, visibility));
   };
-  reader.readStudent=({classId,studentRef})=>reader({classId,studentRef});
+  reader.readStudent=({classId,studentRef})=>reader({classId,studentRef,studentVisibility:true});
   // Chỉ được gọi sau khi service đã xác minh Journey. Không trả token attempt và không tạo/chấm lại bài.
-  reader.readWriting=async({classId,studentRef,testSlug,resultRef:expected})=>{
+  reader.readWriting=async({classId,studentRef,testSlug,resultRef:expected,studentVisibility=false})=>{
     if(!/^\d{1,19}$/u.test(String(classId))||!isUuid(studentRef)
       ||!learningTermSlugPattern.test(testSlug)||!/^[0-9a-f]{64}$/u.test(expected||''))throw Error('TEST_RESULT_INPUT_INVALID');
     const query=identitySql+`, selected AS (
@@ -176,6 +188,7 @@ export function createLearningTestResultReader({ pool }) {
         AND to_jsonb(attempt)->>'superseded_at' IS NULL
       ORDER BY attempt.completed_at DESC,attempt.id DESC LIMIT 1
     ) SELECT selected.id::text AS attempt_id,selected.test_slug,selected.completed_at,
+      to_jsonb(final)->>'ready_at' AS writing_ready_at,
       run.task_number,run.task_score,run.word_count,run.prompt_text,run.prompt_image_url,run.essay_text,run.result_json
       FROM selected JOIN assessment.term_test_writing_grading_final AS final
         ON final.attempt_id=selected.id AND final.status='ready'
@@ -185,6 +198,10 @@ export function createLearningTestResultReader({ pool }) {
     const response=await pool.query(query,[String(classId),studentRef,[testSlug]]);
     if(!response.rows.length)return null;
     if(response.rows.length>2||response.rows.some(row=>resultRef(row.attempt_id)!==expected||row.test_slug!==testSlug))return null;
+    if (studentVisibility) {
+      const readAt = now();
+      if (response.rows.some(row => !canReleaseStudentWriting(testSlug, row.writing_ready_at, readAt))) return null;
+    }
     const seen=new Set();
     const tasks=response.rows.map(row=>{
       const taskNumber=Number(row.task_number),score=Number(row.task_score),raw=row.result_json;

@@ -22,7 +22,7 @@ export function combineLearningTestReaders(readers){
   read.readClass=async input=>merge(await Promise.all(readers.map(reader=>reader.readClass(input))),true);
   if(readers.every(reader=>reader.readAllClass))read.readAllClass=async input=>merge(await Promise.all(readers.map(reader=>reader.readAllClass(input))),true);
   read.readWriting=async input=>{
-    const current=await read.readStudent(input);
+    const current=await (input.studentVisibility ? read.readStudent(input) : read(input));
     if(!current.some(row=>row.testSlug===input.testSlug&&row.resultRef===input.resultRef&&row.writing?.status==='ready'))return null;
     const results=(await Promise.all(readers.map(reader=>reader.readWriting(input)))).filter(Boolean);
     if(results.length>1&&results.some(result=>JSON.stringify(result)!==JSON.stringify(results[0])))throw Error('TEST_RESULT_SOURCE_CONFLICT');
