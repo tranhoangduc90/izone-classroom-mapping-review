@@ -16,11 +16,11 @@ export async function analyzeStory(section, messages) {
     ? [
       'Bài Xây dựng bối cảnh 4+2: một lượt đầy đủ có BA tình huống Part 2 khác nhau được chatbot giao. Với mỗi tình huống, học viên đã tự ghép đoạn bối cảnh hoàn chỉnh sau các bước gợi mở, rồi nhận góp ý. Chấp nhận còn lỗi; không yêu cầu nói lại, thành thạo hay đủ cả lý do VÀ rủi ro: một trong hai là đủ. Khi ở một mình không bắt có người khác.',
       'Chỉ đếm đoạn học viên tự ghép bối cảnh, không đếm prompt/đoạn mẫu, câu hỏi chưa làm, các câu trả lời chi tiết rời trước bước ghép, hoặc lời tự khai đã xong. Cùng tình huống sửa nhiều lần chỉ tính một. Thử thách sau tổng kết là tùy chọn.',
-      'Trả JSON {"confidence":0.9,"completed":[{"questionMessage":3,"questionText":"@m3.s1","answerMessage":8,"answerQuote":"@m8.s1","feedbackMessage":9}]}.'
+      'Trả JSON {"confidence":0.9,"completed":[{"questionText":"@m3.s1","answerQuote":"@m8.s1","feedbackMessage":9}]}.'
     ] : [
       'Bài ngôn ngữ kể chuyện O-B-D-A: Mở đầu opening, Trước before, Trong during, Sau after theo đúng thứ tự. Mỗi phần chatbot giao ba cụm từ; học viên tự đặt BA câu riêng với ba cụm từ đó và chatbot phản hồi. Chấp nhận nỗ lực còn lỗi, không yêu cầu nói lại sau góp ý.',
       'Mỗi câu phải là câu thực hành của học viên đúng phần/cụm từ đã giao. Không đếm prompt, ví dụ, lời tự khai hoặc câu của chatbot. Có thể gửi ba câu cùng tin hoặc nhiều tin. Lấy một bộ ba câu cho mỗi phần.',
-      'Trả JSON {"confidence":0.9,"completed":[{"stage":"opening","questionMessage":3,"questionText":"@m3.s1","answers":[{"message":4,"quote":"@m4.s2"},{"message":4,"quote":"@m4.s3"},{"message":4,"quote":"@m4.s4"}],"feedbackMessage":5}]}.'
+      'Trả JSON {"confidence":0.9,"completed":[{"stage":"opening","questionText":"@m3.s1","answers":[{"quote":"@m4.s2"},{"quote":"@m4.s3"},{"quote":"@m4.s4"}],"feedbackMessage":5}]}.'
     ];
   const response = await fetchSpeakingEvidence(endpoint, {
     method: 'POST', headers: { 'content-type': 'application/json' },
@@ -32,7 +32,7 @@ export async function analyzeStory(section, messages) {
       'Lời chatbot viết mẫu, đoạn trích và lời tóm tắt chung không thay được câu học viên tự kể. Khi học viên sửa một phiên bản, ưu tiên đáp án thực sự dùng kỹ thuật đang luyện.',
       'Chỉ số tin bắt đầu từ 1. Chọn mã đoạn quote/questionText từ đúng tin tương ứng. Không bịa dẫn chứng. Không phân biệt giọng nói hay bàn phím. Chỉ trả JSON.', transcript
     ].join('\n\n'), anh_minh_hoa: '' }), signal: AbortSignal.timeout(45_000)
-  }, {messages,requireReferences:true,validate:analysis=>{
+  }, {messages,requireReferences:true,derivePositions:true,validate:analysis=>{
     if(!Array.isArray(analysis?.completed)||!Number.isFinite(analysis.confidence)||analysis.confidence<0.65||analysis.confidence>1)throw new Error('STORY_UNCERTAIN');
     validStoryEvidence(section,messages,analysis.completed);
   }});

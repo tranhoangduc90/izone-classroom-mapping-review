@@ -6,7 +6,7 @@ const technicalCodes = new Set(['CHECK_REVIEW_REQUIRED', 'CHECK_SERVICE_UNAVAILA
   'SHARE_UNAVAILABLE', 'SHARE_CONTENT_INVALID', SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN]);
 const evidenceErrors = new Set([
   'AI_EVIDENCE_REFERENCE_INVALID', 'AI_EVIDENCE_REFERENCE_MISSING', 'AI_EVIDENCE_REFERENCE_UNKNOWN',
-  'AI_EVIDENCE_MESSAGE_MISMATCH', 'AI_EVIDENCE_SOURCE_MISMATCH', 'AI_EVIDENCE_REPAIR_CHANGED_VALID_REFERENCE', 'PRACTICE_AI_EVIDENCE_INVALID',
+  'AI_EVIDENCE_MESSAGE_MISMATCH', 'AI_EVIDENCE_ROLE_MISMATCH', 'AI_EVIDENCE_SOURCE_MISMATCH', 'AI_EVIDENCE_REPAIR_CHANGED_VALID_REFERENCE', 'PRACTICE_AI_EVIDENCE_INVALID',
   'COMPLETION_EVIDENCE_INVALID', 'STAGES_EVIDENCE_INVALID', 'AI_SPEAKING_EVIDENCE_INVALID', 'OBJECT_EVIDENCE_INVALID',
   'PRACTICE_QUESTION_UNVERIFIED', 'PRACTICE_QUESTION_CHANGED',
   'PERSON_EVIDENCE_INVALID', 'STORY_EVIDENCE_INVALID', 'STORY_DETAIL_EVIDENCE_INVALID', 'STORY_OUTCOME_EVIDENCE_INVALID'
@@ -43,7 +43,7 @@ export function speakingCheckView(link, job, statusKey = 'status') {
       check_code: 'CHECK_REVIEW_REQUIRED', evidence: { ...link.evidence, contextStatus: 'insufficient', checkMessage } };
   }
   if (speakingCheckNeedsReview(link, job) && evidenceErrors.has(job?.last_error)) {
-    const checkMessage = 'Hệ thống chưa xác minh được dẫn chứng trong hội thoại. Hãy bấm Thử kiểm tra lại với cùng link.';
+    const checkMessage = 'Đã lưu link. Hệ thống chưa xác minh được dẫn chứng. Hãy bấm Thử kiểm tra lại với cùng link hoặc báo giảng viên.';
     return { ...link, [statusKey]: 'rejected', retryable,
       check_code: 'CHECK_EVIDENCE_RETRY', evidence: { ...link.evidence, checkMessage } };
   }
