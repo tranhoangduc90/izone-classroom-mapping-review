@@ -163,3 +163,23 @@ test('Legacy Reading registers each paired code and isolates a duplicated code',
  assert.deepEqual(mixed.targets.map(target=>target.code),[codes[1]]);
  assert.deepEqual(checked,[...codes,codes[1]]);
 });
+
+test('Cùng mã thực chiến sau khi đổi chữ nút trong bảng một ô',()=>{
+  const caption='Bắt đầu làm bài';
+  const label=paragraph(30,caption),marker=paragraph(100,CODE);
+  label.paragraph.paragraphStyle={alignment:'CENTER'};
+  const style=label.paragraph.elements[0].textRun.textStyle;
+  style.foregroundColor={color:{rgbColor:{red:1,green:1,blue:1}}};
+  const wrap=content=>({table:{tableRows:[{tableCells:[{content}]}]}});
+  const table=wrap([label]);
+  const document=example([wrap([table,marker])]);
+  assert.deepEqual(findReadingCta(document),{tabId});
+  const plan=planDocWrite(document,binding,job);
+  assert.deepEqual(plan.requests.map(r=>r.updateTextStyle.range),[
+    {startIndex:30,endIndex:30+caption.length,tabId},
+  ]);
+  style.link={url};
+  assert.equal(planDocWrite(document,binding,job).verified,true);
+  table.table.tableRows[0].tableCells[0].content.unshift(paragraph(21,'Nội dung khác'));
+  assert.throws(()=>findReadingCta(document),{code:'CTA_SCOPE_AMBIGUOUS'});
+});

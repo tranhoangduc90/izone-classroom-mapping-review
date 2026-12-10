@@ -73,8 +73,27 @@ export function ctaParagraphs(content){
  return paragraphs;
 }
 
+function visibleCtaSpans(paragraphs){
+ return paragraphs.flatMap(paragraph=>
+  [...paragraph.text.matchAll(/[^\r\n\v\u2028\u2029]+/gu)].flatMap(span=>{
+   const visible=span[0].trim();
+   if(!visible)return [];
+   const offset=span.index+span[0].length-span[0].trimStart().length;
+   return [{paragraph,offset,length:visible.length}];
+  })
+ );
+}
+
+function styledButton(paragraph){
+ if(paragraph.element.paragraph.paragraphStyle?.alignment!=='CENTER')return false;
+ return paragraph.runs.filter(run=>run.text.trim()).every(({style})=>{
+  const color=style.foregroundColor?.color?.rgbColor;
+  return style.bold===true&&color?.red===1&&color.green===1&&color.blue===1;
+ });
+}
+
 // Match complete logical labels within one body or cell. Keep original text offsets for Docs writes.
-export function findCtaLabels(paragraphs,{legacyInline=false}={}){
+export function findCtaLabels(paragraphs,{legacyInline=false,code}={}){
  const matches=[],nonempty=paragraphs.filter(p=>p.text.trim()||!p.flow);
  for(let end=0;end<nonempty.length;end++){
   const last=nonempty[end];
@@ -84,19 +103,19 @@ export function findCtaLabels(paragraphs,{legacyInline=false}={}){
    const part=normalizeCtaLabel(nonempty[start].text);
    label=label?part+' '+label:part;
    if(label===CTA){
-    const spans=nonempty.slice(start,end+1).flatMap(paragraph=>
-     [...paragraph.text.matchAll(/[^\r\n\v\u2028\u2029]+/gu)].flatMap(span=>{
-      const visible=span[0].trim();
-      if(!visible)return[];
-      const offset=span.index+span[0].length-span[0].trimStart().length;
-      return[{paragraph,offset,length:visible.length}];
-     })
-    );
+    const spans=visibleCtaSpans(nonempty.slice(start,end+1));
     matches.push({last,spans,requiresPair:start!==end||!last.text.includes(CTA)});
     matched=true;
     break;
    }
    if(!CTA.endsWith(' '+label))break;
+  }
+  if(!matched&&code&&styledButton(last)&&ctaCodeAfter(paragraphs,{last})===code){
+   const onlyChild=!last.oneCellTable||nonempty.filter(p=>p.series===last.series).length===1;
+   if(onlyChild){
+    matches.push({last,spans:visibleCtaSpans([last]),requiresPair:true});
+    matched=true;
+   }
   }
   if(legacyInline&&!matched){
    for(let offset=last.text.indexOf(CTA);offset>=0;offset=last.text.indexOf(CTA,offset+CTA.length)){
@@ -140,7 +159,7 @@ export function planDocWrite(document,binding,job){
  const tab=checkedTab(document,binding),tabId=binding.tab_id;
  if(job.kind==='cta'){
   const paragraphs=ctaParagraphs(tab.documentTab?.body?.content);
-  const labels=findCtaLabels(paragraphs,{legacyInline:true});
+  const labels=findCtaLabels(paragraphs,{legacyInline:true,code:lessonFor(binding.code||CODE).code});
   const matches=labels.length>1?labels.filter(match=>ctaCodeAfter(paragraphs,match)===lessonFor(binding.code||CODE).code):labels;
   if(matches.length!==1)fail('DOC_CTA_AMBIGUOUS','Nút mở bài bị thiếu hoặc trùng.');
   const match=matches[0];

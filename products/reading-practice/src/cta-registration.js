@@ -22,7 +22,7 @@ function documentParagraphs(document){
 }
 export function findReadingCta(document,code=CODE){
  const paragraphs=documentParagraphs(document);
- const matches=findCtaLabels(paragraphs),labels=matches.map(match=>match.last),codes=paragraphs.filter(p=>p.text===code);
+ const matches=findCtaLabels(paragraphs,{code}),labels=matches.map(match=>match.last),codes=paragraphs.filter(p=>p.text===code);
  if(!labels.length&&!codes.length)return null;
  if(!matches.length||codes.length!==1)fail('CTA_SCOPE_AMBIGUOUS','CTA hoặc mã Reading bị thiếu/trùng.');
  const paired=matches.filter(match=>ctaCodeAfter(paragraphs,match)===code);

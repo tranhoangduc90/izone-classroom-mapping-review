@@ -30,7 +30,7 @@ function documentParagraphs(document){
 }
 export function findListeningCta(document,code=CODE){
  const paragraphs=documentParagraphs(document);
- const matches=findCtaLabels(paragraphs),labels=matches.map(match=>match.last),codes=paragraphs.filter(p=>p.text===code);
+ const matches=findCtaLabels(paragraphs,{code}),labels=matches.map(match=>match.last),codes=paragraphs.filter(p=>p.text===code);
  if(!labels.length&&!codes.length)return null;
  // The shared CTA label also belongs to Listening Homework. Require one exact Homework code.
  if(labels.length===1&&!codes.length){
