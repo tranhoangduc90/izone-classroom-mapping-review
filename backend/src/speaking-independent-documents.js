@@ -22,7 +22,7 @@ export function speakingDocumentCodes(document) {
 }
 export function validateIndependentDocument(document,{documentId,assignmentCode,allowReadOnly=false}) {
   if(document.documentId!==documentId||(!document.revisionId&&!allowReadOnly)) error('DOCUMENT_IDENTITY_MISMATCH','Nội dung Docs chưa khớp file đang mở.');
-  const cta=findSpeakingCta(document);
+  const cta=findSpeakingCta(document,undefined,assignmentCode);
   const found=[];
   for(const tab of document.tabs||[]) {
     const text=allText(tab.documentTab?.body).normalize('NFKC');
@@ -40,7 +40,7 @@ export function classroomSpeakingCard(document,{documentId,assignmentCode,allowR
   const codes=speakingDocumentCodes(document);
   if(codes.length<=1) {
     const region=validateIndependentDocument(document,{documentId,assignmentCode,allowReadOnly});
-    return {...region,fragments:findSpeakingCta(document).fragments};
+    return {...region,fragments:findSpeakingCta(document,undefined,assignmentCode).fragments};
   }
   const flatten=tabs=>(tabs||[]).flatMap(tab=>[tab,...flatten(tab.childTabs)]);
   const matchingTabs=flatten(document.tabs).filter(tab=>codesIn(allText(tab.documentTab?.body)).includes(assignmentCode));
@@ -49,7 +49,7 @@ export function classroomSpeakingCard(document,{documentId,assignmentCode,allowR
   let table;
   try { ({table}=speakingStatusScope(document,tabId,assignmentCode,{requireCode:true})); }
   catch { error('DOCUMENT_CONTENT_INVALID','Chưa xác minh được ô kết quả theo mã Speaking.'); }
-  const cta=findSpeakingCta(document,{table,tabId});
+  const cta=findSpeakingCta(document,{table,tabId},assignmentCode);
   if(!cta?.fragments.length) error('DOCUMENT_CONTENT_INVALID','Chưa xác minh được nút theo mã Speaking.');
   return {tabId,revision:document.revisionId,fragments:cta.fragments};
 }

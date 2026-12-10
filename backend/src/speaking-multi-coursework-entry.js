@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { SpeakingHomeworkError } from './speaking-homework.js';
 import { speakingStatusScope } from './speaking-independent-status.js';
+import { findSpeakingCta } from './speaking-classroom-copies.js';
 
 const error=(code,message)=>{throw new SpeakingHomeworkError(code,message);};
 const denied=()=>error('DOCUMENT_PROFILE_MISMATCH','Hãy mở đúng bản Homework của mình và xác nhận đúng tên.');
@@ -27,8 +28,9 @@ export function multiSpeakingEntryRuns(document,tabId,assignmentCode) {
 
 function requireLiveCard(document,row) {
   if (document.documentId!==row.document_id) denied();
-  if(!multiSpeakingEntryRuns(document,row.tab_id,row.assignment_code)
-    .every(item=>item.textRun.textStyle?.link?.url===row.entry_url)) conflict();
+  const {table}=speakingStatusScope(document,row.tab_id,row.assignment_code);
+  const button=findSpeakingCta(document,{table,tabId:row.tab_id},row.assignment_code);
+  if(!button?.fragments.length||!button.fragments.every(fragment=>fragment.url===row.entry_url)) conflict();
 }
 
 export function createMultiCourseworkEntry({pool,source,gateway,accessSecret,withTransaction}) {
