@@ -27,9 +27,46 @@ function ctaMatches(text) {
   ]);
 }
 
+function shapedSpeakingButton(content, assignmentCode, tabId, candidates) {
+  let previous;
+  for (const item of content || []) {
+    const text = (item.paragraph?.elements || []).map(run=>run.textRun?.content || '').join('').trim();
+    const rows = item.table?.tableRows || [];
+    if (text === assignmentCode) {
+      const rows = previous?.table?.tableRows || [];
+      const inside = rows.length === 1 && rows[0].tableCells?.length === 1 ?
+        (rows[0].tableCells[0].content || []) : [];
+      const nodes = inside.filter(node=>node.table || node.paragraph?.elements?.some(run=>run.textRun?.content.trim()));
+      const button = previous?.paragraph || (nodes.length === 1 ? nodes[0].paragraph : null);
+      if (button?.paragraphStyle?.alignment === 'CENTER' && button.elements?.every(run=>run.textRun)) {
+        const spans = button.elements.flatMap(run=>{
+          const value=run.textRun.content.trim();
+          return value ? [{run,value}] : [];
+        });
+        if (spans.length && spans.every(({run})=>run.textRun.textStyle?.bold === true &&
+            hasWhiteCtaStyle(run.textRun.textStyle) && Number.isSafeInteger(run.startIndex))) {
+          const fragments = spans.map(({run,value})=>{
+            const startIndex = run.startIndex + run.textRun.content.indexOf(value);
+            return {startIndex,endIndex:startIndex+value.length,style:run.textRun.textStyle,
+              url:run.textRun.textStyle?.link?.url || ''};
+          });
+          candidates.push({tabId,fragments});
+        }
+      }
+    }
+    for (const row of rows)for (const cell of row.tableCells || [])shapedSpeakingButton(cell.content,assignmentCode,tabId,candidates);
+    if (text || item.table || !item.paragraph?.elements?.every(run=>run.textRun))previous=item;
+  }
+}
+
 // A CTA can cross adjacent paragraphs, but stays inside one body or table cell.
-export function findSpeakingCta(document, region) {
+export function findSpeakingCta(document, region, assignmentCode) {
   const matches = [];
+  const shaped = [];
+  function inspect(content, tabId) {
+    if(assignmentCode)shapedSpeakingButton(content,assignmentCode,tabId,shaped);
+    walk(content,tabId);
+  }
   function walk(content, tabId) {
     let text = '';
     let runs = [];
@@ -74,12 +111,14 @@ export function findSpeakingCta(document, region) {
     }
     flush();
   }
-  if (region) walk([{table:region.table}],region.tabId);
-  else for (const tab of document.tabs || []) {
-    walk(tab.documentTab?.body?.content, tab.tabProperties?.tabId);
+  if (region) inspect([{table:region.table}],region.tabId);
+  else {
+    const tabs=list=>(list||[]).flatMap(tab=>[tab,...tabs(tab.childTabs)]);
+    for (const tab of tabs(document.tabs))inspect(tab.documentTab?.body?.content,tab.tabProperties?.tabId);
   }
-  if (matches.length !== 1 || !matches[0].tabId) return null;
-  const match = matches[0];
+  const targets = shaped.length ? shaped : matches;
+  if (targets.length !== 1 || !targets[0].tabId) return null;
+  const match = targets[0];
   const urls = new Set(match.fragments.map(fragment => fragment.url).filter(Boolean));
   return urls.size <= 1 ? match : null;
 }
@@ -131,7 +170,7 @@ export function speakingCopyUrl({ documentId, classCode, assignmentCode }) {
 export function planSpeakingCopyCta({ document, documentId, classCode, assignmentCode }) {
   if (document.documentId !== documentId || !document.revisionId) throw new Error('DOC_IDENTITY_MISMATCH');
   const url = speakingCopyUrl({ documentId, classCode, assignmentCode });
-  const match = findSpeakingCta(document);
+  const match = findSpeakingCta(document,undefined,assignmentCode);
   if (!match || match.fragments.some(fragment => fragment.startIndex === null)) {
     throw new Error('DOC_CTA_AMBIGUOUS');
   }
@@ -152,7 +191,7 @@ function ctaIsCurrent(match, url) {
 
 export function verifySpeakingCopyCta({ document, documentId, classCode, assignmentCode }) {
   if (document.documentId !== documentId) return false;
-  return ctaIsCurrent(findSpeakingCta(document), speakingCopyUrl({ documentId, classCode, assignmentCode }));
+  return ctaIsCurrent(findSpeakingCta(document,undefined,assignmentCode), speakingCopyUrl({ documentId, classCode, assignmentCode }));
 }
 
 export function createSpeakingClassroomCopies({ pool }) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { planSpeakingCopyCta, speakingCopyUrl, verifySpeakingCopyCta } from '../src/speaking-classroom-copies.js';
-import { createIndependentDocuments, validateIndependentDocument } from '../src/speaking-independent-documents.js';
+import { classroomSpeakingCard, createIndependentDocuments, validateIndependentDocument } from '../src/speaking-independent-documents.js';
 import { createIndependentSpeaking } from '../src/speaking-independent.js';
 import { createIndependentApp } from '../src/speaking-independent-server.js';
 import request from 'supertest';
@@ -133,4 +133,24 @@ test('hai link khác nhau, hai ô riêng, hoặc hai nút cùng nhãn đều b�
     assert.throws(() => planSpeakingCopyCta({ ...input, document }), /DOC_CTA_AMBIGUOUS/);
     assert.equal(verifySpeakingCopyCta({ ...input, document }), false);
   }
+});
+
+test('Cùng mã Speaking tìm đúng thẻ đã đổi chữ trong Docs có nút Speaking khác',()=>{
+  const document=docsFixture();
+  const {content}=document.tabs[0].documentTab.body;
+  content[0]=paragraph(run('SPEAKING - Homework Lesson 9\n',1));
+  content[1]=paragraph(run('NHẤN VÀO ĐÂY ĐỂ LUYỆN TẬP SPEAKING\n',48));
+  const caption='Mở bài Speaking này';
+  const label=paragraph(run(caption+'\n',110));
+  label.paragraph.paragraphStyle={alignment:'CENTER'};
+  const textStyle=label.paragraph.elements[0].textRun.textStyle;
+  textStyle.bold=true;
+  content.splice(2,0,{table:{tableRows:[{tableCells:[{content:[label]}]}]}},
+    paragraph(run(input.assignmentCode+'\n',148)));
+  assert.equal(classroomSpeakingCard(document,input).fragments[0].startIndex,110);
+  const plan=planSpeakingCopyCta({...input,document});
+  assert.deepEqual(plan.requests.map(r=>r.updateTextStyle.range),[{startIndex:110,endIndex:110+caption.length,tabId:'t.0'}]);
+  textStyle.link={url};
+  assert.equal(verifySpeakingCopyCta({...input,document}),true);
+  assert.deepEqual(planSpeakingCopyCta({...input,document}).requests,[]);
 });
