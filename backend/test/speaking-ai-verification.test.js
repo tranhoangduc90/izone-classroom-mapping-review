@@ -77,7 +77,7 @@ test('completion output missing confidence is repaired, without inventing a conf
  assert.equal(calls,2);assert.equal(result.completed,false);assert.equal(result.confidence,.95);
 });
 
-test('strict supplemental prompts never use unscoped evidence references as JSON examples',async()=>{
+test('supplemental prompts publish numbered evidence by role instead of scoped strings',async()=>{
   const messages=[
     {role:'assistant',text:'What do you do to stay healthy?'},
     {role:'user',text:'I walk every morning because it gives me more energy.'},
@@ -149,7 +149,7 @@ test('supplemental verdicts still require valid flags and evidence before accept
   for (const [proposal, code] of [
     [{ ...claimedCompletion, repeatQuote: '' }, 'AI_EVIDENCE_REFERENCE_INVALID'],
     [{ ...claimedCompletion, repeatQuote: undefined }, 'PRACTICE_AI_EVIDENCE_INVALID'],
-    [{ ...claimedCompletion, repeatQuote: '@m4.s1.k0000000000000000' }, 'AI_EVIDENCE_SOURCE_MISMATCH'],
+    [{ ...claimedCompletion, repeatQuote: 999_999 }, 'AI_EVIDENCE_REFERENCE_UNKNOWN'],
     [{ completed: false, matched: 'true', confidence: 0.95 }, 'PRACTICE_AI_UNCERTAIN'],
     [{ completed: 'false', matched: true, confidence: 0.95 }, 'PRACTICE_AI_UNCERTAIN'],
     [{ completed: false, matched: true }, 'PRACTICE_AI_UNCERTAIN']
@@ -264,7 +264,7 @@ test('a rejected practice question guides the existing repair to a different com
     event: 'speaking_evidence_validation_failed', version: 2, jobId: 'practice-fixture',
     linkId: 'fixture-link', part: 'practice_1', jobAttempt: 0, field: 'questionText',
     reason: 'practice_question_shape_unverified', messagePosition: 5,
-    code: 'PRACTICE_QUESTION_UNVERIFIED', responseAttempt: 1,
+    code: 'PRACTICE_QUESTION_UNVERIFIED', responseAttempt: 1, referenceMode: 'numbered',
   }]);
 });
 
