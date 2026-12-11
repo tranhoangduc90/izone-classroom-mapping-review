@@ -201,7 +201,7 @@ export function createDocsWorker({pool,docs,resolveSharedHomework,journal=null,c
     await verifyClassroomDocument({
      courseId:b.classroom_course_id,courseWorkId:b.classroom_coursework_id,code:b.code,version:b.version,
      templateDocumentId:b.template_document_id,submissionId:b.classroom_submission_id,documentId:b.document_id,
-     tabId:b.tab_id,googleUserId:b.classroom_google_user_id,
+     tabId:b.tab_id,googleUserId:b.classroom_google_user_id,verifiedEntry:true,
     });
    }
    if(!b.document_id){

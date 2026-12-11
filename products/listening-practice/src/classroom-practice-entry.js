@@ -119,7 +119,7 @@ export function createClassroomPracticeEntry({pool,transaction,clock,pageBase,ve
   const verified=await verifyClassroomEntry({
    courseId:target.course_id,courseWorkId:target.coursework_id,code:target.code,version:target.version,
    templateDocumentId:target.template_document_id,submissionId:target.classroom_submission_id,documentId:target.document_id,
-   tabId:target.tab_id,googleUserId:target.classroom_google_user_id,entryUrl:entryUrl(target.code,bindingId),
+   tabId:target.tab_id,googleUserId:target.classroom_google_user_id,verifiedEntry:true,entryUrl:entryUrl(target.code,bindingId),
   },account);
   if(!verified?.name?.trim())
    fail('CLASSROOM_PRACTICE_OWNER_MISMATCH','Classroom chưa xác nhận được chủ bài.',403);
