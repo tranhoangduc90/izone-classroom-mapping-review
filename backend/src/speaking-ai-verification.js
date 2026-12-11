@@ -21,15 +21,21 @@ export function speakingEvidenceFailure(code, {field, reason, entryIndex, messag
   return error;
 }
 
-function evidenceCatalog(messages,strict){
+function evidenceCatalog(messages,strict,numberedReferences){
   const entries=new Map();const lines=[];
+  const choices=numberedReferences?new Map():null;
   const scope=strict?createHash('sha256').update(JSON.stringify(messages.map(({role,text})=>[role,text])))
     .digest('hex').slice(0,16):null;
   messages.forEach((message,index)=>{
-    let serial=0;lines.push(`[${index+1}] ${message.role}`);
+    let serial=0;
+    const fields=choices?(message.role==='assistant'?' (questionText)':' (answerQuote, repeatQuote)'):'';
+    lines.push(`[${index+1}] ${message.role}${fields}`);
     const add=text=>{
       const id=`@m${index+1}.s${++serial}`+(scope?'.k'+scope:'');
-      entries.set(id,{message:index+1,text,role:message.role});lines.push(JSON.stringify({id,text}));
+      entries.set(id,{message:index+1,text,role:message.role});
+      const choice=choices?choices.size+1:id;
+      choices?.set(choice,id);
+      lines.push(JSON.stringify({id:choice,text}));
     };
     const whole=new Set(),sentences=new Set();
     for(const line of message.text.split('\n')){
@@ -48,7 +54,7 @@ function evidenceCatalog(messages,strict){
     }
     for(const sentence of sentences)if(!whole.has(sentence))add(sentence);
   });
-  return {entries,scope,text:lines.join('\n')};
+  return {entries,choices,scope,text:lines.join('\n')};
 }
 const positionFields={questionText:'questionMessage',answerQuote:'answerMessage',repeatQuote:'repeatMessage',evidenceQuote:'evidenceMessage',reasonQuote:'reasonMessage',quote:'message'};
 const referenceRoles={questionText:'assistant',answerQuote:'user',repeatQuote:'user',feedbackQuote:'assistant'};
@@ -58,7 +64,8 @@ function bindReferences(value,catalog,requireReferences,derivePositions,path=[],
   const result={...value};
   for(const [key,item] of Object.entries(value)){
     const field=Object.hasOwn(positionFields,key)?key:null;
-    const citation=field&&typeof item==='string'?item.trim():null;
+    const selection=catalog.choices?item:typeof item==='string'?item.trim():null;
+    const citation=field?(catalog.choices?catalog.choices.get(selection):selection):null;
     const reference=citation&&/^@m\d+\.s\d+(?:\.k([a-f0-9]{16}))?$/.exec(citation);
     const entryIndex=path.findLast(Number.isInteger);
     const mismatch=(code,reason)=>speakingEvidenceFailure(code,{field,reason,entryIndex});
@@ -85,10 +92,15 @@ function bindReferences(value,catalog,requireReferences,derivePositions,path=[],
           {field,reason:'speaker_role_mismatch',entryIndex,messagePosition:entry.message},
           field+' phải chọn dẫn chứng của '+(role==='user'?'học viên':'chatbot')+'.');
       }
-      bound.push({path,field,positionField,citation,message:entry.message,derivePositions});
+      bound.push({path,field,positionField,selection,message:entry.message,derivePositions});
       result[positionField]=entry.message;
       result[key]=entry.text;
     }else if(field&&requireReferences&&item!=null){
+      if(catalog.choices){
+        const integer=Number.isSafeInteger(selection)&&selection>0;
+        throw mismatch(integer?'AI_EVIDENCE_REFERENCE_UNKNOWN':'AI_EVIDENCE_REFERENCE_INVALID',
+          integer?'choice_not_in_catalog':'choice_expected_integer');
+      }
       const reason=typeof item!=='string'?'reference_expected_string':
         !citation?'reference_blank':reference?'snapshot_scope_missing':'reference_format_invalid';
       throw mismatch('AI_EVIDENCE_REFERENCE_INVALID',reason);
@@ -97,10 +109,12 @@ function bindReferences(value,catalog,requireReferences,derivePositions,path=[],
   return result;
 }
 function preserveBoundReferences(analysis, boundReferences = []) {
-  for (const {path,field,positionField,citation,message,derivePositions} of boundReferences) {
+  for (const {path,field,positionField,selection,message,derivePositions} of boundReferences) {
     const value=path.reduce((parent,key)=>parent&&Object.hasOwn(parent,key)?parent[key]:undefined,analysis);
+    const proposed=typeof selection==='string' && typeof value?.[field]==='string'
+      ? value[field].trim():value?.[field];
     if ((!derivePositions || value?.[positionField]!==undefined) && value?.[positionField]!==message
-      || typeof value?.[field]!=='string' || value[field].trim()!==citation) {
+      || proposed!==selection) {
       throw speakingEvidenceFailure('AI_EVIDENCE_REPAIR_CHANGED_VALID_REFERENCE',
         {field,reason:'repair_changed_bound_reference',entryIndex:path.findLast(Number.isInteger),messagePosition:message});
     }
@@ -112,10 +126,11 @@ export function speakingVerificationCode(error,fallback='CONTENT_CHECK_UNAVAILAB
   return /^[A-Z][A-Z0-9_]{2,79}$/.test(code)?code:fallback;
 }
 export async function fetchSpeakingEvidence(endpoint,options,{
-  messages=[],validate,call=fetch,anchored=true,requireReferences=false,derivePositions=false,shouldBindReferences=()=>true,totalMs=80_000,branch,maxAttempts=2
+  messages=[],validate,call=fetch,anchored=true,requireReferences=false,derivePositions=false,numberedReferences=false,
+  shouldBindReferences=()=>true,totalMs=80_000,branch,maxAttempts=2
 }={}){
   const input=JSON.parse(options.body);let prompt=input.prompt;
-  const catalog=evidenceCatalog(messages,requireReferences);
+  const catalog=evidenceCatalog(messages,requireReferences,numberedReferences);
   if(anchored){
     const transcript=messages.map((m,i)=>`[${i+1}] ${m.role==='user'?'HỌC VIÊN':'CHATBOT'}: ${m.text}`).join('\n');
     if(transcript&&prompt.endsWith(transcript))prompt=prompt.slice(0,-transcript.length);
@@ -124,7 +139,9 @@ export async function fetchSpeakingEvidence(endpoint,options,{
       prompt=prompt.replace(/"@m[0-9]+[.]s[0-9]+"/g,'"CHỌN MÃ ĐẦY ĐỦ TỪ DANH MỤC"');
     }
     prompt += '\n\nQUY ƯỚC DẪN CHỨNG — giữ nguyên mọi tiêu chí và schema ở trên. '
-      +(requireReferences
+      +(numberedReferences
+        ? 'Trong questionText, answerQuote và repeatQuote, trả số nguyên id của một đoạn có đúng tên trường ghi cạnh vai. Chọn questionText từ assistant, còn answerQuote và repeatQuote từ user. Không trả nguyên văn hay mã chữ. '
+        : requireReferences
         ? 'Với questionText, answerQuote, repeatQuote, evidenceQuote, reasonQuote và quote, chọn MỘT mã @mN.sK.k... có thật bên dưới. Giữ đủ phần .k của mã. '
         : 'Với questionText, answerQuote, repeatQuote, evidenceQuote, reasonQuote và quote, trả MỘT mã @mN.sK có thật bên dưới thay vì tự viết/trích/ghép câu. ')
       +(derivePositions
@@ -160,7 +177,8 @@ export async function fetchSpeakingEvidence(endpoint,options,{
       if(error?.evidenceDiagnostic){
         // A diagnostic sink must never affect verification or its retry budget.
         try{
-          evidenceDiagnostics.getStore()?.({...error.evidenceDiagnostic,code:error.code,responseAttempt:attempt+1});
+          evidenceDiagnostics.getStore()?.({...error.evidenceDiagnostic,code:error.code,responseAttempt:attempt+1,
+            ...(numberedReferences?{referenceMode:'numbered'}:{})});
         }catch{}
       }
       lastError=error;
