@@ -34,11 +34,31 @@ export function createSpeakingClassroomGoogle(credentials, call = fetch) {
     submission: (id, work, submission) => get(classroom + encodeURIComponent(id) + '/courseWork/' +
       encodeURIComponent(work) + '/studentSubmissions/' + encodeURIComponent(submission)),
     student: (id, user) => get(classroom + encodeURIComponent(id) + '/students/' + encodeURIComponent(user)),
+    async learnerCanRead(id,email) {
+      let pageToken;
+      for(let page=0;page<5;page++){
+        const params=new URLSearchParams({
+          pageSize:'100',supportsAllDrives:'true',
+          fields:'nextPageToken,permissions(type,role,emailAddress,deleted,pendingOwner,expirationTime)',
+          ...(pageToken?{pageToken}:{}),
+        });
+        const acl=await get('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'/permissions?'+params);
+        if(acl.permissions?.some(p=>p.type==='user'&&['reader','commenter','writer'].includes(p.role)&&
+          p.emailAddress?.toLowerCase()===email&&!p.deleted&&!p.pendingOwner&&
+          (!p.expirationTime||Date.parse(p.expirationTime)>Date.now())))return true;
+        if(!acl.nextPageToken||acl.nextPageToken===pageToken)return false;
+        pageToken=acl.nextPageToken;
+      }
+      return false;
+    },
     file: id => get('https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + '?fields=id,mimeType,owners(emailAddress),trashed&supportsAllDrives=true'),
   };
 }
 
-export function createSpeakingClassroomSource({ google, documents, catalogue }) {
+export function createSpeakingClassroomSource({google,documents,catalogue,submittedReopenCourseIds=[],submittedOwnerEmails=[]}) {
+  if(!Array.isArray(submittedReopenCourseIds)||submittedReopenCourseIds.some(id=>!isId(id,googleId))||
+    !Array.isArray(submittedOwnerEmails)||submittedOwnerEmails.some(email=>!hasEmail(email)||email!==email.toLowerCase()))
+    throw Error('SPEAKING_CLASSROOM_SUBMITTED_SCOPES_INVALID');
   async function coursework({ courseId, courseWorkId, assignmentCode }, {registeredMapping, requireUnmapped=false}={}) {
     if (!isId(courseId, googleId) || !isId(courseWorkId, googleId))
       fail('CLASSROOM_SOURCE_INVALID', 'Mã lớp hoặc Coursework chưa hợp lệ.', 400);
@@ -104,7 +124,7 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
       templateDocumentId, sourceVersion: work.updateTime };
   }
 
-  async function verifyCopy(input, assignment, {includeDocument=false,registeredMapping,requireUnmapped=false}={}) {
+  async function verifyCopy(input, assignment, {includeDocument=false,registeredMapping,requireUnmapped=false,issuedCopy}={}) {
     const { courseId, courseWorkId, submissionId: submitted, googleUserId, documentId, assignmentCode } = input;
     if (!isId(submitted, submissionId) || !isId(googleUserId, googleId) || !isId(documentId, fileId))
       fail('CLASSROOM_COPY_INVALID', 'Mã bản nộp, người học hoặc Docs chưa hợp lệ.', 400);
@@ -135,13 +155,27 @@ export function createSpeakingClassroomSource({ google, documents, catalogue }) 
         || attachments.some(id => !isId(id,fileId)))
       fail('CLASSROOM_COPY_ATTACHMENT_CHANGED', 'Docs cá nhân không khớp bản nộp hiện hành.');
     const chosen = await selectDocument(attachments.filter(id => !templates.includes(id)), assignmentCode);
-    if (chosen.file.id !== documentId || chosen.file.owners?.length !== 1
-        || chosen.file.owners[0].emailAddress?.toLowerCase() !== student.profile.emailAddress.toLowerCase())
-      fail('CLASSROOM_COPY_OWNER_CHANGED', 'Chủ Google Drive chưa khớp học viên Classroom.');
+    const owner=chosen.file.owners?.length===1?chosen.file.owners[0].emailAddress?.toLowerCase():null;
+    if(chosen.file.id!==documentId||!owner)
+      fail('CLASSROOM_COPY_OWNER_CHANGED','Chủ Google Drive chưa khớp học viên Classroom.');
+    const fragments=chosen.region.fragments;
+    const ctaUrl=fragments.length&&fragments.every(f=>f.url&&f.url===fragments[0].url)?fragments[0].url:null;
+    const studentEmail=student.profile.emailAddress.toLowerCase();
+    if(owner!==studentEmail){
+      if(!issuedCopy||requireUnmapped||submission.state!=='TURNED_IN'||!submittedReopenCourseIds.includes(courseId)||
+        !submittedOwnerEmails.includes(owner)||!isId(course.ownerId,googleId))
+        fail('CLASSROOM_COPY_OWNER_CHANGED','Chủ Google Drive chưa khớp học viên Classroom.');
+      if(!ctaUrl||issuedCopy.ctaUrl!==ctaUrl||issuedCopy.tabId!==chosen.region.tabId)
+        fail('CLASSROOM_SUBMITTED_LINK_UNVERIFIED','Link Speaking đã xác nhận không còn khớp tài liệu.',403);
+      const holdingTeacher=await google.teacherByAccount(courseId,course.ownerId);
+      if(holdingTeacher?.courseId!==courseId||holdingTeacher.userId!==course.ownerId||
+        holdingTeacher.profile?.id!==course.ownerId||holdingTeacher.profile.emailAddress?.toLowerCase()!==owner)
+        fail('CLASSROOM_SUBMITTED_OWNER_UNVERIFIED','Chưa xác minh được giảng viên đang giữ tệp đã nộp.',403);
+      if(await google.learnerCanRead?.(documentId,studentEmail)!==true)
+        fail('CLASSROOM_SUBMITTED_LEARNER_ACCESS_MISSING','Tài khoản được giao bài chưa còn quyền đọc Docs.',403);
+    }
     if (!chosen.region.revision)
       fail('CLASSROOM_CTA_REVISION_REQUIRED', 'Chưa xác minh được revision hiện hành của Docs.', 403);
-    const fragments = chosen.region.fragments;
-    const ctaUrl = fragments.length && fragments.every(f=>f.url && f.url===fragments[0].url) ? fragments[0].url : null;
     return { courseId, courseWorkId, assignmentCode, documentId, submissionId: submitted, googleUserId,
       className: course.name, studentName: student.profile.name.fullName, studentEmail:student.profile.emailAddress,ctaUrl,erpIdentity,
       tabId: chosen.region.tabId, revisionId: chosen.region.revision,

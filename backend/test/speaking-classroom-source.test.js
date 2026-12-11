@@ -25,12 +25,14 @@ function documentFixture(id, code=assignmentCode) {
 
 function fixture() {
   const state={mapping:'unmapped', active:true, teacher:true, title:'Bài Speaking', digest:'a'.repeat(64),
-    templateIds:[templateDocumentId,'pdf-fixture'], copyIds:[documentId], owner:'student@example.test', code:assignmentCode,
+    templateIds:[templateDocumentId,'pdf-fixture'], copyIds:[documentId], owner:'student@example.test', code:assignmentCode, submissionState:'CREATED', access:true,
     sourceVersion, assigned:[googleUserId], submissionUser:googleUserId};
   const google={
-    course:async id=>({id,name:'DEV lớp ngoài khóa',courseState:state.active?'ACTIVE':'ARCHIVED'}),
+    course:async id=>({id,name:'DEV lớp ngoài khóa',courseState:state.active?'ACTIVE':'ARCHIVED',ownerId:'100000000000000000009'}),
     teacher:async id=>({courseId:id,userId:state.teacher?'100000000000000000009':'unknown'}),
     teacherByAccount:async (id,email)=>{
+      if(email==='100000000000000000009')
+        return {courseId:id,userId:email,profile:{id:email,emailAddress:'staff@example.test'}};
       if(state.teacherAccount!==email)
         throw Object.assign(Error(),{code:'CLASSROOM_SOURCE_FORBIDDEN'});
       return {courseId:id,userId:'100000000000000000009',
@@ -39,9 +41,10 @@ function fixture() {
     coursework:async (id,work)=>({courseId:id,id:work,state:'PUBLISHED',workType:'ASSIGNMENT',title:state.title,
       assigneeMode:'INDIVIDUAL_STUDENTS',individualStudentsOptions:{studentIds:state.assigned},updateTime:state.sourceVersion,
       materials:state.templateIds.map(id=>({driveFile:{shareMode:'STUDENT_COPY',driveFile:{id}}}))}),
-    submission:async (id,work,submission)=>({courseId:id,courseWorkId:work,id:submission,userId:state.submissionUser,
+    submission:async (id,work,submission)=>({courseId:id,courseWorkId:work,id:submission,userId:state.submissionUser,state:state.submissionState,
       assignmentSubmission:{attachments:state.copyIds.map(id=>({driveFile:{id}}))}}),
     student:async (id,userId)=>({courseId:id,userId,profile:{id:userId,emailAddress:'student@example.test',name:{fullName:'Học viên thử'}}}),
+    learnerCanRead:async(id,email)=>id===documentId&&email==='student@example.test'&&state.access,
     file:async id=>({id,mimeType:id==='pdf-fixture'?'application/pdf':'application/vnd.google-apps.document',
       owners:[{emailAddress:state.owner}]}),
   };
@@ -56,12 +59,36 @@ function fixture() {
   const documents={get:async id=>{
     if(id===documentId && state.copyReadError)throw Object.assign(Error(),{code:state.copyReadError});
     const checked=documentFixture(id,state.code);
+    if(id===documentId&&state.link)
+      checked.tabs[0].documentTab.body.content[1].paragraph.elements[0].textRun.textStyle={link:{url:state.link}};
     if((id===templateDocumentId&&state.templateReadOnly)||(id===documentId&&state.copyReadOnly))
       delete checked.revisionId;
     return checked;
   }};
-  return {source:createSpeakingClassroomSource({google,documents,catalogue}),state,catalogue};
+  return {source:createSpeakingClassroomSource({google,documents,catalogue,
+    submittedReopenCourseIds:[courseId],submittedOwnerEmails:['staff@example.test']}),state,catalogue};
 }
+
+test('An already verified Speaking CTA opens on the submitted copy while new issuance stays guarded',async()=>{
+  const {source,state}=fixture();
+  const assignment=await source.inspect(event);
+  const ctaUrl='https://example.test/qa-speaking';
+  const issuedCopy={ctaUrl,tabId:'t.0'};
+  state.link=ctaUrl;
+  state.owner='staff@example.test';
+  state.submissionState='TURNED_IN';
+  assert.equal((await source.verifyCopy(copyInput,assignment,{issuedCopy})).ctaUrl,ctaUrl);
+  await assert.rejects(source.verifyCopy(copyInput,assignment),{code:'CLASSROOM_COPY_OWNER_CHANGED'});
+  await assert.rejects(source.verifyCopy(copyInput,assignment,{issuedCopy:{...issuedCopy,tabId:'t.9'}}),
+    {code:'CLASSROOM_SUBMITTED_LINK_UNVERIFIED'});
+  state.access=false;
+  await assert.rejects(source.verifyCopy(copyInput,assignment,{issuedCopy}),{code:'CLASSROOM_SUBMITTED_LEARNER_ACCESS_MISSING'});
+  state.access=true;
+  state.submissionState='RETURNED';
+  await assert.rejects(source.verifyCopy(copyInput,assignment,{issuedCopy}),{code:'CLASSROOM_COPY_OWNER_CHANGED'});
+  state.owner='student@example.test';
+  assert.equal((await source.verifyCopy(copyInput,assignment,{issuedCopy})).tabId,'t.0');
+});
 
 test('Speaking Classroom verifies the managed, current Coursework and personal Drive owner',async()=>{
   const {source,state}=fixture();

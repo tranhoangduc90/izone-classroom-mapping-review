@@ -241,9 +241,12 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     const primary=loadDocsReadCredentials(classroomReadFile);
     const fallback=fallbackReadFile?loadDocsReadCredentials(fallbackReadFile):null;
     if(fallback?.refreshToken===primary.refreshToken)throw new Error('SPEAKING_CLASSROOM_READ_ACCOUNTS_DUPLICATE');
+    const scopeList=value=>value?value.split(',').map(part=>part.trim()):[];
     const reader=credentials=>createSpeakingClassroomSource({
       google:createSpeakingClassroomGoogle(credentials),
       documents:createDirectDocsReader({credentials,allowReadOnly:true}),catalogue:source,
+      submittedReopenCourseIds:scopeList(env.SPEAKING_CLASSROOM_SUBMITTED_REOPEN_COURSES),
+      submittedOwnerEmails:scopeList(env.SPEAKING_CLASSROOM_SUBMITTED_REOPEN_OWNERS),
     });
     const classroomSource=withSpeakingClassroomReadFallback(reader(primary),fallback?reader(fallback):null,
       event=>console.info(JSON.stringify(event)));

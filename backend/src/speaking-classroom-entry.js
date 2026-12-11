@@ -48,7 +48,7 @@ export function createSpeakingClassroomEntry({pool, registry, catalogue, copyBou
       documentId:row.document_id, googleUserId:row.google_user_id, courseId:row.course_id,
       courseWorkId:row.course_work_id, submissionId:row.submission_id,
       assignmentCode:row.assignment_code, version:row.template_digest,
-    });
+    },{issuedCopy:{ctaUrl:row.cta_url,tabId:row.tab_id}});
     if (verified.tabId !== row.tab_id || verified.ctaUrl !== row.cta_url || !erpIdentityMatches(row,verified)) throw scopeChanged();
     if (account && (typeof account.email!=='string' || account.email.toLowerCase()!==verified.studentEmail.toLowerCase())) throw identityRejected();
     return verified;
