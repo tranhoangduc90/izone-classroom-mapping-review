@@ -56,7 +56,9 @@ export function createSpeakingClassroomGoogle(credentials, call = fetch) {
 }
 
 export function createSpeakingClassroomSource({google,documents,catalogue,submittedReopenCourseIds=[],submittedOwnerEmails=[]}) {
-  if(!Array.isArray(submittedReopenCourseIds)||submittedReopenCourseIds.some(id=>!isId(id,googleId))||
+  const allRegisteredCourses=Array.isArray(submittedReopenCourseIds)&&
+    submittedReopenCourseIds.length===1&&submittedReopenCourseIds[0]==='*';
+  if(!Array.isArray(submittedReopenCourseIds)||!allRegisteredCourses&&submittedReopenCourseIds.some(id=>!isId(id,googleId))||
     !Array.isArray(submittedOwnerEmails)||submittedOwnerEmails.some(email=>!hasEmail(email)||email!==email.toLowerCase()))
     throw Error('SPEAKING_CLASSROOM_SUBMITTED_SCOPES_INVALID');
   async function coursework({ courseId, courseWorkId, assignmentCode }, {registeredMapping, requireUnmapped=false}={}) {
@@ -162,7 +164,8 @@ export function createSpeakingClassroomSource({google,documents,catalogue,submit
     const ctaUrl=fragments.length&&fragments.every(f=>f.url&&f.url===fragments[0].url)?fragments[0].url:null;
     const studentEmail=student.profile.emailAddress.toLowerCase();
     if(owner!==studentEmail){
-      if(!issuedCopy||requireUnmapped||submission.state!=='TURNED_IN'||!submittedReopenCourseIds.includes(courseId)||
+      if(!issuedCopy||requireUnmapped||submission.state!=='TURNED_IN'||
+        !allRegisteredCourses&&!submittedReopenCourseIds.includes(courseId)||
         !submittedOwnerEmails.includes(owner)||!isId(course.ownerId,googleId))
         fail('CLASSROOM_COPY_OWNER_CHANGED','Chủ Google Drive chưa khớp học viên Classroom.');
       if(!ctaUrl||issuedCopy.ctaUrl!==ctaUrl||issuedCopy.tabId!==chosen.region.tabId)

@@ -66,7 +66,7 @@ function fixture() {
     return checked;
   }};
   return {source:createSpeakingClassroomSource({google,documents,catalogue,
-    submittedReopenCourseIds:[courseId],submittedOwnerEmails:['staff@example.test']}),state,catalogue};
+    submittedReopenCourseIds:['*'],submittedOwnerEmails:['staff@example.test']}),state,catalogue};
 }
 
 test('An already verified Speaking CTA opens on the submitted copy while new issuance stays guarded',async()=>{
