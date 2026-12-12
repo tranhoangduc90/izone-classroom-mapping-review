@@ -53,8 +53,12 @@ export function createSpeakingHomeworkDatabasePool(config) {
 }
 
 // Chạy một thao tác trong transaction; lỗi ở bất kỳ bước nào đều rollback.
-export async function withTransaction(pool, work) {
-  const client = await pool.connect();
+export async function withTransaction(pool, work, timing) {
+  const started=timing&&performance.now();
+  let client;
+  try{client=await pool.connect();}
+  finally{if(timing)timing.poolWaitMs=Math.round(performance.now()-started);}
+  const acquired=timing&&performance.now();
   try {
     await client.query('BEGIN');
     const result = await work(client);
@@ -64,6 +68,7 @@ export async function withTransaction(pool, work) {
     await client.query('ROLLBACK');
     throw error;
   } finally {
+    if(timing)timing.transactionMs=Math.round(performance.now()-acquired);
     client.release();
   }
 }

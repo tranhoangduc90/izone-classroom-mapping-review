@@ -130,6 +130,8 @@ test('Portal timeouts and invalid payloads are distinct in source telemetry', as
   const outcomes = ['PORTAL_CLASS_TIMEOUT', 'PORTAL_CLASS_JSON_INVALID', 'PORTAL_CLASS_ROW_INVALID'];
   for (const code of outcomes) await assert.rejects(reader.detail('12'), {code});
   assert.deepEqual(traces.map(trace => trace.status), outcomes);
+  assert.deepEqual(traces.map(trace => trace.upstreamGets), [2,1,1]);
+  assert.ok(traces.every(trace => trace.classId==='12'));
 });
 
 test('a missing class stays missing and a failed directory page can be retried', async () => {

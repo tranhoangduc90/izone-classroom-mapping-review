@@ -389,7 +389,7 @@ async function trySyncErpGrades(syncErpGrades, attempt, combinedResult, writingS
   }
 }
 
-function addCors(config) {
+function addCors(config,logger) {
   return function corsMiddleware(req, res, next) {
     const origin = req.get('origin');
     if (origin && !config.allowedOrigins.has(origin)) {
@@ -403,7 +403,16 @@ function addCors(config) {
     res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, x-izone-csrf, x-review-token, x-mini-test-sync, x-writing-test-sync');
     res.set('Cache-Control', 'no-store');
-    if (req.method === 'OPTIONS') return res.status(204).end();
+    if (req.method === 'OPTIONS') {
+      // Only the CORS permission is cacheable. Authentication and no-store still apply on every request.
+      if(origin&&/^\/api\/learning\/(?:assignments\/(?:open|status)|attempts\/(?:start|resume|draft|submit|checkpoints\/submit|result)|student\/(?:course-(?:journey|status|calendar|session-detail)|submission-status|session-comments|journey-context)|teacher\/(?:options|dashboard|course-overview|course-skills|assignments\/[0-9a-f-]{36}\/live-updates))$/u.test(req.path)){
+        const maxAge=process.env.LEARNING_PREFLIGHT_CACHE_DISABLED==='1'?0:300;
+        res.set('Access-Control-Max-Age',String(maxAge));
+        try{logger?.info?.(JSON.stringify({type:'progress_log_read',operation:'preflight',status:204,
+          screen:req.path.split('/')[3],maxAge,serverOccurredAt:new Date().toISOString()}));}catch{}
+      }
+      return res.status(204).end();
+    }
     return next();
   };
 }
@@ -429,7 +438,7 @@ export function createApp({
   app.disable('x-powered-by');
   app.set('trust proxy', config.trustProxyHops);
   app.use(helmet());
-  app.use(addCors(config));
+  app.use(addCors(config,logger));
   app.use(rateLimit({
     windowMs: 60_000,
     limit: 900,
@@ -1389,9 +1398,10 @@ export function createApp({
       pool: learningPool,
       directoryReader: previousSource ? createLearningErpClassDirectoryReader(previousSource) : portalClassReader?.list,
       classReader: createLearningPortalClassCache(portalClassReader?.detail, {
-        backgroundRefresh: process.env.LEARNING_PORTAL_CLASS_WARMING_ENABLED === '1'
+        backgroundRefresh: process.env.LEARNING_PORTAL_CLASS_WARMING_ENABLED === '1',logger
       }),
-      portalSourceForClass
+      portalSourceForClass,logger,
+      directoryWarming:!previousSource&&process.env.LEARNING_PORTAL_DIRECTORY_WARMING_ENABLED==='1'
     });
     app.use('/api/learning', (req, res, next) => {
       if (req.get('x-progress-log-demo') === '1') {
@@ -1418,6 +1428,7 @@ export function createApp({
       testResultReader: learningTestResultReader ?? createLearningTestResultReader({ pool })
     });
     app.locals.learningLiveUpdates=learningRouter.liveUpdates;
+    app.locals.closeLearningWarmup=learningRouter.closeWarmup;
     app.use('/api/learning',learningRouter);
   }
   if (config.speakingHomeworkEnabled && !speakingHomeworkPool) {

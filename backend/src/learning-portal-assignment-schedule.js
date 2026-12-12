@@ -14,7 +14,7 @@ function logFailure(logger, operation, reason, response, classId) {
     .map(name => response?.headers.get(name))
     .find(value => value && /^[A-Za-z0-9-]{1,100}$/u.test(value));
   logger?.warn?.(JSON.stringify({ type: 'progress_log_read', operation, status: 'failed',
-    classId, httpStatus: response?.status, requestId, reason }));
+    classId, httpStatus: response?.status, requestId, reason, serverOccurredAt: new Date().toISOString() }));
 }
 
 export function createPortalTokenReader({ credentialsFile, fetchImpl, logger }) {
@@ -81,14 +81,19 @@ export function createPortalTokenReader({ credentialsFile, fetchImpl, logger }) 
 // Portal supplies the ID, start and status. A faulty end time is kept in the
 // attendance fingerprint, but does not change the identity or order of a lesson.
 export function createPortalAssignmentScheduleReader({
-  credentialsFile, fetchImpl = fetch, logger, tokenReader
+  credentialsFile, fetchImpl = fetch, logger, tokenReader, now=Date.now
 } = {}) {
   const auth = tokenReader ?? createPortalTokenReader({ credentialsFile, fetchImpl, logger });
-  return async classId => {
+  let retryAt=0;
+  const limited=()=>Object.assign(unavailable(),{httpStatus:429,retryAt});
+  return async (classId, {sourceTiming}={}) => {
+    if(sourceTiming)sourceTiming.upstreamGets=0;
     if (!/^[1-9]\d{0,17}$/u.test(classId)) throw Error('PORTAL_CLASS_INVALID');
+    if(now()<retryAt)throw limited();
     const token = await auth.get();
     let response;
     try {
+      if(sourceTiming)sourceTiming.upstreamGets++;
       response = await fetchImpl(portalBase + classId + '/class-sessions', {
         headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
         redirect: 'error', signal: AbortSignal.timeout(12000)
@@ -97,9 +102,16 @@ export function createPortalAssignmentScheduleReader({
       logFailure(logger, 'portal_schedule_read', 'request_failed', undefined, classId);
       throw unavailable();
     }
+    if(sourceTiming)sourceTiming.httpStatus=response.status;
     if (!response.ok) {
       if (response.status === 401) auth.invalidate(token);
       logFailure(logger, 'portal_schedule_read', 'upstream_http_error', response, classId);
+      if(response.status===429){
+        const raw=response.headers.get('retry-after')||'';
+        const ms=/^\d+$/.test(raw)?Number(raw)*1000:Date.parse(raw)-now();
+        retryAt=Math.max(retryAt,now()+(Number.isFinite(ms)?Math.max(1000,ms):5000));
+        throw limited();
+      }
       throw unavailable();
     }
     const payload = await response.json();

@@ -78,8 +78,10 @@ test('a rejected sign-in pauses further sign-ins and sends no schedule requests'
   await assert.rejects(reader('1001'), { message: 'PORTAL_SCHEDULE_UNAVAILABLE' });
   await assert.rejects(reader('1002'), { message: 'PORTAL_SCHEDULE_UNAVAILABLE' });
   assert.equal(signIns, 1);
+  assert.ok(Number.isFinite(Date.parse(log[0]?.serverOccurredAt)));
   assert.deepEqual(log, [{
     type: 'progress_log_read', operation: 'portal_schedule_token', status: 'failed',
+    serverOccurredAt: log[0].serverOccurredAt,
     httpStatus: 400, requestId: 'test-ray', reason: 'invalid_grant'
   }]);
 });

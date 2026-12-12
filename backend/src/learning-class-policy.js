@@ -5,26 +5,66 @@ const isRunning = (row,today) => row?.class_status === 'on_going'
   && Boolean(row.class_started_at) && row.class_started_at <= today;
 
 export function createLearningClassPolicy({
-  pool,directoryReader,classReader,portalSourceForClass=()=>true,now=()=>new Date()
+  pool,directoryReader,classReader,portalSourceForClass=()=>true,now=()=>new Date(),
+  directoryWarming=false,timers=globalThis,logger
 }) {
   const readCourseId='4';
   const readPortalClass = classId => Boolean(classReader && portalSourceForClass(classId));
-  let directory=null,lastDirectory=null,expires=0,pending;
-
-  async function load({fresh=false}={}) {
+  let directory=null,lastDirectory=null,expires=0,pending,timer,closed=false;
+  let demandUntil=0,readAt=0,lastFailure=0;
+  const time=()=>now().getTime();
+  const warming=Boolean(directoryWarming&&directoryReader);
+  function schedule(){
+    if(!warming||closed||timer||!directory||time()>=demandUntil)return;
+    const delay=Math.max(0,readAt+45000+Math.floor(Math.random()*5001)-time(),lastFailure?lastFailure+5000-time():0);
+    timer=timers.setTimeout(()=>{
+      timer=null;
+      if(time()<demandUntil&&!closed&&!pending)void load({fresh:true,background:true});
+    },delay);
+    timer?.unref?.();
+  }
+  function wanted(){
+    if(!warming||closed)return;
+    demandUntil=time()+70000;
+    if(!pending)schedule();
+  }
+  async function load({fresh=false,background=false}={}) {
     if(!directoryReader)return null;
-    if(!fresh&&now().getTime()<expires)return directory;
+    if(!background)wanted();
+    if(!fresh&&time()<expires)return directory;
     if(!pending){
-      pending=Promise.resolve().then(directoryReader).then(rows=>{
-        directory=lastDirectory=new Map(rows.map(row=>[row.class_id,row]));
-        expires=now().getTime()+60000;
+      if(timer){timers.clearTimeout(timer);timer=null;}
+      const started=time();
+      let status='ok';
+      pending=Promise.resolve().then(()=>directoryReader({background})).then(rows=>{
+        const next=new Map(rows.map(row=>[row.class_id,row]));
+        if(next.size!==rows.length)throw Error('DIRECTORY_DUPLICATE');
+        directory=lastDirectory=next;
+        readAt=time();expires=readAt+60000;lastFailure=0;
         return directory;
       }).catch(()=>{
-        directory=null;expires=now().getTime()+5000;
+        status='failed';lastFailure=time();
+        // The failed caller cannot authorize from an old response, even on a forced read.
+        if(!background||time()>=expires){directory=null;expires=time()+5000;}
         return null;
-      }).finally(()=>{pending=null;});
+      }).finally(()=>{
+        pending=null;
+        // Stop on source failures. A real request can rearm the timer; expired entries never serve.
+        if(status==='ok')schedule();
+        try{logger?.info?.(JSON.stringify({type:'progress_log_read',operation:'portal_class_directory',
+          background,status,durationMs:Math.max(0,time()-started),classCount:directory?.size||0,
+          serverOccurredAt:now().toISOString()}));}catch{}
+      });
     }
     return pending;
+  }
+  function warmDirectory(){
+    wanted();
+    if(time()>=expires&&!pending)void load({background:true});
+  }
+  function close(){
+    closed=true;
+    if(timer)timers.clearTimeout(timer);
   }
 
   async function reviewer(account) {
@@ -32,6 +72,7 @@ export function createLearningClassPolicy({
       EXISTS(SELECT 1 FROM learning.progress_log_admin WHERE reviewer_email=$1 AND status='active') AS global_scope,
       EXISTS(SELECT 1 FROM learning.progress_log_course_viewer WHERE reviewer_email=$1 AND course_id=$2::bigint) AS course_scope`,
       [account.email,readCourseId]);
+    if(directory&&warming)wanted();
     const all=scope.global_scope===true;
     return {...account,role:all?'admin':'teacher',canAccessAllClasses:all,
       canReadCourse56:!all&&scope.course_scope===true};
@@ -69,7 +110,15 @@ export function createLearningClassPolicy({
     return rows[0]?classRead(actor,rows[0].class_id):actor;
   }
 
-  async function options(actor,query) {
+  async function options(actor,query,{entry=false}={}) {
+    // For an ordinary teacher, Mapping alone defines access. Course-wide readers must
+    // still validate the complete directory before seeing even the class picker.
+    if(entry&&!actor.canReadCourse56&&(!directory||time()>=expires)){
+      const result=await query({...actor,readClassIds:[]});
+      if(warming&&result.classes.length)warmDirectory();
+      const classes=result.classes;
+      return {...result,classes,assignmentClasses:[],assignmentClassStatus:'deferred'};
+    }
     const catalog=await load();
     if(actor.canReadCourse56&&!catalog)throw new LearningError('CLASS_STATUS_UNAVAILABLE',
       'Chưa xác minh được trạng thái lớp trên ERP. Hãy tải lại danh sách.',503);
@@ -115,5 +164,6 @@ export function createLearningClassPolicy({
     return catalog?.get(String(classId))?.course_id||null;
   }
 
-  return {reviewer,courseClass,classRead,assignmentRead,options,deliveryCheck,sourceCourseId};
+  return {reviewer,courseClass,classRead,assignmentRead,options,deliveryCheck,sourceCourseId,close,
+    ...(warming?{warmDirectory}:{})};
 }
