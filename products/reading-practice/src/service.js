@@ -14,7 +14,7 @@ export async function transaction(pool,fn){
 }
 const initialState=()=>({attempts:[],events:[],firstCompleted:null,sequence:0});
 const syncsHomework=b=>Boolean(b.document_id||b.owner_proof?.mode==='shared');
-export function createReadingService({pool,context,clock=Date.now,pageBase,resolveCurrentOwner,journal=null,verifyClassroomEntry,verifyBinding=async()=>fail('OWNER_PROOF_REQUIRED','Chưa cấu hình đối chiếu chủ bản Docs.',503)}){
+export function createReadingService({pool,context,clock=Date.now,pageBase,resolveCurrentOwner,journal=null,preHomework=null,verifyClassroomEntry,verifyBinding=async()=>fail('OWNER_PROOF_REQUIRED','Chưa cấu hình đối chiếu chủ bản Docs.',503)}){
  const observedTransaction=createJournalTransaction({pool,transaction,journal,clock});
  const entryContext=createEntryContext({pool,context,schema:'reading_practice',fail,lessonFor,resolveCurrentOwner});
  async function guardEntry({documentId,code,token,entryToken}){
@@ -333,6 +333,7 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
   requireClassroomStart(b,clock);
   if(b.assignment_status!=='open')fail('ASSIGNMENT_CLOSED','Bài chưa mở hoặc đã đóng.');
   if(state.attempts.length)fail('ATTEMPT_EXISTS','Bạn đã có lần làm bài. Dùng Tiếp tục hoặc Reset.');
+  await preHomework?.gate(b,db);
   const{a,lease}=createAttempt(state,input.owner,b.code);await enqueue(db,b,state,a,record);return view(db,b,state,{lease,definition:true});
  });
  const resume=input=>operation(input,'resume',async(db,b,state,record)=>{
@@ -367,6 +368,7 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
   requireClassroomStart(b,clock);
   if(b.assignment_status!=='open')fail('ASSIGNMENT_CLOSED','Bài đã đóng, chưa thể tạo lượt mới.');
   const old=state.attempts.at(-1);if(!old||old.id!==input.attemptId)fail('ATTEMPT_CHANGED','Lần làm bài đã đổi.');
+  await preHomework?.gate(b,db);
   if(old.status==='submitted'&&input.lease)fail('ATTEMPT_CLOSED','Lần này vừa được nộp. Xem kết quả trước khi reset.');
   if(['running','paused'].includes(old.status)){
    checkLease(old,input.lease);if(input.snapshot)checkDraft(b,old,input,'reset',true);
@@ -415,6 +417,15 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
   if(!row)fail('JOB_NOT_BLOCKED','Chỉ gửi lại công việc đã bị chặn.',409);return{jobId,status:'pending'};
  }
  const classroomEntry=createClassroomPracticeEntry({pool,transaction,clock,pageBase,verifyClassroomEntry,binding,view,initialState});
- return{entryContext:entryContext.resolve,classroomCopy:classroomEntry.copy,classroomLogin:classroomEntry.login,guardEntry,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,classroomDelivery,lessonCatalog,lessonRoster,sharedLogin,
+ async function preHomeworkState({token}) {
+  const b=await binding(pool,{token});
+  return preHomework?preHomework.open(b):{needsSupport:false};
+ }
+ async function preHomeworkAnswer(input) {
+  const b=await binding(pool,{token:input.token});
+  if(!preHomework)fail('PRE_HOMEWORK_NOT_AVAILABLE','Bài chuẩn bị chưa mở.',404);
+  return preHomework.answer(b,input);
+ }
+ return{preHomeworkState,preHomeworkAnswer,entryContext:entryContext.resolve,classroomCopy:classroomEntry.copy,classroomLogin:classroomEntry.login,guardEntry,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,classroomDelivery,lessonCatalog,lessonRoster,sharedLogin,
   teacherProgress:createTeacherProgress({pool,context})};
 }

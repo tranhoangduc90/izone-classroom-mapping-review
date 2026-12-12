@@ -1,4 +1,7 @@
 import pg from 'pg';
+import {readFile} from 'node:fs/promises';
+import {buildPreHomework} from './pre-homework.js';
+import {createClassroomMappingAuthority} from './classroom-mapping-authority.js';
 import {OAuth2Client,GoogleAuth} from 'google-auth-library';
 import {readConfig} from './config.js';
 import {createContext} from './context.js';
@@ -27,7 +30,22 @@ else{auth=new OAuth2Client(c.READING_DOCS_CLIENT_ID,c.READING_DOCS_CLIENT_SECRET
 const docs=createDocsAdapter(auth);
 const verifyBinding=createOwnerVerifier({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY,auth,docs});
 const verifyClassroomEntry=classroomPracticeSource();
-const service=createReadingService({pool,context,pageBase:c.READING_PAGE_BASE,resolveCurrentOwner:input=>readOwnerSource({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY},input),verifyBinding,verifyClassroomEntry,journal:journalRuntime?.metadata});
+const classes=new Set((process.env.READING_PRE_HOMEWORK_CLASSES||'').split(',').map(item=>item.trim()).filter(Boolean));
+let preHomework;
+if(classes.size) {
+ const supportPool=new pg.Pool({connectionString:process.env.READING_PRE_HOMEWORK_SUPPORT_DATABASE_URL,max:2,connectionTimeoutMillis:2500,statement_timeout:2500});
+ const mappingPool=new pg.Pool({connectionString:process.env.READING_PRE_HOMEWORK_MAPPING_DATABASE_URL,max:2,connectionTimeoutMillis:2500,statement_timeout:2500});
+ const pack=JSON.parse(await readFile(process.env.READING_PRE_HOMEWORK_PACK_PATH,'utf8'));
+ if(!process.env.READING_PRE_HOMEWORK_SUPPORT_DATABASE_URL||!process.env.READING_PRE_HOMEWORK_MAPPING_DATABASE_URL||
+    !pack.version||!pack.contentVersion||typeof pack.document!=='string'||pack.vocabulary?.length!==6||pack.practice?.length!==4)
+  throw new Error('Reading Pre-homework deployment configuration is invalid');
+ await supportPool.query('SELECT erp_course_class_id,erp_student_contact_id,decision FROM assessment_support.k67_effective_classification LIMIT 0');
+ const mappingAuthority=createClassroomMappingAuthority({pool:mappingPool});
+ await mappingAuthority.ready();
+ await pool.query('SELECT marks FROM reading_practice.pre_homework_progress LIMIT 0');
+ preHomework=buildPreHomework({pool,supportPool,mappingAuthority,context,pack,activeClasses:classes});
+}
+const service=createReadingService({pool,context,preHomework,pageBase:c.READING_PAGE_BASE,resolveCurrentOwner:input=>readOwnerSource({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY},input),verifyBinding,verifyClassroomEntry,journal:journalRuntime?.metadata});
 const registerCta=createCtaRegistrar({pool,service,context,docs,entryKey:c.READING_ADMIN_KEY,resolveOwner:createOwnerResolver({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY}),contentVersion:'legacy-unused',
  pageBase:c.READING_PAGE_BASE,verifyClassroomCopy:verifyClassroomCopy(auth),
  publishPending:publisherFromEnv(process.env,{product:'reading-practice',docs,planWrite:planDocWrite})});

@@ -76,12 +76,21 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   res.set('Cache-Control','no-store');res.json(await service.entryContext({...input,code:libraryCode(input.code)}));
  }));
  app.use('/api',(req,res,next)=>{
-  if(!req.headers['x-izone-document']||!/^\/(?:open|login|state|result(?:\/|$)|begin|resume|activate|pulse|pause|reset|submit|audio(?:\/|$))/.test(req.path))return next();
+  if(!req.headers['x-izone-document']||!/^\/(?:open|login|state|result(?:\/|$)|begin|resume|activate|pulse|pause|reset|submit|audio(?:\/|$)|pre-homework(?:\/|$))/.test(req.path))return next();
   Promise.resolve().then(()=>service.guardEntry({...documentContext(req),token:token(req),entryToken:req.body?.entryToken})).then(()=>next(),next);
  });
  for(const action of Object.keys(schemas))app.post(`/api/${action}`,wrap(async(req,res)=>{
   const input=schemas[action].parse(req.body);res.set('Cache-Control','no-store');
   res.json(withJournal(await service[action]({...input,token:token(req)})));
+ }));
+ app.get('/api/pre-homework',wrap(async(req,res)=>{
+  res.set('Cache-Control','no-store');res.json(await service.preHomeworkState({token:token(req)}));
+ }));
+ app.post('/api/pre-homework/answer',wrap(async(req,res)=>{
+  const input=z.object({version:z.string().min(1).max(80),item:z.string().regex(/^[vp][0-5]$/),
+   answer:z.union([z.string().max(150),z.number().int().min(0).max(1)]),
+   evidence:z.array(z.string().regex(/^[A-D][1-4]$/)).max(4).optional()}).strict().parse(req.body);
+  res.set('Cache-Control','no-store');res.json(await service.preHomeworkAnswer({...input,token:token(req)}));
  }));
  app.get('/api/state',wrap(async(req,res)=>{res.set('Cache-Control','no-store');res.json(withJournal(await service.read({token:token(req)})));}));
  app.get('/api/result/:attemptId',wrap(async(req,res)=>{res.set('Cache-Control','no-store');res.json(await service.result({token:token(req),attemptId:z.uuid().parse(req.params.attemptId)}));}));
