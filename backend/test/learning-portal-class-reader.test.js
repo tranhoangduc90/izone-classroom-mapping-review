@@ -186,3 +186,61 @@ test('a foreground network error shares one retry and a new process cache starts
   assert.equal(calls,4);
   assert.equal(traces.at(-1).networkRetries,0);
 });
+
+function portalDirectoryFixture(fault) {
+  const calls = [];
+  let active = 0, peak = 0;
+  const reader = createLearningPortalClassReader({auth: tokenReader(), fetchImpl: async url => {
+    const index = Number(new URL(url).searchParams.get('page_index'));
+    calls.push(index);
+    peak = Math.max(peak, ++active);
+    try {
+      // Make page 1 finish last inside the first parallel batch.
+      await new Promise(resolve => index === 1 ? setTimeout(resolve, 10) : setImmediate(resolve));
+      if (index === 2 && fault === 'rate') return new Response(null, {status:429, headers:{'retry-after':'60'}});
+      const total = 1307;
+      const data = Array.from({length:Math.min(250, total - index * 250)}, (_, i) => row(index * 250 + i + 1, 4));
+      if (index === 2 && fault === 'short') data.pop();
+      if (index === 2 && fault === 'duplicate') data[0] = row(1, 4);
+      return Response.json({total: index === 2 && fault === 'changed' ? total + 1 : total, data});
+    } finally { active--; }
+  }});
+  return {reader, calls, peak:()=>peak, active:()=>active};
+}
+
+test('only a waiting course-wide picker promotes a single, ordered directory read', async () => {
+  const query = ({readClassIds}) => ({classes:readClassIds.map(class_id => ({class_id, can_manage:false}))});
+  for (const mode of ['direct', 'joining', 'disabled', 'non-entry']) {
+    const fixture = portalDirectoryFixture();
+    const policy = createLearningClassPolicy({directoryReader: fixture.reader.list, directoryWarming: mode !== 'disabled'});
+    try {
+      if (mode === 'joining') {
+        policy.warmDirectory();
+        await Promise.resolve();
+      }
+      const read = () => policy.options({canReadCourse56:true}, query, {entry:mode !== 'non-entry'});
+      for (const result of await Promise.all([read(),read(),read()])) {
+        assert.deepEqual(result.classes.map(r => r.class_id), Array.from({length:1307}, (_, i) => String(i+1)));
+        assert.equal(result.assignmentClasses.length, 0);
+      }
+      await read();
+      assert.deepEqual(fixture.calls,[0,1,2,3,4,5]);
+      assert.equal(fixture.peak(), ['direct', 'joining'].includes(mode) ? 3 : 1);
+    } finally { policy.close(); }
+  }
+});
+
+test('a failed directory batch drains all siblings, grants nothing, and stops before the next batch', async () => {
+  for (const fault of ['short','changed','duplicate','rate']) {
+    const fixture = portalDirectoryFixture(fault);
+    const policy = createLearningClassPolicy({directoryReader: fixture.reader.list, directoryWarming:true});
+    try {
+      const read = () => policy.options({canReadCourse56:true}, () => assert.fail('unverified access'), {entry:true});
+      await assert.rejects(read(), {code:'CLASS_STATUS_UNAVAILABLE'});
+      assert.equal(fixture.active(), 0);
+      await assert.rejects(read(), {code:'CLASS_STATUS_UNAVAILABLE'});
+      if (fault === 'rate') await assert.rejects(fixture.reader.detail('1'), {httpStatus:429});
+      assert.deepEqual(fixture.calls,[0,1,2,3]);
+    } finally { policy.close(); }
+  }
+});

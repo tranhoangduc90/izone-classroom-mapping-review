@@ -11,7 +11,7 @@ export function createLearningClassPolicy({
   const readCourseId='4';
   const readPortalClass = classId => Boolean(classReader && portalSourceForClass(classId));
   let directory=null,lastDirectory=null,expires=0,pending,timer,closed=false;
-  let demandUntil=0,readAt=0,lastFailure=0;
+  let demandUntil=0,readAt=0,lastFailure=0,pickerWaiting=false;
   const time=()=>now().getTime();
   const warming=Boolean(directoryWarming&&directoryReader);
   function schedule(){
@@ -28,15 +28,16 @@ export function createLearningClassPolicy({
     demandUntil=time()+70000;
     if(!pending)schedule();
   }
-  async function load({fresh=false,background=false}={}) {
+  async function load({fresh=false,background=false,coursePicker=false}={}) {
     if(!directoryReader)return null;
     if(!background)wanted();
     if(!fresh&&time()<expires)return directory;
+    if(warming&&coursePicker)pickerWaiting=true;
     if(!pending){
       if(timer){timers.clearTimeout(timer);timer=null;}
       const started=time();
       let status='ok';
-      pending=Promise.resolve().then(()=>directoryReader({background})).then(rows=>{
+      pending=Promise.resolve().then(()=>directoryReader({background,coursePickerWaiting:()=>pickerWaiting})).then(rows=>{
         const next=new Map(rows.map(row=>[row.class_id,row]));
         if(next.size!==rows.length)throw Error('DIRECTORY_DUPLICATE');
         directory=lastDirectory=next;
@@ -48,7 +49,7 @@ export function createLearningClassPolicy({
         if(!background||time()>=expires){directory=null;expires=time()+5000;}
         return null;
       }).finally(()=>{
-        pending=null;
+        pending=null;pickerWaiting=false;
         // Stop on source failures. A real request can rearm the timer; expired entries never serve.
         if(status==='ok')schedule();
         try{logger?.info?.(JSON.stringify({type:'progress_log_read',operation:'portal_class_directory',
@@ -119,7 +120,7 @@ export function createLearningClassPolicy({
       const classes=result.classes;
       return {...result,classes,assignmentClasses:[],assignmentClassStatus:'deferred'};
     }
-    const catalog=await load();
+    const catalog=await load({coursePicker:entry&&actor.canReadCourse56});
     if(actor.canReadCourse56&&!catalog)throw new LearningError('CLASS_STATUS_UNAVAILABLE',
       'Chưa xác minh được trạng thái lớp trên ERP. Hãy tải lại danh sách.',503);
     const today=localDate.format(now());

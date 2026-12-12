@@ -106,28 +106,47 @@ export function createLearningPortalClassReader({auth, fetchImpl = fetch, logger
     }, background, classId);
   }
 
-  async function list({background=false}={}) {
-    const rows = new Map();
+  async function list({background=false,coursePickerWaiting=()=>false}={}) {
+    const rows = [], seen = new Set();
     let total;
-    for (let pageIndex = 0; pageIndex < 100; pageIndex++) {
+    async function readPage(pageIndex, expectedSize) {
       const target = new URL(classesUrl);
       target.searchParams.set('page_size', String(directoryPageSize));
       target.searchParams.set('page_index', String(pageIndex));
-      await read(target, 'portal_class_directory_page', page => {
+      return read(target, 'portal_class_directory_page', page => {
         total ??= page?.total;
         if (!Number.isSafeInteger(total) || total < 1 || total > 5000 || page?.total !== total ||
-            !Array.isArray(page.data) || !page.data.length || page.data.length > directoryPageSize)
+            !Array.isArray(page.data) || !page.data.length || page.data.length > directoryPageSize ||
+            (expectedSize !== undefined && page.data.length !== expectedSize))
           throw portalReadError('PORTAL_CLASS_DIRECTORY_INCOMPLETE');
-        for (const entry of page.data) {
+        return page.data.map(entry => {
           const row = normalizeClass(entry);
-          if (rows.has(row.class_id)) throw portalReadError('PORTAL_CLASS_DIRECTORY_DUPLICATE');
-          rows.set(row.class_id, row);
-        }
+          if (seen.has(row.class_id)) throw portalReadError('PORTAL_CLASS_DIRECTORY_DUPLICATE');
+          seen.add(row.class_id);
+          return row;
+        });
       },background);
-      if (rows.size === total) return [...rows.values()];
-      if (rows.size > total) break;
     }
-    throw portalReadError('PORTAL_CLASS_DIRECTORY_INCOMPLETE');
+    rows.push(...await readPage(0));
+    // Only promote a shared read while a course-wide picker actually needs it. Do not
+    // speculate about page size if the upstream returns a smaller first page.
+    for (let pageIndex = 1; rows.length < total && pageIndex < 100;) {
+      const count = rows.length === pageIndex * directoryPageSize && coursePickerWaiting()
+        ? Math.min(3, Math.ceil((total - rows.length) / directoryPageSize)) : 1;
+      const requests = Array.from({length:count}, (_, offset) => {
+        const index = pageIndex + offset;
+        const size = count > 1 ? Math.min(directoryPageSize, total - index * directoryPageSize) : undefined;
+        return readPage(index, size);
+      });
+      // Drain this batch before releasing the single-flight promise, even on 429.
+      for (const result of await Promise.allSettled(requests)) {
+        if (result.status === 'rejected') throw result.reason;
+        rows.push(...result.value);
+      }
+      pageIndex += count;
+    }
+    if (rows.length !== total) throw portalReadError('PORTAL_CLASS_DIRECTORY_INCOMPLETE');
+    return rows;
   }
   return {detail, list};
 }
