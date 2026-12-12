@@ -1,4 +1,8 @@
 import pg from 'pg';
+import {readFile} from 'node:fs/promises';
+import {readFileSync} from 'node:fs';
+import {buildPreHomework} from './pre-homework.js';
+import {createClassroomMappingAuthority} from './classroom-mapping-authority.js';
 import {OAuth2Client,GoogleAuth} from 'google-auth-library';
 import {readConfig} from './config.js';
 import {createContext} from './context.js';
@@ -27,7 +31,33 @@ else{auth=new OAuth2Client(c.READING_DOCS_CLIENT_ID,c.READING_DOCS_CLIENT_SECRET
 const docs=createDocsAdapter(auth);
 const verifyBinding=createOwnerVerifier({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY,auth,docs});
 const verifyClassroomEntry=classroomPracticeSource();
-const service=createReadingService({pool,context,pageBase:c.READING_PAGE_BASE,resolveCurrentOwner:input=>readOwnerSource({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY},input),verifyBinding,verifyClassroomEntry,journal:journalRuntime?.metadata});
+const scopePath=process.env.READING_PRE_HOMEWORK_SCOPE_PATH;
+const fixedClasses=(process.env.READING_PRE_HOMEWORK_CLASSES||'').split(',').map(item=>item.trim()).filter(Boolean);
+function enabledPreClasses(){
+ if(!scopePath)return fixedClasses;
+ const scope=JSON.parse(readFileSync(scopePath,'utf8'));
+ if(!Array.isArray(scope)||scope.length>150||scope.some(code=>typeof code!=='string'||!code.trim()||code.length>80))
+  throw new Error('Reading Pre-homework class scope is invalid');
+ return scope;
+}
+enabledPreClasses();
+const classes={has:classCode=>enabledPreClasses().includes(classCode)};
+let preHomework,supportPool,mappingPool;
+if(scopePath||fixedClasses.length) {
+ if(!process.env.READING_PRE_HOMEWORK_SUPPORT_DATABASE_URL||!process.env.READING_PRE_HOMEWORK_MAPPING_DATABASE_URL)
+  throw new Error('Reading Pre-homework requires scoped database readers');
+ supportPool=new pg.Pool({connectionString:process.env.READING_PRE_HOMEWORK_SUPPORT_DATABASE_URL,max:2,connectionTimeoutMillis:2500,statement_timeout:2500,allowExitOnIdle:true});
+ mappingPool=new pg.Pool({connectionString:process.env.READING_PRE_HOMEWORK_MAPPING_DATABASE_URL,max:2,connectionTimeoutMillis:2500,statement_timeout:2500,allowExitOnIdle:true});
+ const pack=JSON.parse(await readFile(process.env.READING_PRE_HOMEWORK_PACK_PATH,'utf8'));
+ if(!pack.version||!pack.contentVersion||typeof pack.document!=='string'||pack.vocabulary?.length!==6||pack.practice?.length!==4)
+  throw new Error('Reading Pre-homework deployment configuration is invalid');
+ await supportPool.query('SELECT erp_course_class_id,erp_student_contact_id,decision FROM assessment_support.k67_effective_classification LIMIT 0');
+ const mappingAuthority=createClassroomMappingAuthority({pool:mappingPool});
+ await mappingAuthority.ready();
+ await pool.query('SELECT marks FROM reading_practice.pre_homework_progress LIMIT 0');
+ preHomework=buildPreHomework({pool,supportPool,mappingAuthority,context,pack,activeClasses:classes});
+}
+const service=createReadingService({pool,context,preHomework,pageBase:c.READING_PAGE_BASE,resolveCurrentOwner:input=>readOwnerSource({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY},input),verifyBinding,verifyClassroomEntry,journal:journalRuntime?.metadata});
 const registerCta=createCtaRegistrar({pool,service,context,docs,entryKey:c.READING_ADMIN_KEY,resolveOwner:createOwnerResolver({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY}),contentVersion:'legacy-unused',
  pageBase:c.READING_PAGE_BASE,verifyClassroomCopy:verifyClassroomCopy(auth),
  publishPending:publisherFromEnv(process.env,{product:'reading-practice',docs,planWrite:planDocWrite})});
@@ -43,5 +73,5 @@ let stopping=false;
 const workerLoop=async()=>{while(!stopping){try{await worker.once();}catch(error){console.error(JSON.stringify({event:'reading_docs_worker_error',type:error.name}));}await new Promise(resolve=>setTimeout(resolve,1000));}};
 const workerDone=workerLoop();
 const server=app.listen(c.READING_PORT,'0.0.0.0',()=>console.log(JSON.stringify({event:'reading_started',port:c.READING_PORT})));
-async function stop(){if(stopping)return;stopping=true;await new Promise(resolve=>server.close(resolve));await workerDone;await stopPracticeJournal(journalRuntime);await sharedDocs?.close();await pool.end();}
+async function stop(){if(stopping)return;stopping=true;await new Promise(resolve=>server.close(resolve));await workerDone;await stopPracticeJournal(journalRuntime);await sharedDocs?.close();await Promise.all([supportPool?.end(),mappingPool?.end(),pool.end()]);}
 process.on('SIGTERM',stop);process.on('SIGINT',stop);
