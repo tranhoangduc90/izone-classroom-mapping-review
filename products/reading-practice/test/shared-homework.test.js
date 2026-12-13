@@ -13,7 +13,13 @@ function setup(){
  const owner={...base,capturedAt:new Date(now).toISOString(),sourceRevision:hash(JSON.stringify(base))};
  const work={id:'work1',courseId:'course1',title:'Bài tập cuối tuần',state:'PUBLISHED',materials:[{driveFile:{shareMode:'STUDENT_COPY',driveFile:{id:'template'}}}]};
  const submission={id:'sub1',courseId:'course1',courseWorkId:'work1',userId:'user1',assignmentSubmission:{attachments:[{driveFile:{id:'doc1'}}]}};
- const code=ROBOTS_CODE+'\n'+CTA+'\n',document={documentId:'doc1',revisionId:'revision1',tabs:[{tabProperties:{tabId:'parent'},childTabs:[{tabProperties:{tabId:'child'},documentTab:{body:{content:[{paragraph:{elements:[{startIndex:1,endIndex:code.length+1,textRun:{content:code}}]}}]}}}]}]};
+ const paragraph=(text,startIndex)=>({paragraph:{elements:[{
+  startIndex,endIndex:startIndex+text.length+1,textRun:{content:text+'\n'}
+ }]}});
+ const document={documentId:'doc1',revisionId:'revision1',tabs:[{tabProperties:{tabId:'parent'},
+  childTabs:[{tabProperties:{tabId:'child'},documentTab:{body:{
+   content:[paragraph(CTA,1),paragraph(ROBOTS_CODE,CTA.length+2)]
+  }}}]}]};
  const state={works:[work],submission,document,owner,requests:[],pages:false};
  const resolver=createSharedHomeworkResolver({url:'https://owner.test',key:'private-fixture',clock:()=>now,auth:{getAccessToken:async()=>({token:'fixture'})},docs:{read:async()=>state.document},fetcher:async value=>{
   const u=new URL(value);state.requests.push(u);
@@ -46,7 +52,7 @@ test('Homework chung: không ghi khi người/lớp sai, nhiều đích hoặc c
   if(kind==='ambiguous')f.state.document.tabs[0].childTabs.push(structuredClone(f.state.document.tabs[0].childTabs[0]));
   if(kind==='template')f.state.submission.assignmentSubmission.attachments[0].driveFile.id='template';
   if(kind==='draft')f.state.works[0].state='DRAFT';
-  if(kind==='substring')f.state.document.tabs[0].childTabs[0].documentTab.body.content[0].paragraph.elements[0].textRun.content=ROBOTS_CODE+'-other\n'+CTA+'\n';
+  if(kind==='substring')f.state.document.tabs[0].childTabs[0].documentTab.body.content[1].paragraph.elements[0].textRun.content=ROBOTS_CODE+'-other\n';
   if(kind==='shared_file')f.state.works[0].materials[0].driveFile.shareMode='VIEW';
   await assert.rejects(f.resolver(f.binding),e=>['DOC_IDENTITY_MISMATCH','DOC_STATUS_AMBIGUOUS','HOMEWORK_NOT_FOUND'].includes(e.code),kind);
  }
@@ -70,8 +76,15 @@ test('Homework bài mới: nhận theo đúng mã dù Lesson trong tên khác',a
  const f=setup(),code='67-practice-reading_homework-new-fixture';
  registerAuthoredLesson({code,lesson:77,title:'Fixture mới',totalMs:1200000,paragraphs:['A'],groups:[{id:'notes',kind:'completion',label:'Notes',start:1,end:1}]});
  f.binding.code=code;f.state.works[0].title='Homework Lesson 5';
- const run=f.state.document.tabs[0].childTabs[0].documentTab.body.content[0].paragraph.elements[0];
- run.textRun.content=code+'\n'+CTA+'\n';
+ const run=f.state.document.tabs[0].childTabs[0].documentTab.body.content[1].paragraph.elements[0];
+ run.textRun.content=code+'\n';
  run.endIndex=run.startIndex+run.textRun.content.length;
  const target=await f.resolver(f.binding);assert.equal(target.code,code);assert.equal(target.documentId,'doc1');
+});
+
+test('Homework chung giữ nguyên khi mã nằm trước nút',async()=>{
+ const f=setup();
+ const content=f.state.document.tabs[0].childTabs[0].documentTab.body.content;
+ content.reverse();
+ await assert.rejects(f.resolver(f.binding),{code:'DOC_CODE_MISMATCH'});
 });
