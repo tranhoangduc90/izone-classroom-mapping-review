@@ -37,7 +37,19 @@ for(const [product,fixture,buildApp] of [['reading',readingFixture,readingApp],[
     const otherClass={...scope,courseId:'892000004112',classroomReleaseAt:null};
     assert.equal((await f.service.classroomDelivery(otherClass)).created,true);
     await assert.rejects(f.service.classroomDelivery({...scope,classroomReleaseAt:null}),{code:'CLASSROOM_PRACTICE_SOURCE_CHANGED'});
-    await assert.rejects(f.service.classroomDelivery({...scope,templateDocumentId:'another-different-doc'}),{code:'CLASSROOM_PRACTICE_SOURCE_CHANGED'});
+    // The registry pins content and release. A changed material must pass the
+    // independent Classroom attestation at copy time, even on a replay.
+    const altered={...scope,templateDocumentId:'another-different-doc'};
+    const cached=await f.service.classroomDelivery(altered);
+    assert.equal(cached.created,false);assert.equal(cached.version,f.content.version);
+    assert.equal(cached.templateDocumentId,altered.templateDocumentId);
+    assert.equal(cached.sourceVersion,scope.sourceVersion);
+    const stored=(await f.pool.query('SELECT template_document_id FROM '+schema+
+      '.classroom_delivery WHERE course_id=$1 AND coursework_id=$2 AND code=$3',
+      [scope.courseId,scope.courseWorkId,scope.code])).rows;
+    assert.deepEqual(stored,[{template_document_id:scope.templateDocumentId}]);
+    await assert.rejects(f.service.classroomCopy({...altered,version:cached.version,documentId:'fixture-unattested-100',
+      tabId:'t.0',googleUserId:'403',submissionId:'404'}),{code:'CLASSROOM_PRACTICE_SOURCE_CHANGED'});
     await f.pool.query('UPDATE '+schema+'.assignment SET source_course_id=$1,source_work_id=$2',[scope.courseId,'190000003']);
     await assert.rejects(f.service.classroomDelivery({...scope,courseWorkId:'190000003'}),{code:'CLASSROOM_PRACTICE_EXISTING_SOURCE'});
     await f.pool.query('UPDATE '+schema+'.binding SET owner_proof=jsonb_set(owner_proof,$1,$2::jsonb)',
