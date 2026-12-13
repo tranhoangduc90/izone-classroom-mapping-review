@@ -34,11 +34,17 @@ export function createPortalClassRosterReader({credentialsFile,fetchImpl=fetch,l
   ttlMs=60000,clock=Date.now}={}){
   const tokenSource=tokenReader||createPortalTokenReader({credentialsFile,fetchImpl,logger});
   const pending=new Map(),cache=new Map();
-  async function read(classId){
+  async function read(classId,background){
     const startedAt=clock();
-    const request=token=>fetchImpl(classBase+classId+'/student-class-sessions',{
-      headers:{accept:'application/json',authorization:'Bearer '+token},
-      redirect:'error',signal:AbortSignal.timeout(8000)});
+    let upstreamGets=0,httpStatus;
+    const request=async token=>{
+      upstreamGets++;
+      const response=await fetchImpl(classBase+classId+'/student-class-sessions',{
+        headers:{accept:'application/json',authorization:'Bearer '+token},
+        redirect:'error',signal:AbortSignal.timeout(8000)});
+      httpStatus=response.status;
+      return response;
+    };
     try{
       let token=await tokenSource.get();
       let response=await request(token);
@@ -52,19 +58,21 @@ export function createPortalClassRosterReader({credentialsFile,fetchImpl=fetch,l
       const checkedAt=clock();
       cache.set(classId,{...snapshot,startedAt:new Date(startedAt).toISOString(),checkedAt:new Date(checkedAt).toISOString()});
       try{logger?.info?.(JSON.stringify({type:'progress_log_read',operation:'portal_class_roster',
-        classId,status:'verified',eligible:snapshot.members.length,durationMs:checkedAt-startedAt}));}catch{}
+        classId,background,upstreamGets,httpStatus,serverOccurredAt:new Date(checkedAt).toISOString(),
+        status:'verified',eligible:snapshot.members.length,durationMs:checkedAt-startedAt}));}catch{}
       return cache.get(classId);
     }catch(error){
       try{logger?.warn?.(JSON.stringify({type:'progress_log_read',operation:'portal_class_roster',
-        classId,status:'unavailable',reason:error.code||'PORTAL_ROSTER_UNAVAILABLE'}));}catch{}
+        classId,background,upstreamGets,httpStatus,serverOccurredAt:new Date(clock()).toISOString(),
+        durationMs:clock()-startedAt,status:'unavailable',reason:error.code||'PORTAL_ROSTER_UNAVAILABLE'}));}catch{}
       throw error.code?.startsWith('PORTAL_ROSTER_')?error:unavailable();
     }
   }
-  return (classId,{fresh=false}={})=>{
+  return (classId,{fresh=false,background=false}={})=>{
     if(!id(classId))throw unavailable('PORTAL_ROSTER_SCOPE_INVALID');
     const previous=cache.get(classId);
     if(!fresh&&previous&&clock()-Date.parse(previous.checkedAt)<ttlMs)return Promise.resolve(previous);
-    if(!pending.has(classId))pending.set(classId,read(classId).finally(()=>pending.delete(classId)));
+    if(!pending.has(classId))pending.set(classId,read(classId,background===true).finally(()=>pending.delete(classId)));
     return pending.get(classId);
   };
 }

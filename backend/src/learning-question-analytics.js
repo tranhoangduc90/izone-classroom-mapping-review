@@ -127,7 +127,7 @@ function itemsInSubmittedBlocks(definition, checkpoints) {
   return definition.blocks.filter(block => checkpoints.has(block.blockId)).flatMap(block => block.items);
 }
 
-function questionAnalyticsSql(singleItem, includeCheckpoints = false, includeDrafts = false, includeDisplayRevision = false) {
+function questionAnalyticsSql(singleItem, includeCheckpoints = false, includeDrafts = false, includeDisplayRevision = false, byClass = false) {
   const target = singleItem ? ' AND response.item_version_id = $2::uuid' : '';
   const gradeTarget = singleItem ? ' AND result.item_version_id = $2::uuid' : '';
   const responses = singleItem ? 'jsonb_build_object($2::uuid::text, submission.response_payload -> $2::uuid::text, COALESCE($3::text, $2::uuid::text), submission.response_payload -> COALESCE($3::text, $2::uuid::text))' : 'submission.response_payload';
@@ -150,7 +150,10 @@ LEFT JOIN learning.attempt AS draft ON draft.id = status.attempt_id
   AND submission.id IS NULL` : '';
   const revision = includeDisplayRevision ? `,
   (SELECT live.revision::text FROM learning.assignment_live_revision live WHERE live.assignment_id = $1::uuid) AS "displayRevision"` : '';
-  return `SELECT
+  const scope=byClass?`status.assignment_id=ANY($1::uuid[]) AND assignment.erp_course_class_id=$2::bigint
+    AND assignment.status IN ('published','closed')`:'status.assignment_id = $1::uuid';
+  const source=byClass?'assignment.id::text AS "assignmentId",assignment.form_version_id::text AS "versionId",':'';
+  return `SELECT ${source}
   status.student_ref::text AS "studentRef", status.student_name_snapshot AS name,
   status.display_discriminator AS discriminator,
   submission.id::text AS "submissionId", ${responses} AS responses,
@@ -173,11 +176,12 @@ LEFT JOIN LATERAL (
   ORDER BY (run.status = 'complete') DESC, run.completed_at DESC NULLS LAST, run.created_at DESC, run.id DESC
   LIMIT 1
 ) AS grading ON true
-WHERE status.assignment_id = $1::uuid
+WHERE ${scope}
 ORDER BY status.student_ref;`;
 }
 
 export const fetchQuestionAnalyticsSql = questionAnalyticsSql(false);
+export const fetchClassQuestionAnalyticsSql=questionAnalyticsSql(false,false,false,false,true);
 export const fetchQuestionResponsesSql = questionAnalyticsSql(true);
 export const fetchQuestionAnalyticsWithCheckpointsSql = questionAnalyticsSql(false, true);
 export const fetchQuestionResponsesWithCheckpointsSql = questionAnalyticsSql(true, true);

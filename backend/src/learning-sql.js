@@ -1138,6 +1138,23 @@ const studentJourneyAccessSql = `WITH access AS (
     AND assignment.status IN ('published', 'closed')
 )`;
 
+// Resolve the same current worksheet and identity as the journey. No response payload or answer key.
+export const fetchLearningSubmissionStatusSql=`${studentJourneyAccessSql}
+SELECT chosen.id::text AS assignment_id, access.erp_course_class_id::text AS class_id,
+  access.student_ref::text AS student_ref,chosen.session_number,
+  (st.submission_id IS NOT NULL OR st.completeness IN ('complete','incomplete')) IS TRUE AS submitted,
+  EXISTS(SELECT 1 FROM learning.attempt a WHERE a.assignment_id=chosen.id
+    AND a.student_ref=access.student_ref AND a.status='active') AS active
+FROM access
+JOIN LATERAL (
+  SELECT a.id,a.session_number,a.public_token FROM learning.form_assignment a
+  JOIN learning.form_assignment_roster ro ON ro.assignment_id=a.id AND ro.student_ref=access.student_ref
+  WHERE a.erp_course_class_id=access.erp_course_class_id AND a.session_number=$4
+    AND a.status IN ('published','closed') ORDER BY a.created_at DESC,a.id DESC LIMIT 1
+) chosen ON true
+LEFT JOIN learning.assignment_student_status st ON st.assignment_id=chosen.id AND st.student_ref=access.student_ref
+WHERE chosen.public_token=$2::uuid;`;
+
 export const fetchStudentPortalCalendarClassSql = `${studentJourneyAccessSql}
 SELECT access.erp_course_class_id::text AS class_id,access.student_ref::text AS student_ref FROM access
 WHERE EXISTS (SELECT 1 FROM mapping.student_mapping_review person WHERE
@@ -1216,6 +1233,7 @@ export const fetchStudentCourseJourneySql = `${studentJourneyAccessSql}, identit
       WHEN test_event.title IS NOT NULL THEN 'test_evidence'
       WHEN plan.erp_course_class_id IS NOT NULL THEN 'confirmed_plan'
       ELSE 'inferred_gap' END AS data_origin,
+    student_status.submission_id AS skill_submission_id,assigned_version.definition_hash AS skill_definition_hash,
     student_status.attempt_status,
     student_status.completeness,
     student_status.grading_status,
@@ -1351,7 +1369,9 @@ export const fetchStudentCourseJourneySql = `${studentJourneyAccessSql}, identit
     'evidenceSources', evidence_sources,
     'afterSessionReport', after_session_report,
     'teacherSessionFeedback', teacher_session_feedback
-  ) ORDER BY session_number, id), '[]'::jsonb) AS items
+  ) ORDER BY session_number, id), '[]'::jsonb) AS items,
+    jsonb_agg(jsonb_build_array(session_number,id,skill_submission_id,skill_definition_hash) ORDER BY session_number,id)
+      FILTER (WHERE skill_submission_id IS NOT NULL) AS skills_source
   FROM session_rows
 ), reports AS (
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -1380,7 +1400,7 @@ SELECT
   identity_snapshot.expires_at,
   plan.total_sessions AS planned_sessions,
   plan.test_sources AS test_sources,
-  sessions.items AS sessions,
+  sessions.items AS sessions,sessions.skills_source,
   reports.items AS reports
 FROM identity_snapshot
 LEFT JOIN learning.class_journey_plan AS plan

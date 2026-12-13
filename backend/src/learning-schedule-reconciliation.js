@@ -1,3 +1,4 @@
+import { createScheduleWarmup } from './learning-read-warmup.js';
 import { isNonTeachingScheduleStatus } from './learning-schedule-plan.js';
 
 // Nhận bản chốt, lịch ERP và đích điểm danh đã giữ. Giữ số buổi theo ID,
@@ -49,16 +50,19 @@ export function reconcileJourneySchedule(view, schedule, confirmedDates = [], bi
 // Lỗi không biến thành lịch rỗng và không ghi DB; chu kỳ nền mặc định 5 phút.
 export function createScheduleMonitor(reader, { classIds = [], intervalMs = 300000,
   cacheMs = 15000, displayCacheMs = 45000, maxClasses = 80, now = Date.now, timers = globalThis,
-  cacheFromStart = false } = {}) {
+  cacheFromStart = false,refreshAhead=false,allowed,logger } = {}) {
   if (!reader) return null;
   const cache = new Map(), pending = new Map();
+  const backgroundReads=new Set();
+  const warmup=refreshAhead?createScheduleWarmup({now,timers,logger,allowed,
+    refresh:id=>read(id,{fresh:true,allowEmpty:true,background:true})}):null;
   const watched = [...new Set(classIds.map(String).filter(id => /^[1-9]\d*$/.test(id)))].slice(0, 10);
   function store(id, entry) {
     cache.delete(id);
     cache.set(id,entry);
     if(cache.size>maxClasses)cache.delete(cache.keys().next().value);
   }
-  async function read(id, { fresh = false, allowEmpty = false, displayOnly = false, observe, allowStale = false } = {}) {
+  async function read(id, { fresh = false, allowEmpty = false, displayOnly = false, observe, allowStale = false, background = false } = {}) {
     id = String(id);
     const checked = (value, at, stale = false) => {
       if (!allowEmpty && !value.sessions.length) throw Error('ERP_SCHEDULE_INCOMPLETE');
@@ -72,33 +76,45 @@ export function createScheduleMonitor(reader, { classIds = [], intervalMs = 3000
       throw entry.error;
     };
     const saved = cache.get(id);
-    const ttl=displayOnly&&!saved?.error?displayCacheMs:cacheMs;
+    if(!background)warmup?.touch(id,saved?.at);
+    const ttl=saved?.error&&cacheFromStart?saved.retryMs:displayOnly&&!saved?.error?displayCacheMs:cacheMs;
     if (!fresh && saved && now() - saved.at < ttl) {
-      observe?.(saved.error?'error_cache':'hit');
+      observe?.(saved.error?'error_cache':'hit',now()-saved.at);
       store(id,saved);
       return readEntry(saved);
     }
     if (pending.has(id)) {
+      // A foreground verification must be newer than an earlier speculative read.
+      if(fresh&&!background&&backgroundReads.has(id)){
+        await pending.get(id);
+        return read(id,{fresh,allowEmpty,displayOnly,observe,allowStale});
+      }
       observe?.('coalesced');
       return readEntry(await pending.get(id));
     }
     observe?.(fresh?'fresh':'miss');
+    if(background)backgroundReads.add(id);
     const startedAt = now();
     const request = (async () => {
       try {
-        const data = await Promise.resolve().then(()=>reader(id));
+        const data = await Promise.resolve().then(()=>reader(id,{background}));
         if ((data.classId !== undefined && String(data.classId) !== id) || !Array.isArray(data.sessions))
           throw new Error('ERP_SCHEDULE_INCOMPLETE');
         const value = { ...data, scheduleCheckedAt: new Date(now()).toISOString() };
         const entry = { value, at: cacheFromStart ? startedAt : now() };
         store(id,entry);
+        warmup?.ready(id,entry.at);
         return entry;
       } catch (error) {
-        const entry = { ...saved, error, at: now() };
-        store(id,entry);
+        const tick=now();
+        const retryMs=Math.max(2000+Math.floor(Math.random()*3001),Number(error?.retryAt||0)-tick);
+        const entry={...saved,error,at:tick,retryMs};
+        // A speculative failure cannot invalidate an unexpired, authoritative result.
+        if(!(background&&saved&&!saved.error&&tick-saved.at<cacheMs))store(id,entry);
+        warmup?.failed(id,error);
         return entry;
       }
-      finally { pending.delete(id); }
+      finally { pending.delete(id);backgroundReads.delete(id); }
     })();
     pending.set(id, request);
     return readEntry(await request);
@@ -110,7 +126,8 @@ export function createScheduleMonitor(reader, { classIds = [], intervalMs = 3000
   const timer = watched.length ? timers.setInterval(poll, intervalMs) : null;
   timer?.unref?.();
   if (watched.length) void poll();
-  read.close = () => { if (timer) timers.clearInterval(timer); };
+  read.close = () => { if (timer) timers.clearInterval(timer);warmup?.close(); };
+  if(warmup)read.warm=id=>warmup.touch(String(id),cache.get(String(id))?.at,{upcoming:true});
   read.poll = poll;
   read.status = () => watched.map(id => ({ classId: id, checkedAt: cache.get(id)?.value?.scheduleCheckedAt || null,
       available: Boolean(cache.get(id)?.value?.sessions.length) && !cache.get(id)?.error }));

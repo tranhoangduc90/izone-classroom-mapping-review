@@ -18,6 +18,7 @@ import { buildCourseOverview, fetchCourseOverviewSql, fetchCourseSessionDetailSq
 import { assignmentPortalSchedule, occupiedPortalTargetsSql, portalAssignmentTargets, isPortalAssignmentOccupied,
   projectPortalJourney,portalCalendar,reservedPortalStorageNumbersSql } from './learning-portal-assignment-schedule.js';
 import { withTransaction } from './db.js';
+import {readCourseAnalytics} from './learning-course-analytics.js';
 import {studentJourneyJitOffSql} from './learning-query-plans.js';
 import {
   buildEvidenceEnvelope,
@@ -51,6 +52,7 @@ import {
   fetchLearningJourneyContextSql,
   fetchLearningJourneyPlanSql,
   fetchStudentPortalCalendarClassSql,
+  fetchLearningSubmissionStatusSql,
   fetchStudentCourseJourneySql,
   fetchLatestLearningSessionFeedbackSql,
   findLearningSessionFeedbackByOperationSql,
@@ -172,7 +174,8 @@ function publicAssignment(row, definition) {
     definitionHash: row.definition_hash,
     definition,
     blockReleases: asArray(row.block_releases),
-    roster: asArray(row.roster)
+    roster: asArray(row.roster),
+    rosterVersion: sha256(stableStringify(asArray(row.roster)))
   };
 }
 
@@ -230,6 +233,20 @@ function normalizeJourneyTestSources(value) {
   return asArray(value).map(item => ({
     sessionNumber: Number(item.sessionNumber), testSlug: String(item.testSlug)
   }));
+}
+
+// These fingerprints are hints for a single authorized browser. All inputs, including
+// revocation, new test results, comments and Portal data, are checked on every read.
+function addJourneyVersions(journey,skillsVersion){
+  const {skillForms,portalSchedule,sessions,...rest}=journey;
+  const stable=(key,value)=>['serverNow','capturedAt','checkedAt','generatedAt','scheduleCheckedAt','refreshInMs'].includes(key)?undefined:value;
+  const calendar=portalSchedule?{entries:portalSchedule.entries,links:portalSchedule.links,
+    version:portalSchedule.version,stale:portalSchedule.stale}:null;
+  const dataVersion=sha256(JSON.stringify({...rest,calendar,
+    sessions:sessions.map(({sessionComment,...item})=>item)},stable));
+  const commentsVersion=sha256(JSON.stringify(sessions.map(item=>[item.sessionNumber,item.sessionComment])));
+  return {...journey,skillsVersion,dataVersion,commentsVersion,
+    version:sha256(JSON.stringify([dataVersion,commentsVersion,skillsVersion]))};
 }
 
 function buildStudentCourseJourney(row) {
@@ -383,7 +400,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
   async function resolvePortalWindow(database,assignmentId,classId,window,{
     forDisplay=false,fresh=false,portalWindowKnown=false,timing
   }={}){
-    if(!portalAssignmentReader||(!portalWindowKnown&&!await portalWindowForClass(classId)))return window;
+    if(!portalAssignmentReader||(!portalWindowKnown&&!await portalWindowForClass(classId,timing)))return window;
     const {rows:[row]}=await measureJourney(timing,'portalBindingMs',()=>database.query(`SELECT a.session_number,p.session_dates,
       target.portal_session_id::text AS pinned_id,binding.target_session_id::text AS binding_id,binding.review_required
       FROM learning.form_assignment a
@@ -397,7 +414,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     try{
       const raw=await measureJourney(timing,'portalScheduleMs',()=>portalAssignmentReader(classId,{
         allowEmpty:true, fresh, displayOnly:forDisplay, allowStale:forDisplay&&!fresh,
-        observe: timing ? cache=>{timing.portalScheduleCache=cache;} : undefined
+        observe: timing ? (cache,age)=>{timing.portalScheduleCache=cache;timing.portalScheduleAgeMs=age;} : undefined
       }));
       schedule=assignmentPortalSchedule(classId,raw,{portalFirst:true});
     }catch{ /* A read failure keeps the last readable worksheet and blocks new admissions. */ }
@@ -405,14 +422,15 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     const value=applyPortalSubmissionWindow(window,conflict?{...schedule,sessions:[]}:schedule,portalId);
     try{logger?.info?.(JSON.stringify({type:'progress_log_read',operation:'portal_submission_window',classId,
       portalSessionId:portalId,status:value.portalSession.status,scheduleCheckedAt:value.portalSession.checkedAt,
-      effectiveOpensAt:value.effectiveOpensAt,reason:value.reason,forDisplay}));}
+      effectiveOpensAt:value.effectiveOpensAt,reason:value.reason,forDisplay,serverOccurredAt:new Date().toISOString()}));}
     catch{ /* The response does not depend on diagnostic logging. */ }
     return value;
   }
 
-  async function requireSubmissionWindow(database, assignmentId) {
+  async function requireSubmissionWindow(database, assignmentId, timing) {
     const {classId,window:stored}=await readSubmissionWindow(database,assignmentId,{withClass:true});
-    const window=stored.canSubmit?await resolvePortalWindow(database,assignmentId,classId,stored):stored;
+    if(timing)timing.classId=classId;
+    const window=stored.canSubmit?await resolvePortalWindow(database,assignmentId,classId,stored,{timing}):stored;
     if (!window.canSubmit) {
       if(window.reason==='schedule_unavailable')throw new LearningError('ERP_SCHEDULE_UNAVAILABLE',
         'Chưa xác minh được lịch Portal. Nội dung đã lưu vẫn còn; hãy thử lại.',503);
@@ -479,7 +497,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
   async function readPortalSchedule(classId,timing) {
     return assignmentPortalSchedule(classId,await measureJourney(timing,'portalScheduleMs',()=>portalAssignmentReader(classId,{
       allowEmpty:true,displayOnly:true,allowStale:true,
-      observe:timing?(value=>{timing.portalScheduleCache=value;}):undefined
+      observe:timing?((value,age)=>{timing.portalScheduleCache=value;timing.portalScheduleAgeMs=age;}):undefined
     })),{portalFirst:true});
   }
 
@@ -529,7 +547,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     try {
       const raw=await measureJourney(timing,'portalScheduleMs',()=>portalAssignmentReader(assignment.class.id,{
         fresh:true, allowEmpty:true,
-        observe: timing ? cache=>{timing.portalScheduleCache=cache;} : undefined
+        observe: timing ? (cache,age)=>{timing.portalScheduleCache=cache;timing.portalScheduleAgeMs=age;} : undefined
       }));
       current=assignmentPortalSchedule(assignment.class.id,raw).sessions.filter(item=>item.erpSessionId===id);
     } catch { throw new LearningError('ERP_SCHEDULE_UNAVAILABLE','Chưa kiểm được lịch Portal trước khi mở phiếu.',503); }
@@ -590,7 +608,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     if(!direct.rowCount)return result;
     let portalSchedule;
     try{portalSchedule=assignmentPortalSchedule(classId,await measureJourney(timing,'portalScheduleMs',()=>portalAssignmentReader(classId,{
-      allowEmpty:true,displayOnly:true,observe:timing?(value=>{timing.portalScheduleCache=value;}):undefined
+      allowEmpty:true,displayOnly:true,observe:timing?((value,age)=>{timing.portalScheduleCache=value;timing.portalScheduleAgeMs=age;}):undefined
     })));}
     catch{return {...result,scheduleStatus:'temporarily_unavailable'};}
     const starts=new Map(direct.rows.map(row=>[row.id,row]));
@@ -650,38 +668,49 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         portalAssignmentReader,portalFirstForClass,portalWindowForClass});
       return {getTeacherDashboard:reader.getTeacherDashboard,getTeacherLiveDrafts:reader.getTeacherLiveDrafts,getQuestionAnalytics:reader.getQuestionAnalytics};
     },
-    async getPublicAssignment(publicToken,timing,{verifyPortalSchedule=false}={}) {
-      // Kế thừa cơ chế đang chạy: chỉ gộp lượt đọc cùng phiếu đang chờ, không lưu quyền lâu hơn.
-      if(pendingPublicAssignments.has(publicToken)){
-        if(timing)timing.definitionCache='coalesced';
-        const assignment=await pendingPublicAssignments.get(publicToken);
-        return currentPublicWindow(assignment,verifyPortalSchedule,timing);
-      }
-      const pending=(async()=>{
-        const result = await measureJourney(timing,'assignmentSqlMs',()=>pool.query(fetchPublicLearningAssignmentSql,[publicToken]));
-        const row=assertSingleRow(
-          result,
-          'ASSIGNMENT_NOT_AVAILABLE',
-          'Phiếu chưa được mở, đã đóng hoặc không còn tồn tại.'
-        );
-        const definition=await measureJourney(timing,'definitionMs',()=>readPublishedDefinition(row,timing));
-        const assignment=publicAssignment(row,structuredClone(definition));
-        return { ...assignment, submissionWindow: await measureJourney(timing,'windowMs',()=>readSubmissionWindow(pool,assignment.assignmentId)) };
-      })();
-      pendingPublicAssignments.set(publicToken,pending);
-      try{
-        const assignment=await pending;
-        return currentPublicWindow(assignment,verifyPortalSchedule,timing);
-      }finally{pendingPublicAssignments.delete(publicToken);}
+    async getPublicAssignment(publicToken,timing,{verifyPortalSchedule=false,statusOnly=false,studentRef}={}) {
+      // Only coalesce reads in flight. Re-evaluate the schedule and each person's membership independently.
+      let pending=pendingPublicAssignments.get(publicToken);
+      if(!pending){
+        pending=(async()=>{
+          const result=await measureJourney(timing,'assignmentSqlMs',()=>pool.query(fetchPublicLearningAssignmentSql,[publicToken]));
+          const row=assertSingleRow(result,'ASSIGNMENT_NOT_AVAILABLE',
+            'Phiếu chưa được mở, đã đóng hoặc không còn tồn tại.');
+          const assignment=publicAssignment(row);
+          assignment.submissionWindow=await measureJourney(timing,'windowMs',()=>readSubmissionWindow(pool,assignment.assignmentId));
+          return {row,assignment};
+        })();
+        pendingPublicAssignments.set(publicToken,pending);
+        const clear=()=>pendingPublicAssignments.delete(publicToken);
+        pending.then(clear,clear);
+      }else if(timing)timing.assignmentSqlCache='coalesced';
+      const {row,assignment}=await pending;
+      const definition=!statusOnly||studentRef
+        ?await measureJourney(timing,'definitionMs',()=>readPublishedDefinition(row,timing)):null;
+      const {roster,...base}=assignment;
+      const output=statusOnly?{
+        assignmentId:base.assignmentId,formVersionId:base.formVersionId,definitionHash:base.definitionHash,
+        class:{id:base.class.id},sessionNumber:base.sessionNumber,rosterVersion:base.rosterVersion,
+        submissionWindow:base.submissionWindow,blockReleases:base.blockReleases,
+        ...(studentRef?{entryStudentRef:roster.some(row=>row.studentRef===studentRef)?studentRef:null,
+          firstBlockId:definition.blocks[0]?.blockId}:{}),
+      }:{...assignment,definition:structuredClone(definition)};
+      return currentPublicWindow(output,verifyPortalSchedule,timing);
+    },
+    async getSubmissionStatus({publicToken,studentRef,sessionNumber},timing){
+      const row=assertSingleRow(await measureJourney(timing,'sqlMs',()=>pool.query(fetchLearningSubmissionStatusSql,
+        [null,publicToken,studentRef,sessionNumber])),'PROGRESS_LINK_INVALID','Phiếu, học viên và buổi học không khớp.',404);
+      return {classId:row.class_id,studentRef:row.student_ref,assignmentId:row.assignment_id,
+        sessionNumber:Number(row.session_number),submitted:row.submitted,active:row.active};
     },
 
-    async startAttempt({ publicToken, studentRef, clientIdempotencyKey, identityConfirmed, resumeOnly=false }) {
+    async startAttempt({ publicToken, studentRef, clientIdempotencyKey, identityConfirmed, resumeOnly=false }, timing) {
       if (identityConfirmed !== true) {
         throw new LearningError('IDENTITY_NOT_CONFIRMED', 'Bạn cần xác nhận đúng tên trước khi bắt đầu.');
       }
       return withTransaction(pool, async client => {
-        const assignmentId = await lockSubmissionAssignment(client, { publicToken });
-        if (assignmentId) await requireSubmissionWindow(client, assignmentId);
+        const assignmentId = await measureJourney(timing,'lockMs',()=>lockSubmissionAssignment(client, { publicToken }));
+        if (assignmentId) await measureJourney(timing,'windowMs',()=>requireSubmissionWindow(client, assignmentId,timing));
         const studentResult = await client.query(fetchAssignmentStudentSql, [publicToken, studentRef]);
         const student = assertSingleRow(
           studentResult,
@@ -697,6 +726,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           clientIdempotencyKey
         ]);
         const attempt = assertSingleRow(attemptResult, resumeOnly?'ATTEMPT_NOT_FOUND':'ATTEMPT_NOT_CREATED', 'Chưa có phiên đang làm.', resumeOnly?404:409);
+        if(timing)timing.attemptTrace=sha256(String(attempt.attempt_id)).slice(0,16);
         if (attempt.student_ref !== student.student_ref || attempt.assignment_id !== student.assignment_id) {
           throw new LearningError('ATTEMPT_IDENTITY_MISMATCH', 'Phiên làm bài không khớp học viên.', 409);
         }
@@ -738,10 +768,10 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
             sessionNumber: Number(student.session_number)
           }
         };
-      });
+      },timing);
     },
 
-    async saveDraft({ attemptToken, revision, definitionHash, responses: inputResponses, includeTelemetry = false, displayTimingClassIds = [] }) {
+    async saveDraft({ attemptToken, revision, definitionHash, responses: inputResponses, includeTelemetry = false, displayTimingClassIds = [] }, timing) {
       const responses = parseResponses(inputResponses);
       const responseHash = sha256(stableStringify(responses));
       return withTransaction(pool, async client => {
@@ -755,13 +785,13 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         }
         const definition = parseFormDefinition(asObject(context.public_definition));
         evaluateCompleteness(definition, responses);
-        const saved = await client.query(saveLearningDraftSql, [
+        const saved = await measureJourney(timing,'writeMs',()=>client.query(saveLearningDraftSql, [
           attemptToken,
           revision,
           json(responses),
           responseHash,
           definitionHash
-        ]);
+        ]));
         if (saved.rowCount !== 1) {
           throw new LearningError('STALE_DRAFT', 'Một bản mới hơn đã được lưu; trang sẽ tải lại draft mới.', 409);
         }
@@ -785,14 +815,14 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           ...(includeTelemetry ? { telemetry:{ assignmentId:context.assignment_id, attemptId:context.attempt_id,
             ...(analyticsRevision ? {analyticsRevision} : {}) } } : {})
         };
-      });
+      },timing);
     },
 
     async submitCheckpoint({ attemptToken, checkpointSubmissionId, blockId, checkpoint, draftRevision,
-      definitionHash, responses: inputResponses, idempotencyKey }) {
+      definitionHash, responses: inputResponses, idempotencyKey }, timing) {
       const responses = parseResponses(inputResponses);
       return withTransaction(pool, async client => {
-        await lockSubmissionAssignment(client, { attemptToken });
+        await measureJourney(timing,'lockMs',()=>lockSubmissionAssignment(client, { attemptToken }));
         const contextResult = await client.query(fetchLearningAttemptContextSql, [attemptToken]);
         const context = assertSingleRow(contextResult, 'ATTEMPT_NOT_FOUND', 'Không tìm thấy phiên đang làm.');
         if (context.definition_hash !== definitionHash) {
@@ -839,19 +869,19 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         if (release.status !== 'open') {
           throw new LearningError('BLOCK_NOT_OPEN', 'Phần này chưa được giảng viên mở hoặc đã đóng.', 409);
         }
-        const submissionWindow = await requireSubmissionWindow(client, context.assignment_id);
+        const submissionWindow = await measureJourney(timing,'windowMs',()=>requireSubmissionWindow(client, context.assignment_id,timing));
         const submittedAt = submissionWindow.serverNow;
         if (!['DEMO-56', 'DEMO-67'].includes(context.course_code)) {
-          await guardAssignmentSchedule(client, context.assignment_id, true);
+          await measureJourney(timing,'scheduleGuardMs',()=>guardAssignmentSchedule(client, context.assignment_id, true));
         }
-        const inserted = await client.query(insertLearningCheckpointSubmissionSql, [
+        const inserted = await measureJourney(timing,'writeMs',()=>client.query(insertLearningCheckpointSubmissionSql, [
           checkpointSubmissionId, context.attempt_id, context.assignment_id, context.form_version_id,
           context.student_ref, blockId, checkpoint, 1, json(blockResponses), responseHash,
           completeness.complete ? 'complete' : 'incomplete', json(completeness.missingItemVersionIds),
           `checkpoint:${checkpointSubmissionId}:v1`, idempotencyKey, submittedAt
-        ]);
+        ]));
         const row = assertSingleRow(inserted, 'CHECKPOINT_NOT_SAVED', 'Không lưu được phần vừa hoàn thành.', 500);
-        const attendance = await recordCheckpointAttendance(client, context, row.checkpoint_submission_id, submittedAt);
+        const attendance = await measureJourney(timing,'attendanceMs',()=>recordCheckpointAttendance(client, context, row.checkpoint_submission_id, submittedAt));
         return {
           checkpointSubmissionId: row.checkpoint_submission_id,
           blockId,
@@ -863,14 +893,14 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           attendance,
           replayed: false
         };
-      });
+      },timing);
     },
 
-    async submit({ attemptToken, submissionId, definitionHash, draftRevision, responses: inputResponses }) {
+    async submit({ attemptToken, submissionId, definitionHash, draftRevision, responses: inputResponses }, timing) {
       const responses = parseResponses(inputResponses);
       const responseHash = sha256(stableStringify(responses));
       return withTransaction(pool, async client => {
-        await lockSubmissionAssignment(client, { attemptToken });
+        await measureJourney(timing,'lockMs',()=>lockSubmissionAssignment(client, { attemptToken }));
         const contextResult = await client.query(fetchLearningAttemptContextSql, [attemptToken]);
         const context = assertSingleRow(contextResult, 'ATTEMPT_NOT_FOUND', 'Không tìm thấy phiên đang làm.');
         if (context.student_ref === null || context.assignment_id === null) {
@@ -905,9 +935,9 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         const gradingKey = parseFormGradingKey(asObject(context.private_definition));
         const completeness = evaluateCompleteness(definition, responses);
         const quizResult = gradeLearningSubmission({ definition, gradingKey, responses });
-        const admission = await requireSubmissionWindow(client, context.assignment_id);
+        const admission = await measureJourney(timing,'windowMs',()=>requireSubmissionWindow(client, context.assignment_id,timing));
         if (context.course_code !== 'DEMO-56' && context.course_code !== 'DEMO-67')
-          await guardAssignmentSchedule(client, context.assignment_id, true);
+          await measureJourney(timing,'scheduleGuardMs',()=>guardAssignmentSchedule(client, context.assignment_id, true));
         const receivedAt = admission.serverNow;
         // Nộp cuối giữ quyết định đã có từ checkpoint/giảng viên, kể cả phiếu còn câu trống.
         const priorAttendance = context.attendance_status
@@ -968,7 +998,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         const portalAttendanceUnitKey = `portal-attendance:${context.assignment_id}:session:${context.session_number}`;
         const portalAttendanceOperationKey = `portal-attendance:${submissionId}:v1`;
         const portalAttendanceIdempotencyKey = `portal-attendance:${submissionId}:enqueue:v1`;
-        const finalized = await client.query(finalizeLearningSubmissionSql, [
+        const finalized = await measureJourney(timing,'writeMs',()=>client.query(finalizeLearningSubmissionSql, [
           submissionId,
           context.attempt_id,
           context.assignment_id,
@@ -1028,7 +1058,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
             sessionNumber: Number(context.session_number),
             attendanceStatus: 'PRESENT'
           })
-        ]);
+        ]));
         const finalizedRow = assertSingleRow(finalized, 'SUBMISSION_NOT_SAVED', 'Không thể lưu bài nộp.', 500);
         if (!finalizedRow.attempt_completed) {
           throw new LearningError('ATTEMPT_FINALIZE_FAILED', 'Không thể chốt phiên làm bài.', 409);
@@ -1043,14 +1073,14 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           || Boolean(finalizedRow.attendance_outbox_saved) !== (attendanceChanged && attendanceStatus === 'self_confirmed' && !isDemoAssignment)) {
           throw new LearningError('SUBMISSION_WRITE_INCOMPLETE', 'Bài nộp chưa được ghi đủ dữ liệu liên quan.', 500);
         }
-        await refreshSubmissionDeadline(client, context.assignment_id);
+        await measureJourney(timing,'deadlineMs',()=>refreshSubmissionDeadline(client, context.assignment_id));
         return {
           receipt,
           submissionWindow: await readSubmissionWindow(client, context.assignment_id),
           result: buildStudentQuizResult(quizResult, definition),
           replayed: false
         };
-      });
+      },timing);
     },
 
     async getResult({ attemptToken }) {
@@ -1078,7 +1108,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       };
     },
 
-    async getStudentCourseJourney({ accessToken, publicToken, studentRef, includeSkills=false }, timing) {
+    async getStudentCourseJourney({ accessToken, publicToken, studentRef, includeSkills=false, versioned=false, knownSkills }, timing) {
       const result = await readJourneyRows([
         accessToken ? sha256(accessToken) : null, publicToken || null, studentRef || null
       ],timing);
@@ -1090,15 +1120,21 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         404
       );
       const journey = buildStudentCourseJourney(row);
-      if(includeSkills){
-        const forms=await pool.query(`SELECT a.id::text AS assignment_id,a.session_number,v.public_definition,s.id::text AS submission_id,s.response_payload
-          FROM learning.form_assignment a JOIN learning.form_version v ON v.id=a.form_version_id
-          JOIN learning.assignment_student_status st ON st.assignment_id=a.id AND st.student_ref=$2::uuid
-          JOIN learning.submission s ON s.id=st.submission_id WHERE a.erp_course_class_id=$1::bigint AND a.status IN ('published','closed')`,[row.class_id,row.student_ref]);
-        journey.skillForms=forms.rows.filter(form=>journey.sessions.some(s=>s.assignmentId===form.assignment_id&&s.sessionNumber===Number(form.session_number))).map(form=>({
-          sessionNumber:Number(form.session_number),submissionId:form.submission_id,responses:asObject(form.response_payload),
-          definition:{blocks:asObject(form.public_definition).blocks.map(block=>({...block,items:block.items.filter(item=>item.interactionType==='number_score'||item.skillCodes?.includes('speaking'))}))}
-        }));
+      const skillsVersion=versioned?sha256(JSON.stringify([row.class_id,row.student_ref,row.skills_source])):undefined;
+      if(includeSkills&&(!versioned||!knownSkills||knownSkills!==skillsVersion)){
+        try{
+          const forms=await pool.query(`SELECT a.id::text AS assignment_id,a.session_number,v.public_definition,s.id::text AS submission_id,s.response_payload
+              FROM learning.form_assignment a JOIN learning.form_version v ON v.id=a.form_version_id
+              JOIN learning.assignment_student_status st ON st.assignment_id=a.id AND st.student_ref=$2::uuid
+              JOIN learning.submission s ON s.id=st.submission_id WHERE a.erp_course_class_id=$1::bigint AND a.status IN ('published','closed')`,[row.class_id,row.student_ref]);
+            journey.skillForms=forms.rows.filter(form=>journey.sessions.some(s=>s.assignmentId===form.assignment_id&&s.sessionNumber===Number(form.session_number))).map(form=>({
+              sessionNumber:Number(form.session_number),submissionId:form.submission_id,responses:asObject(form.response_payload),
+              definition:{blocks:asObject(form.public_definition).blocks.map(block=>({...block,items:block.items.filter(item=>item.interactionType==='number_score'||item.skillCodes?.includes('speaking'))}))}
+            }));
+        }catch(error){
+          if(!versioned)throw error;
+          journey.skillStatus='temporarily_unavailable';
+        }
       }
       const mapped = normalizeJourneyTestSources(row.test_sources);
       if (mapped.length||testResultReader?.readStudent) {
@@ -1128,7 +1164,14 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         timing.testStatus=withTests.coverage.testResults;
         timing.portalTestStatus=withTests.coverage.portalTests||'not_connected';
       }
-      return measureJourney(timing,'commentsMs',()=>attachComments(withTests,row.class_id,row.student_ref));
+      let resultWithNotes;
+      try{resultWithNotes=await measureJourney(timing,'commentsMs',()=>attachComments(withTests,row.class_id,row.student_ref));}
+      catch(error){
+        if(!versioned)throw error;
+        resultWithNotes={...withTests,commentsStatus:'temporarily_unavailable'};
+      }
+      if(!versioned)return resultWithNotes;
+      return addJourneyVersions(resultWithNotes,journey.skillStatus?null:skillsVersion);
     },
 
     // Link/tên được kiểm bằng cùng nguồn Journey; chỉ trả bài nộp của đúng lớp/người/buổi.
@@ -1728,6 +1771,18 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       });
     },
 
+    async getCourseAnalytics({classId,reviewer,view},timing){
+      const access=await pool.query(authorizeLearningClassSql,[reviewer.email,reviewer.canAccessAllClasses,classId]);
+      const target=assertSingleRow(access,'CLASS_ACCESS_DENIED','Lớp không thuộc phạm vi được cấp quyền.',403);
+      const result=await measureJourney(timing,'analyticsMs',()=>readCourseAnalytics({
+        pool,classId:target.class_id,view,
+        readNotes:comments?()=>comments.readComments(target.class_id):null,
+        readBindings:comments?async()=>await portalFirstForClass(target.class_id)?readPortalCommentBindings(pool,target.class_id):[]:null
+      }));
+      if(timing){timing.classId=target.class_id;timing.worksheets=result.forms.length;}
+      return result;
+    },
+
     async getCourseOverview({classId,reviewer}) {
       const access=await pool.query(authorizeLearningClassSql,[reviewer.email,reviewer.canAccessAllClasses,classId]);
       const target=assertSingleRow(access,'CLASS_ACCESS_DENIED','Lớp không thuộc phạm vi được cấp quyền.',403);
@@ -1816,7 +1871,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         ...analytics.items[0]};
     },
 
-    async getTeacherDashboard({ assignmentId, reviewer }) {
+    async getTeacherDashboard({ assignmentId, reviewer },timing) {
       const result = await pool.query(fetchLearningTeacherDashboardSql, [
         assignmentId,
         reviewer.email,
@@ -1858,7 +1913,8 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         scoresByStudent.set(scoreRow.student_ref, current);
       }
       const submission=await readSubmissionWindow(pool,row.assignment_id,{withClass:true});
-      const submissionWindow=await resolvePortalWindow(pool,row.assignment_id,submission.classId,submission.window,{forDisplay:true});
+      if(timing)timing.classId=submission.classId;
+      const submissionWindow=await resolvePortalWindow(pool,row.assignment_id,submission.classId,submission.window,{forDisplay:true,timing});
       return {
         assignmentId: row.assignment_id,
         title: row.title,
