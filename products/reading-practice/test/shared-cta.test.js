@@ -68,7 +68,10 @@ test('Đối soát CTA cá nhân đúng lần giao mà không ghi hoặc đăng 
  let saved=row, live=document(url), reads=0;
  const registrar=createCtaRegistrar({
   pool:{query:async(sql,ids)=>{
-   assert.match(sql,/^SELECT/); assert.deepEqual(ids,[docId]); reads++;
+   assert.match(sql.trimStart(),/^SELECT/);assert.doesNotMatch(sql,/FOR UPDATE/);
+   assert.deepEqual(ids,[docId,code]);
+   if(sql.includes('classroom_delivery'))return {rows:[]};
+   assert.match(sql,/b\.assignment_id/);reads++;
    return {rows:[saved]};
   }},
   service:{registerSharedHomework:()=>assert.fail('Must keep personal registration')},

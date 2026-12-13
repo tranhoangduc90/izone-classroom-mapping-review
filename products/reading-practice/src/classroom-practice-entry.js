@@ -75,7 +75,42 @@ export function createClassroomPracticeEntry({pool,transaction,clock,pageBase,ve
     }
     return current;
    }
-   let current=exact(await read()),created=false;
+   const rows=await read();
+   // Read-only acknowledgement of an existing Homework receipt. It must match the same
+   // delivery, version, learner, tab and URL. Never convert a binding or sign a login.
+   if(checkOnly&&rows.length===1&&rows[0].assignment_id&&!rows[0].classroom_delivery_id){
+    const row=rows[0];
+    const shared=row.owner_proof?.mode==='shared'&&row.document_id===null;
+    const proof=shared?row.owner_proof.homework:row.owner_proof;
+    const target={courseId,courseWorkId,googleUserId,submissionId,documentId,tabId,code};
+    if(!proof?.verifiedAt||proof.fixtureOnly||Object.keys(target).some(k=>proof[k]!==target[k])||
+      (!shared&&(row.document_id!==documentId||row.tab_id!==tabId)))conflict();
+    const records=(await db.query('SELECT a.class_id,a.class_code,a.source_course_id,a.source_work_id,'+
+      'c.code,c.version,a.status,j.status AS job_status,j.verified_at,j.payload FROM '+schema+'.assignment a '+
+      'JOIN '+schema+'.content c ON c.id=a.content_id JOIN '+schema+'.doc_job j ON j.binding_id=$2 '+
+      "AND j.kind='cta' AND j.sequence=0 WHERE a.id=$1",[row.assignment_id,row.id])).rows;
+    const recorded=records[0];
+    if(records.length!==1||recorded.code!==code||recorded.version!==version||recorded.status!=='open'||
+      (shared?(proof.classId!==recorded.class_id||proof.studentRef!==row.student_ref):
+       (recorded.source_course_id!==courseId||recorded.source_work_id!==courseWorkId)))conflict();
+    if(!row.cta_verified_at||recorded.job_status!=='verified'||!recorded.verified_at)
+     fail('CTA_PENDING','Chưa đọc lại được nút thực chiến có sẵn.',503);
+    const expected=new URL(pageBase);
+    if(shared){
+     expected.search=new URLSearchParams({lesson:code,mode:'student',class:recorded.class_code,documentId}).toString();
+    }else{
+     const token=new URLSearchParams(new URL(observedUrl).hash.slice('#login?'.length)).get('entry');
+     if(!token||!/^[-_a-zA-Z0-9]{43}$/.test(token)||hash(token)!==row.entry_hash)conflict();
+     expected.search=new URLSearchParams({assignmentCode:code,documentId}).toString();
+     expected.hash='login?entry='+token;
+    }
+    if(recorded.payload?.url!==observedUrl||observedUrl!==expected.href)
+     fail('CLASSROOM_PRACTICE_LINK_MISMATCH','Link khác đích đã xác minh.',409);
+    return {ok:true,status:'verified',created:false,bindingId:row.id,
+     courseId,courseWorkId,code,version,submissionId,documentId,tabId,entryUrl:observedUrl,
+     entryMode:shared?'shared':'homework'};
+   }
+   let current=exact(rows),created=false;
    if(!current){
     if(checkOnly||observedUrl)fail('CLASSROOM_PRACTICE_COPY_UNRESERVED','Bản Docs chưa có đăng ký để đối chiếu.',409);
     const added=(await db.query('INSERT INTO '+schema+'.binding(id,student_ref,document_id,tab_id,entry_hash,owner_proof,'+
