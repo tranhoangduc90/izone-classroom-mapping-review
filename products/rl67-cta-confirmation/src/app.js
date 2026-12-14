@@ -14,7 +14,7 @@ const prepare=z.object({
   googleUserId:googleId,classCode:z.string().regex(/^IC\d{3,8}$/),
 }).strict();
 
-export function createApp({service,pool,publisherKeys,enabled=()=>true,origin='https://tranhoangduc90.github.io'}) {
+export function createApp({service,pool,publisherKeys,inspectionKeys={},enabled=()=>true,origin='https://tranhoangduc90.github.io'}) {
   const app=express();
   app.set('trust proxy',1);
   app.use(helmet());
@@ -38,9 +38,9 @@ export function createApp({service,pool,publisherKeys,enabled=()=>true,origin='h
     message:{ok:false,error:'RATE_LIMITED',message:'Vui lòng chờ một phút rồi tải lại.'}}));
   app.use('/v1/confirm',rateLimit({windowMs:60_000,limit:180,standardHeaders:'draft-8',legacyHeaders:false,
     message:{ok:false,error:'RATE_LIMITED',message:'Vui lòng chờ một phút rồi tải lại.'}}));
-  const route=(path,shape,run,{internal=false,pausedAllowed=false}={})=>app.post(path,async(req,res)=>{
+  const route=(path,shape,run,{internal=false,inspection=false,pausedAllowed=false}={})=>app.post(path,async(req,res)=>{
     const input=shape.parse(req.body);
-    const key=internal?publisherKeys[input.product]:null;
+    const key=internal?(inspection?inspectionKeys:publisherKeys)[input.product]:null;
     if(internal&&(!key||!sameSecret(req.get('Authorization'),'Bearer '+key))) {
       res.status(401).json({ok:false,error:'UNAUTHORIZED'});
       return;
@@ -52,6 +52,8 @@ export function createApp({service,pool,publisherKeys,enabled=()=>true,origin='h
     const data=await run(input);
     res.json({ok:true,...data});
   });
+  route('/internal/inspect',prepare.omit({fallbackPath:true}).extend({id:uuid}).strict(),
+    service.inspect,{internal:true,inspection:true});
   route('/internal/prepare',prepare,service.prepare,{internal:true});
   route('/internal/activate',z.object({id:uuid,product}).strict(),service.activate,{internal:true});
   route('/v1/form',z.object({id:uuid}).strict(),({id})=>enabled()?service.form(id):service.fallback(id),{pausedAllowed:true});

@@ -1,4 +1,5 @@
 import {existsSync,readFileSync} from 'node:fs';
+import {createHmac} from 'node:crypto';
 import pg from 'pg';
 import {OAuth2Client} from 'google-auth-library';
 import {z} from 'zod';
@@ -48,7 +49,10 @@ function schedule() {
   },4000).unref();
 }
 schedule();
-const app=createApp({service,pool,publisherKeys:config.publisherKeys,
+// A derived per-product key can ask about a matching Doc. It cannot publish or confirm.
+const inspectionKeys=Object.fromEntries(productKeys.map(p=>[p,
+  createHmac('sha256',config.targets[p].key).update('k67-confirmation-inspect-v1:'+p).digest('hex')]));
+const app=createApp({service,pool,publisherKeys:config.publisherKeys,inspectionKeys,
   enabled:()=>existsSync('/run/rl67/enable')});
 const server=app.listen(Number(process.env.PORT||4341),'0.0.0.0');
 async function shutdown() {

@@ -51,6 +51,13 @@ export function productUrl(product, value, {fallback=false,classCode,assignmentC
   return url;
 }
 
+function choiceProblem(state) {
+  if(!email.test(state.account))return 'OWNER_UNRESOLVED';
+  if(!Array.isArray(state.students)||!state.students.length)return 'NO_ELIGIBLE_PROFILE';
+  if(state.students.length>100)return 'TOO_MANY_PROFILES';
+  return null;
+}
+
 export function createConfirmation({pool, signingKey, finishBinding, now=Date.now}) {
   if(Buffer.byteLength(signingKey||'')<32) throw new Error('RL67_CONFIRMATION_KEY_REQUIRED');
   const first = async (sql,args) => (await pool.query(sql,args)).rows[0]?.value;
@@ -92,6 +99,25 @@ export function createConfirmation({pool, signingKey, finishBinding, now=Date.no
     }
   }
   return {
+    // Never activate, offer a token, send mail, provision a binding or record a
+    // decision when checking a link from the scanner. Compare the complete source.
+    async inspect(input) {
+      const {id,...source}=input;
+      const state=await read(id);
+      if(!['linked','choose'].includes(state?.state)){
+        if(Object.hasOwn(reasons,state?.state))return {state:'blocked',reason:state.state};
+        fail('CTA_NOT_VERIFIED','Liên kết chưa được xác minh.',404);
+      }
+      if(Object.entries(source).some(([field,value])=>state[field]!==value))
+        fail('CTA_ENTRY_MISMATCH','Liên kết không khớp bản bài.');
+      if(state.state==='choose'){
+        const reason=choiceProblem(state);
+        if(reason)return {state:'blocked',reason};
+      }
+      try{await finishBinding(state,{checkOnly:true});}
+      catch{fail('CTA_CONFIRMATION_SOURCE_UNAVAILABLE','Chưa xác minh được bài. Vui lòng thử lại.',503);}
+      return {state:state.state==='linked'?'ready':'awaiting_student'};
+    },
     async prepare(input) {
       const {product,assignmentCode,fallbackPath,documentId,courseId,courseWorkId,submissionId,googleUserId,classCode}=input;
       const url=productUrl(product,fallbackPath,{fallback:true,classCode,assignmentCode});
@@ -122,8 +148,9 @@ export function createConfirmation({pool, signingKey, finishBinding, now=Date.no
       await ensureAvailable(id,state);
       const url=productUrl(state.product,state.fallbackPath,{...state,fallback:true});
       const data={state:'choose',classCode:state.classCode,product:state.product,fallbackUrl:url.href};
-      if(!state.students.length||state.students.length>100) return {...data,students:[]};
-      if(!email.test(state.account)) {
+      const problem=choiceProblem(state);
+      if(problem&&problem!=='OWNER_UNRESOLVED')return {...data,students:[],reason:problem};
+      if(problem) {
         await record(id,'OWNER_UNRESOLVED');
         fail('OWNER_UNRESOLVED',reasons.OWNER_UNRESOLVED);
       }
@@ -139,6 +166,13 @@ export function createConfirmation({pool, signingKey, finishBinding, now=Date.no
       if(!Number.isSafeInteger(expires)||expires<current||expires>current+ttl||
         !sameSecret(signature,sign(id,state,studentRef,expires)))
         fail('CONFIRMATION_EXPIRED','Màn xác nhận đã thay đổi hoặc hết hạn. Hãy tải lại.');
+      // A signed choice must still be available. A concurrent success can only
+      // replay the decision for the same person (also enforced under the DB lock).
+      if(state.state==='choose'&&(choiceProblem(state)||!state.students.some(row=>row.studentRef===studentRef))
+         ||state.state==='linked'&&state.studentRef!==studentRef){
+        await record(id,'MAPPING_CONFLICT');
+        fail('MAPPING_CONFLICT',reasons.MAPPING_CONFLICT);
+      }
       await ensureAvailable(id,state);
       const confirmed=await requireState(id,await read(id,studentRef));
       if(confirmed.state!=='linked') fail('MAPPING_CONFLICT',reasons.MAPPING_CONFLICT);
