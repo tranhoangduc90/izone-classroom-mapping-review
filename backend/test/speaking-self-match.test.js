@@ -48,6 +48,7 @@ async function fixture(t, eligibleDocuments, directDocEntryIds=[], registeredDoc
     '202611040339_speaking_self_match.sql']) {
     await db.exec(await readFile(new URL(`../ops/migrations/${name}`,import.meta.url),'utf8'));
   }
+  if (process.env.K67_SPEAKING_SQL) await db.exec(await readFile(process.env.K67_SPEAKING_SQL,'utf8'));
   await db.exec(`CREATE TABLE speaking_independent.conversation_snapshot(link_id uuid PRIMARY KEY,original_fingerprint text,
     fingerprint text,messages jsonb,source text DEFAULT 'accepted',recovery_job_id uuid)`);
   const query = async (sql, params) => {
@@ -97,6 +98,26 @@ async function fixture(t, eligibleDocuments, directDocEntryIds=[], registeredDoc
 
 const selected = (input, ref, form) => ({...input,studentRef:ref,identityConfirmed:true,
   ...(form ? {selfMatchToken:form.token,selfMatchStudentRefs:form.studentRefs} : {})});
+
+test('Speaking: chờ có lựa chọn, chặn rỗng hoặc vượt trần không trả token và không tự ghi', async t => {
+  const f=await fixture(t,[],[],true);
+  const input=await f.addDocument('fixture-no-choice-doc','google-choice');
+  const open=async()=> (await f.post('/assignment/roster',input).expect(200)).body.assignment;
+  assert.equal((await open()).selfMatch.studentRefs.length,2);
+  if(process.env.K67_SPEAKING_SQL)
+    await f.query("UPDATE mapping.student_mapping_review SET erp_student_name_snapshot='Hai tên giống nhau' WHERE status='pending_review'");
+  else
+    await f.query("UPDATE mapping.erp_class_membership_snapshot SET registration_status='on_hold' WHERE erp_student_contact_id IN (11,33)");
+  const blocked=(await open()).selfMatch;
+  assert.deepEqual(blocked,{state:'blocked',reason:'NO_ELIGIBLE_PROFILE',studentRefs:[]});
+  const selfMatch=createSpeakingSelfMatch({pool:f.pool,secret,eligibleRefs:[],eligibleDocuments:[],registeredDocsEnabled:true});
+  assert.equal(selfMatch.form(input,{state:'not_registered'}),null);
+  const tooMany=selfMatch.form(input,{state:'choose',email:'owner@example.invalid',
+    students:Array.from({length:101},(_,i)=>({student_ref:String(i)}))});
+  assert.deepEqual(tooMany,{state:'blocked',reason:'TOO_MANY_PROFILES',studentRefs:[]});
+  assert.equal(selfMatch.form(input,{state:'choose',email:'',students:[{student_ref:pending}]}).reason,'OWNER_UNRESOLVED');
+  assert.equal((await f.query("SELECT count(*)::int n FROM speaking_independent.self_match_decision")).rows[0].n,0);
+});
 
 test('Speaking: một xác nhận qua HTTP, ghi mapping/audit cùng nguồn, retry và giữ đúng bài', async t => {
   const f = await fixture(t,['fixture-once-doc']);

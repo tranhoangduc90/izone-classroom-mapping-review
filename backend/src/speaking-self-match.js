@@ -57,9 +57,12 @@ export function createSpeakingSelfMatch({pool, secret, eligibleRefs, eligibleDoc
     if (state.state !== 'choose') return null;
     const studentRefs = state.students.map(student => student.student_ref)
       .filter(ref => registeredDocsEnabled || allowed.has(ref));
-    if (!studentRefs.length || studentRefs.length > 100) return null;
-    const account = state.email.trim();
-    if (!emailAddress.test(account)) return null;
+    // A registered classroom copy with no safe choice must not look like a shared link.
+    const blocked = reason => ({state:'blocked',reason,studentRefs:[]});
+    const account = (state.email || '').trim();
+    if (!emailAddress.test(account)) return blocked('OWNER_UNRESOLVED');
+    if (!studentRefs.length) return blocked('NO_ELIGIBLE_PROFILE');
+    if (studentRefs.length > 100) return blocked('TOO_MANY_PROFILES');
     const expires = now() + 15 * 60_000;
     return {studentRefs, account,
       token: `${expires}.${sign(input, state, studentRefs, expires)}`};

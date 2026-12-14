@@ -26,6 +26,7 @@ async function fixture(t) {
       VALUES(1345,'IC2353','71000','approved');`);
   const migration=await readFile(new URL('../../../backend/ops/migrations/202611040600_rl67_cta_confirmation.sql',import.meta.url),'utf8');
   await db.exec(migration);
+  if(process.env.K67_CANDIDATE_SQL)await db.exec(await readFile(process.env.K67_CANDIDATE_SQL,'utf8'));
   const candidates=new Map();
   async function source(product,index,{missingOwner=false}={}) {
     const [skill,kind]=product.split('-');
@@ -68,8 +69,12 @@ async function fixture(t) {
     binds.push(input.product);
     return Response.json({status:'verified',code:input.assignmentCode,studentRef:ref,documentId:input.documentId,entryUrl:entryUrl.href});
   }});
-  const service=createConfirmation({pool:db,signingKey:'fixture-signing-key-with-more-than-thirty-two-characters',finishBinding});
-  const app=request(createApp({service,pool:db,publisherKeys:keys,origin}));
+  let elapsed=0,broken=false;
+  const service=createConfirmation({pool:db,now:()=>Date.now()+elapsed,signingKey:'fixture-signing-key-with-more-than-thirty-two-characters',finishBinding:(s,options)=>{
+    if(broken&&!options?.checkOnly) throw Error('ABORT_AFTER_IDENTITY');
+    return finishBinding(s,options);
+  }});
+  const app=request(createApp({service,pool:db,publisherKeys:keys,inspectionKeys:keys,origin}));
   const post=(path,body,key)=>{const call=app.post(path).send(body);return key?call.set('Authorization','Bearer '+key):call;};
   async function prepare(input){
     const {body:{id,entryUrl}}=await post('/internal/prepare',input,keys[input.product]).expect(200);
@@ -78,8 +83,105 @@ async function fixture(t) {
     await post('/internal/activate',{id,product:input.product},keys[input.product]).expect(200);
     return id;
   }
-  return {source,post,prepare,db,binds};
+  return {source,post,prepare,db,binds,candidates,advance:ms=>{elapsed+=ms;},breakBinding:v=>{broken=v;}};
 }
+
+
+// Both codes use the same personal file and the same Google user. Opening the
+// second CTA must not ask for a second identity decision or leak an entry URL.
+for(const [first,other] of [['reading-practice','listening-practice'],['listening-practice','reading-practice']]) {
+  test('cross-product self confirmation '+first+' then '+other,async t=>{
+    const f=await fixture(t);
+    const {input,ref}=await f.source(first,5);
+    const id=await f.prepare(input);
+    const inspect=(data,key=keys[data.product])=>f.post('/internal/inspect',data,key);
+    const {fallbackPath,...source}=input;
+    await inspect({...source,id},keys[other]).expect(401);
+    await inspect({...source,id,documentId:source.documentId+'x'}).expect(409);
+    const waiting=await inspect({...source,id}).expect(200);
+    assert.deepEqual(waiting.body,{ok:true,state:'awaiting_student'});
+    assert.deepEqual(f.binds,[]);
+    assert.equal((await f.db.query('SELECT count(*)::int n FROM rl67_cta_confirmation.notice')).rows[0].n,0);
+    const next={...input,product:other,assignmentCode:input.assignmentCode.replace(first.split('-')[0],other.split('-')[0]),
+      fallbackPath:input.fallbackPath.replaceAll(first.split('-')[0],other.split('-')[0])};
+    f.candidates.set(input.documentId,{input:next,ref});
+    const second=await f.prepare(next);
+    const {fallbackPath:_,...otherSource}=next;
+    f.candidates.set(input.documentId,{input,ref});
+    const {body:form}=await f.post('/v1/form',{id}).expect(200);
+    const [candidate]=form.students;
+    assert.equal(candidate.studentRef,ref);
+    const send=()=>f.post('/v1/confirm',{id,...candidate,name:undefined}).expect(200);
+    const [one,two]=await Promise.all([send(),send()]);
+    assert.equal(one.body.decisionId,two.body.decisionId);
+    f.candidates.set(input.documentId,{input:next,ref});
+    assert.deepEqual((await inspect({...otherSource,id:second}).expect(200)).body,{ok:true,state:'ready'});
+    const linked=(await f.post('/v1/form',{id:second}).expect(200)).body;
+    assert.equal(linked.studentRef,ref);
+    assert.equal(linked.state,'linked');
+    assert.equal((await f.db.query('SELECT count(*)::int n FROM mapping.mapping_decision_event')).rows[0].n,1);
+    await f.db.query("UPDATE mapping.erp_class_membership_snapshot SET registration_status='dropped'");
+    assert.equal((await inspect({...otherSource,id:second}).expect(200)).body.state,'blocked');
+    assert.equal((await f.post('/v1/form',{id:second})).body.entryUrl,undefined);
+  });
+}
+
+test('rate, zero choices, expired confirmation, duplicate roster and source change',async t=>{
+  const f=await fixture(t);
+  const {input,ref}=await f.source('reading-practice',6);
+  const id=await f.prepare(input);
+  const offer=async()=> (await f.post('/v1/form',{id}).expect(200)).body;
+  const {token}=(await offer()).students[0];
+  const submit=()=>f.post('/v1/confirm',{id,token,studentRef:ref});
+  f.advance(601000);
+  assert.equal((await submit().expect(409)).body.error,'CONFIRMATION_EXPIRED');
+  const fresh=(await offer()).students[0].token;
+  await f.source('listening-practice',7);
+  if(process.env.K67_CANDIDATE_SQL)await f.db.exec("UPDATE mapping.student_mapping_review SET erp_student_name_snapshot='Trùng tên'");
+  else await f.db.exec("UPDATE mapping.erp_class_membership_snapshot SET source_state='missing'");
+  const empty=await offer();
+  assert.equal(empty.reason,'NO_ELIGIBLE_PROFILE');
+  assert.deepEqual(empty.students,[]);
+  await f.post('/v1/confirm',{id,token:fresh,studentRef:ref}).expect(409);
+  await f.db.exec("UPDATE mapping.erp_class_membership_snapshot SET source_state='active'; UPDATE mapping.student_mapping_review SET erp_student_name_snapshot=erp_student_contact_id::text");
+  await f.db.exec("UPDATE mapping.classroom_roster_snapshot SET roster_state='removed' WHERE classroom_user_id='234560006'");
+  await f.post('/v1/confirm',{id,token:fresh,studentRef:ref}).expect(409);
+  assert.equal((await f.db.query('SELECT count(*)::int n FROM rl67_cta_confirmation.decision')).rows[0].n,0);
+});
+
+test('same student claimed from two accounts and interrupted product binding',async t=>{
+  const f=await fixture(t);
+  const a=await f.source('reading-practice',8);
+  const b=await f.source('listening-practice',9);
+  const submit=async who=>{
+    const id=await f.prepare(who.input);
+    const {token}=(await f.post('/v1/form',{id})).body.students.find(s=>s.studentRef===a.ref);
+    return {id,token,studentRef:a.ref};
+  };
+  const left=await submit(a),right=await submit(b);
+  const first=f.candidates.get(a.input.documentId);
+  f.breakBinding(true);
+  await f.post('/v1/confirm',left).expect(503);
+  f.breakBinding(false);
+  await f.post('/v1/confirm',right).expect(409);
+  assert.equal((await f.post('/v1/form',{id:left.id}).expect(200)).body.studentRef,first.ref);
+  assert.equal((await f.db.query('SELECT count(*)::int n FROM rl67_cta_confirmation.decision')).rows[0].n,1);
+  assert.equal((await f.db.query('SELECT count(*)::int n FROM mapping.student_identity_mapping')).rows[0].n,1);
+});
+
+test('inspection never notifies or binds on ambiguous, missing or oversized choices',async()=>{
+  const source={product:'reading-practice',assignmentCode:'67-practice-reading_a',
+    documentId:'f'.repeat(22),courseId:'71000',courseWorkId:'71100',submissionId:'test',googleUserId:'354',classCode};
+  let value;const calls=[];
+  const pool={query:async(sql,params)=>{assert.match(sql,/\.resolve\(/);assert.equal(params[1],null);return {rows:[{value}]};}};
+  const service=createConfirmation({pool,signingKey:'f'.repeat(44),finishBinding:async(s,options)=>{calls.push(options.checkOnly);}});
+  for(const [account,students,reason] of [['',[],'OWNER_UNRESOLVED'],['a@example.invalid',[],'NO_ELIGIBLE_PROFILE'],
+    ['a@example.invalid',Array(101).fill({name:'Fixture'}),'TOO_MANY_PROFILES']]){
+    value={...source,account,students,state:'choose'};
+    assert.deepEqual(await service.inspect({...source,id:randomUUID()}),{state:'blocked',reason});
+  }
+  assert.ok(calls.every(Boolean));
+});
 
 test('Bốn sản phẩm nhận email đầy đủ, fallback không ghi, xác nhận một lần và retry giữ cùng quyết định',async t=>{
   const f=await fixture(t);
