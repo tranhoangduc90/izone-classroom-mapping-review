@@ -43,10 +43,10 @@ export function createLearningClassPolicy({
         directory=lastDirectory=next;
         readAt=time();expires=readAt+60000;lastFailure=0;
         return directory;
-      }).catch(()=>{
+      }).catch(error=>{
         status='failed';lastFailure=time();
         // The failed caller cannot authorize from an old response, even on a forced read.
-        if(!background||time()>=expires){directory=null;expires=time()+5000;}
+        if(!background||time()>=expires){directory=null;expires=error?.tokenTrace ? Math.max(time()+250,error.retryAt || 0) : time()+5000;}
         return null;
       }).finally(()=>{
         pending=null;pickerWaiting=false;

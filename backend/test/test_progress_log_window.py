@@ -77,5 +77,19 @@ class ReaderTests(unittest.TestCase):
         self.assertNotIn(token, json.dumps(result))
 
 
+    def test_token_refresh_is_separate_from_legacy_and_request_time(self):
+        rows = [
+            dict(operation="portal_schedule_token", status="failed", requestId="do-not-print"),
+            dict(operation="portal_token_refresh", status="ok", durationMs=85, retryInMs=0),
+            dict(operation="assignment_open", status=200, durationMs=96,
+                 tokenWaitMs=78, tokenRetryMs=0, tokenTrace="do-not-print")
+        ]
+        report = window.report([json.dumps(dict(type="progress_log_read", **r)) for r in rows])
+        self.assertEqual(report["readStatus"]["portal_schedule_token.failed"], 1)
+        self.assertEqual(report["apiMs"]["portal_token_refresh.ok"]["p95"], 85)
+        self.assertEqual(report["stepsMs"]["assignment_open.tokenWaitMs"]["p95"], 78)
+        self.assertNotIn("do-not-print", json.dumps(report))
+
+
 if __name__ == "__main__":
     unittest.main()

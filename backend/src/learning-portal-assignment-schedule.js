@@ -1,5 +1,8 @@
 import {applyPortalSubmissionWindow} from './learning-portal-window.js';
 import { readFile } from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
+import {portalContext} from './learning-portal-context.js';
 import { decorateSchedule, isKnownScheduleStatus, isNonTeachingScheduleStatus, isScheduleStart } from './learning-schedule-plan.js';
 
 const normalizeTime = value => typeof value === 'string' ? value.replace('T', ' ') : '';
@@ -17,63 +20,163 @@ function logFailure(logger, operation, reason, response, classId) {
     classId, httpStatus: response?.status, requestId, reason, serverOccurredAt: new Date().toISOString() }));
 }
 
-export function createPortalTokenReader({ credentialsFile, fetchImpl, logger }) {
-  let saved;
-  let pending;
-  let nextAttemptAt = 0;
+const transient = new Set(['dns','connection','timeout','request_failed','upstream_5xx']);
+const pauses = [1000,2000,4000,8000,15000,30000,60000];
+function networkReason(error) {
+  const code = String(error?.cause?.code ?? error?.code ?? '');
+  if (['TimeoutError','AbortError'].includes(error?.name) || /TIMEOUT|ETIMEDOUT/.test(code)) return 'timeout';
+  if (['ENOTFOUND','EAI_AGAIN','EAI_FAIL'].includes(code)) return 'dns';
+  if (/TLS|CERT|SSL|SELF_SIGNED/.test(code)) return 'tls';
+  if (/^ECONN|^ENET|^EHOST|^EPIPE|^UND_ERR_SOCKET/.test(code)) return 'connection';
+  return 'request_failed';
+}
+function advertisedDelay(response, at) {
+  const value = response?.headers?.get?.('retry-after')?.trim() || '';
+  const ms = /^\d+$/u.test(value) ? Number(value)*1000 : Date.parse(value)-at;
+  return Number.isFinite(ms) ? Math.max(1000,ms) : 15000;
+}
 
-  async function signIn() {
-    let credentials;
-    try {
-      credentials = JSON.parse(await readFile(credentialsFile, 'utf8'));
-    } catch {
-      logFailure(logger, 'portal_schedule_token', 'credentials_unreadable');
-      throw unavailable();
-    }
-    const { username, password, clientId = 'lms' } = credentials ?? {};
-    if (![username, password, clientId].every(value => typeof value === 'string' && value.trim())) {
-      logFailure(logger, 'portal_schedule_token', 'credentials_invalid');
-      throw unavailable();
-    }
-    let response;
-    try {
-      response = await fetchImpl(tokenUrl, {
-        method: 'POST', headers: { Accept: 'application/json' },
-        body: new URLSearchParams({ grant_type: 'password', client_id: clientId, username, password }),
-        redirect: 'error', signal: AbortSignal.timeout(8000)
-      });
-    } catch {
-      logFailure(logger, 'portal_schedule_token', 'request_failed');
-      throw unavailable();
-    }
-    const payload = await response.json().catch(() => null);
-    const token = payload?.access_token;
-    if (!response.ok || typeof token !== 'string' || !jwtPattern.test(token)) {
-      const reason = response.ok ? 'invalid_token_response'
-        : tokenErrors.has(payload?.error) ? payload.error : 'upstream_http_error';
-      logFailure(logger, 'portal_schedule_token', reason, response);
-      throw unavailable();
-    }
-    const lifetimeMs = typeof payload.expires_in === 'number' && Number.isFinite(payload.expires_in)
-      ? Math.max(0, payload.expires_in * 1000) : 0;
-    saved = { token, validUntil: Date.now() + lifetimeMs - Math.min(30000, lifetimeMs / 2) };
-    return token;
+// A JWT hint may shorten, never extend, the lifetime reported by the provider.
+function deadline(token, seconds, startedAt) {
+  const ms = Number.isFinite(seconds) ? Math.max(0,seconds*1000) : 0;
+  let expires = startedAt+ms;
+  try {
+    const {exp} = JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString('utf8'));
+    if (Number.isFinite(exp)) expires = Math.min(expires,exp*1000);
+  } catch { /* Keep the provider lifetime when the JWT has no readable expiry. */ }
+  const ttl = expires-startedAt;
+  const safeUntil = expires-Math.min(30000,ttl/2);
+  return {safeUntil,refreshAt:safeUntil-Math.min(20000,ttl/6),expires};
+}
+
+export function createPortalTokenReader({
+  credentialsFile, fetchImpl = fetch, logger, now = Date.now, random = Math.random,
+  wait = delay, recovery = process.env.LEARNING_PORTAL_TOKEN_RECOVERY !== '0',
+  earlyRefresh = process.env.LEARNING_PORTAL_TOKEN_EARLY_REFRESH !== '0'
+}) {
+  let saved, pending, lastFailure;
+  let failures = 0;
+  const rejected = new Map();
+  // A response can arrive after an early refresh has replaced the token.
+  const issuedUntil = new Map();
+  function prune(nowMs) {
+    for (const cache of [issuedUntil,rejected])
+      for (const [key,expires] of cache) if (expires<=nowMs) cache.delete(key);
   }
-
-  return {
-    async get() {
-      if (saved?.validUntil > Date.now()) return saved.token;
-      if (!credentialsFile || nextAttemptAt > Date.now()) throw unavailable();
-      if (!pending) {
-        pending = signIn().catch(error => {
-          nextAttemptAt = Date.now() + 60000;
-          throw error;
-        }).finally(() => { pending = undefined; });
+  const tick = () => Math.max(0,now());
+  const usable = () => saved && saved.safeUntil > tick() && !rejected.has(saved.token);
+  function failure() {
+    const error = unavailable();
+    if (lastFailure) Object.assign(error,{retryAt:lastFailure.retryAt,tokenTrace:lastFailure.trace,
+      ...(lastFailure.status===429 ? {httpStatus:429} : {})});
+    return error;
+  }
+  async function signIn(timeout) {
+    let credentials;
+    try { credentials = JSON.parse(await readFile(credentialsFile,'utf8')); }
+    catch { return {reason:'credentials_unreadable'}; }
+    const {username,password,clientId='lms'} = credentials ?? {};
+    if (![username,password,clientId].every(v=>typeof v==='string' && v.trim())) {
+      return {reason:'credentials_invalid'};
+    }
+    let response, payload;
+    const startedAt = tick();
+    try {
+      response = await fetchImpl(tokenUrl,{
+        method:'POST',headers:{Accept:'application/json'},
+        body:new URLSearchParams({grant_type:'password',client_id:clientId,username,password}),
+        redirect:'error',signal:AbortSignal.timeout(timeout)
+      });
+      payload = await response.json();
+    } catch (error) {
+      if (!response || response.ok) return {response,reason:error instanceof SyntaxError?'invalid_json':networkReason(error)};
+    }
+    if (!response.ok) {
+      return {response,reason:tokenErrors.has(payload?.error)?payload.error:'upstream_http_error'};
+    }
+    const token = payload?.access_token;
+    if (typeof token !== 'string' || !jwtPattern.test(token)) return {response,reason:'invalid_token_response'};
+    prune(tick());
+    const limit = deadline(token,payload.expires_in,startedAt);
+    if (!Number.isFinite(limit.safeUntil) || limit.safeUntil<=tick() || rejected.has(token)) {
+      return {response,reason:'invalid_token_lifetime'};
+    }
+    return {response,value:{token,...limit}};
+  }
+  async function refresh(flight) {
+    const end = tick()+8000;
+    for (let attempt=1; attempt<=2; attempt++) {
+      const started = tick();
+      if (started>=end) throw failure();
+      const {response,reason,value} = await signIn(Math.max(1,Math.floor(end-started)));
+      const finished = tick(), status = response?.status;
+      const kind = reason==='upstream_http_error' && status>=500 ? 'upstream_5xx' : reason;
+      let retryInMs=0;
+      if (value) {
+        issuedUntil.set(value.token,value.expires);
+        saved={...value,trace:flight.trace};
+        lastFailure=null;
+        failures=0;
+      } else {
+        failures++;
+        const pause = pauses[Math.min(failures-1,pauses.length-1)];
+        retryInMs = status===429 ? Math.max(recovery?0:60000,advertisedDelay(response,finished)) : !recovery ? 60000
+          : transient.has(kind) ? pause+Math.floor(random()*Math.min(pause/5,500)) : 60000;
+        if (status===401 || status===403 || tokenErrors.has(reason)) saved=undefined;
+        lastFailure={retryAt:finished+retryInMs,trace:flight.trace,status};
+        try { logFailure(logger,'portal_schedule_token',reason,response); } catch { /* Ignore a failed sink. */ }
       }
-      return pending;
+      try {
+        logger?.info?.(JSON.stringify({type:'progress_log_read',operation:'portal_token_refresh',
+          correlation:portalContext()?.correlation,tokenTrace:flight.trace,status:value?'ok':'failed',
+          httpStatus:status,reason,attempt,waiters:flight.waiters,background:flight.background,
+          durationMs:Math.max(0,finished-started),retryInMs,failures,serverOccurredAt:new Date(finished).toISOString()}));
+      } catch { /* Do not fail an authorized read for diagnostics. */ }
+      if (value) return;
+      if (!recovery || flight.background || !transient.has(kind) || attempt===2 || finished+retryInMs+1000>end) break;
+      await wait(retryInMs);
+    }
+    throw failure();
+  }
+  function start(background) {
+    const flight = {trace:randomUUID(),waiters:0,background};
+    pending=flight;
+    flight.promise=refresh(flight).finally(()=>{ if (pending===flight) pending=undefined; });
+    return flight;
+  }
+  return {
+    async get({background=false,timing}={}) {
+      const started=tick();
+      let trace,source='cache';
+      try {
+        if (usable()) {
+          trace=saved.trace;
+          if (recovery && earlyRefresh && started>=saved.refreshAt && !pending && !(lastFailure?.retryAt>started)) {
+            void start(true).promise.catch(()=>{});
+          }
+          return saved.token;
+        }
+        if (!pending && (!credentialsFile || lastFailure?.retryAt>started)) {
+          trace=lastFailure?.trace;source='backoff';throw failure();
+        }
+        source=pending?'shared':'request';
+        const flight=pending || start(background);
+        trace=flight.trace;
+        flight.waiters++;
+        await flight.promise;
+        if (!usable()) throw failure();
+        return saved.token;
+      } finally {
+        const detail={tokenTrace:trace,tokenSource:source,tokenWaitMs:Math.max(0,tick()-started),
+          tokenRetryMs:Math.max(0,(lastFailure?.retryAt||0)-tick())};
+        if (timing) Object.assign(timing,detail);
+        if (portalContext()) Object.assign(portalContext(),detail);
+      }
     },
     invalidate(token) {
-      if (saved?.token === token) saved = undefined;
+      prune(tick());
+      if (issuedUntil.has(token)) rejected.set(token,issuedUntil.get(token));
+      if (saved?.token===token) saved=undefined;
     }
   };
 }
@@ -86,11 +189,11 @@ export function createPortalAssignmentScheduleReader({
   const auth = tokenReader ?? createPortalTokenReader({ credentialsFile, fetchImpl, logger });
   let retryAt=0;
   const limited=()=>Object.assign(unavailable(),{httpStatus:429,retryAt});
-  return async (classId, {sourceTiming}={}) => {
+  return async (classId, {sourceTiming,background=false}={}) => {
     if(sourceTiming)sourceTiming.upstreamGets=0;
     if (!/^[1-9]\d{0,17}$/u.test(classId)) throw Error('PORTAL_CLASS_INVALID');
     if(now()<retryAt)throw limited();
-    const token = await auth.get();
+    const token = await auth.get({background,timing:sourceTiming});
     let response;
     try {
       if(sourceTiming)sourceTiming.upstreamGets++;

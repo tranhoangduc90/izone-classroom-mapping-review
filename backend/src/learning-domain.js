@@ -74,72 +74,63 @@ function isRequiredForResponses(item, responses) {
     && isConditionallyVisible(item, responses);
 }
 
-function assertResponseIdentity(definition, responses) {
-  const items = definition.blocks.flatMap(block => block.items);
-  const itemById = new Map(items.map(item => [item.itemVersionId, item]));
-  for (const itemVersionId of Object.keys(responses)) {
-    const item = itemById.get(itemVersionId);
-    if (!item) {
-      const error = new Error('Câu trả lời không thuộc đúng version của form.');
-      error.code = 'RESPONSE_ITEM_MISMATCH';
-      error.httpStatus = 409;
+// Distinguish a rejected request from an invalid stored definition or grading key.
+// Re-grading existing records must not reclassify a server fault as user input.
+export class ResponseInputError extends Error {
+  constructor(code, message, itemVersionId, httpStatus = 400) {
+    super(message);
+    this.code = code;
+    this.httpStatus = httpStatus;
+    this.itemVersionId = itemVersionId;
+  }
+}
+
+function assertResponseIdentity(definition, responses, fromRequest = false) {
+  const itemById = new Map(definition.blocks.flatMap(b => b.items).map(item => [item.itemVersionId, item]));
+  for (const [id, value] of Object.entries(responses)) {
+    const item = itemById.get(id);
+    function reject(code, message, status) {
+      const error = new ResponseInputError(code, message, id, status);
+      if (!fromRequest) throw Object.assign(new Error(message), {code, httpStatus: error.httpStatus, itemVersionId: id});
       throw error;
     }
-    const value = responses[itemVersionId];
-    if(item.layoutType==='matching_pairs' && (!Array.isArray(value)
-      || value.length!==item.interactionConfig.matchingPrompts.length
-      || value.some(v=>v!==''&&!item.options.some(o=>o.id===v)))){
-      const error=new Error('Câu trả lời Nối cặp không khớp số cặp hoặc phương án.');error.code='MATCHING_RESPONSE_INVALID';error.httpStatus=400;throw error;
-    }
-    if (item.interactionType === 'multi_choice_group'
-      && (item.interactionConfig?.maxSelections !== undefined || item.layoutType === 'multiple_choice_cards')) {
-      const exclusive = item.interactionConfig.exclusiveOptionId;
-      if (!Array.isArray(value)
-        || value.length > (item.interactionConfig.maxSelections ?? item.options.length)
-        || new Set(value).size !== value.length
-        || value.some(optionId => !item.options.some(option => option.id === optionId))
-        || (exclusive && value.includes(exclusive) && value.length > 1)) {
-        const error = new Error('Câu '+(item.displayNumber||item.position)+': Checklist vượt giới hạn, trùng hoặc có phương án không thể chọn cùng nhau.');
-        error.itemVersionId=item.itemVersionId;
-        error.code = 'CHECKLIST_SELECTION_INVALID';
-        error.httpStatus = 400;
-        throw error;
-      }
-    }
+    if (!item) reject('RESPONSE_ITEM_MISMATCH', 'Câu trả lời thuộc phiên bản khác. Hãy mở lại đúng phiếu.', 409);
+    const config = item.interactionConfig;
+    const knownOption = optionId => item.options.some(option => option.id === optionId);
     if (!isConditionallyVisible(item, responses) && isAnswered(value)) {
-      const error = new Error('Câu trả lời phụ không còn phù hợp với lựa chọn hiện tại.');
-      error.code = 'CONDITIONAL_RESPONSE_NOT_APPLICABLE';
-      error.httpStatus = 400;
-      throw error;
+      reject('CONDITIONAL_RESPONSE_NOT_APPLICABLE', 'Kiểm tra lại lựa chọn trước câu hỏi phụ này.');
     }
-    if (item.layoutType === 'numbered_short_texts') {
-      const expected = item.interactionConfig.responseCount;
-      if (!Array.isArray(value) || value.length !== expected
-        || value.some(entry => typeof entry !== 'string')) {
-        const error = new Error('Nhóm câu trả lời không khớp số ô của biểu mẫu.');
-        error.code = 'NUMBERED_TEXT_GROUP_INVALID';
-        error.httpStatus = 400;
-        throw error;
+    if (item.layoutType === 'matching_pairs') {
+      if (!Array.isArray(value) || value.length !== config.matchingPrompts.length
+        || value.some(v => v !== '' && !knownOption(v))) {
+        reject('MATCHING_RESPONSE_INVALID', 'Kiểm tra số cặp và lựa chọn của từng ô nối.');
+      }
+    } else if (item.layoutType === 'numbered_short_texts') {
+      if (!Array.isArray(value) || value.length !== config.responseCount) {
+        reject('NUMBERED_TEXT_GROUP_INVALID', 'Nhóm câu trả lời không khớp số ô của phiếu.');
       }
     } else if (item.interactionType === 'number_score') {
-      const expectedTotal = item.interactionConfig.max;
-      if (!value || typeof value !== 'object' || Array.isArray(value)
-        || value.correct > value.total || value.total !== expectedTotal) {
-        const error = new Error('Kết quả số không khớp cấu hình của câu hỏi.');
-        error.code = 'NUMBER_SCORE_INVALID';
-        error.httpStatus = 400;
-        throw error;
+      const {min = 0, max, step = 1} = config;
+      const steps = (value?.correct - min) / step;
+      if (value?.total !== max || value.correct > max || (fromRequest && (value.correct < min
+        || Math.abs(steps - Math.round(steps)) > 1e-8))) {
+        reject('NUMBER_SCORE_INVALID', 'Kiểm tra số câu đúng, tổng và bước nhập theo đề.');
       }
-    } else if (Array.isArray(value) && item.interactionType !== 'multi_choice_group') {
-      const error = new Error('Loại câu trả lời không khớp câu hỏi.');
-      error.code = 'RESPONSE_TYPE_MISMATCH';
-      error.httpStatus = 400;
-      throw error;
-    } else if (value && typeof value === 'object' && !Array.isArray(value)) {
-      const error = new Error('Loại câu trả lời không khớp câu hỏi.');
-      error.code = 'RESPONSE_TYPE_MISMATCH';
-      error.httpStatus = 400;
-      throw error;
+    } else if (item.interactionType === 'multi_choice_group' && item.graderType !== 'unordered_group_slot') {
+      // Older ungrouped items can have a scalar option. Cards and capped sets are always arrays.
+      const setOnly = config.maxSelections !== undefined || item.layoutType === 'multiple_choice_cards';
+      const choices = Array.isArray(value) ? value : !setOnly && typeof value === 'string' ? (value ? [value] : []) : null;
+      if ((fromRequest || setOnly) && (!choices || choices.length > (config.maxSelections ?? item.options.length)
+        || new Set(choices).size !== choices.length || choices.some(v => !knownOption(v))
+        || (config.exclusiveOptionId && choices.includes(config.exclusiveOptionId) && choices.length > 1))) {
+        reject('CHECKLIST_SELECTION_INVALID', 'Câu '+(item.displayNumber || item.position)+
+          ': Checklist vượt giới hạn, trùng hoặc có phương án không thể chọn cùng nhau.');
+      }
+    } else if (typeof value !== 'string') {
+      reject('RESPONSE_TYPE_MISMATCH', 'Kiểm tra lại định dạng câu trả lời.');
+    } else if (fromRequest && (item.interactionType === 'single_choice' || item.graderType === 'unordered_group_slot')
+        && value !== '' && !knownOption(value)) {
+      reject('CHOICE_OPTION_INVALID', 'Chọn một phương án có trong câu hỏi.');
     }
   }
 }
@@ -346,7 +337,7 @@ export function gradeLearningSubmission({ definition: inputDefinition, gradingKe
 export function evaluateCompleteness(definitionInput, responsesInput) {
   const definition = parseFormDefinition(definitionInput);
   const responses = parseResponses(responsesInput);
-  assertResponseIdentity(definition, responses);
+  assertResponseIdentity(definition, responses, true);
   const missingItemVersionIds = definition.blocks
     .flatMap(block => block.items)
     .filter(item => isRequiredForResponses(item, responses)

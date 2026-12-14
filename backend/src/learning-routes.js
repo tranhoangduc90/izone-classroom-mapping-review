@@ -1,6 +1,7 @@
 import { learningTestSlugPattern } from './learning-test-slugs.js';
 import {createLearningAssignmentRoster} from './learning-assignment-roster.js';
 import {classIdsForRosterRefresh,createIntradayClassRoster,readIntradayRoster,readIntradayRosterClassIds} from './learning-intraday-class-roster.js';
+import {observePortalRequest} from './learning-portal-context.js';
 import { calendarCounts } from './learning-portal-assignment-schedule.js';
 import { selectionCounts } from './learning-selection-rules.js';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -28,6 +29,9 @@ import {registerDraftDisplayTimings, draftDisplayReadTiming} from './learning-dr
 import {registerTeacherWritingResultRoutes} from './learning-teacher-writing.js';
 import {registerStudentPortalRoutes} from './learning-student-portal.js';
 
+import {responseMapSchema} from './learning-contracts.js';
+import {observeResponseWrite,parseResponseWrite,rejectResponseInput} from './learning-response-input.js';
+
 const uuidSchema = z.string().uuid();
 const publicAssignmentSchema = z.object({ publicToken: uuidSchema }).strict();
 const startAttemptSchema = z.object({
@@ -40,14 +44,7 @@ const draftSchema = z.object({
   attemptToken: uuidSchema,
   revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   definitionHash: z.string().regex(/^[0-9a-f]{64}$/),
-  responses: z.record(uuidSchema, z.union([
-    z.string().max(12_000),
-    z.array(z.string().max(2_000)).min(1).max(10),
-    z.object({
-      correct: z.number().int().min(0).max(10_000),
-      total: z.number().int().min(1).max(10_000)
-    }).strict()
-  ]))
+  responses: responseMapSchema
 }).strict();
 const checkpointSubmitSchema = z.object({
   attemptToken: uuidSchema,
@@ -207,6 +204,10 @@ const commentWriteSchema=z.object({...commentTarget,noteText:z.string().trim().m
 const commentHideSchema=z.object({...commentTarget,expectedRevision:z.number().int().min(0),operationId:uuidSchema}).strict();
 const commentHistorySchema=z.object(commentTarget).strict();
 const commentDraftSchema=commentWriteSchema.extend({expectedDraftRevision:z.number().int().min(0)});
+const commentCheckSchema=z.union([
+  commentDraftSchema.extend({action:z.enum(['draft','send'])}),
+  commentHideSchema.extend({action:z.literal('delete')})
+]);
 const progressResolveSchema=z.object({classId:commentTarget.classId,studentRef:uuidSchema,operationId:uuidSchema}).strict();
 const progressChangeSchema=progressResolveSchema.extend({expectedAccessId:uuidSchema.nullable()}).strict();
 const studentCommentsSchema=z.union([studentJourneySchema,z.object({attemptToken:uuidSchema}).strict()]);
@@ -250,6 +251,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   sharedRevisionCatalog=process.env.LEARNING_SHARED_REVISION_CATALOG==='true',
   sharedEditingEnabled=sharedRevisionCatalog&&process.env.LEARNING_SHARED_EDITING!=='false' }) {
   const router = express.Router();
+  router.use(observePortalRequest);
   const displayTimingClassIds = logger?.info ? draftDisplayTimingClassIds.filter(id=>draftAnalyticsClassIds.includes(id)) : [];
   const authenticate=classPolicy?((req,res,next)=>sharedAuthenticate(req,res,error=>{
     if(error)return next(error);
@@ -265,9 +267,9 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   // Quan sát đường đọc/ghi mới bằng metadata; không ghi email, query, body, key hoặc token.
   router.use((req,res,next)=>{
     if(logger?.info&&/^\/teacher\/(erp-schedule|assignment-sessions|journey-plan|form-drafts|form-library|peer-library|form-publications|form-catalog|classes\/|assignments\/|session-comments|student-progress-links)/u.test(req.path)) {
-      const started=performance.now(),correlation=randomUUID();
+      const started=performance.now(),correlation=res.locals.portalContext.correlation;
       res.on('finish',()=>{
-        try {logger.info(JSON.stringify({type:'progress_log_operation',correlation,
+        try {logger.info(JSON.stringify({type:'progress_log_operation',correlation,...res.locals.portalContext,
           operation:typeof req.route?.path==='string'?req.route.path:'teacher_request',method:req.method,
           status:res.statusCode,...res.locals.classDraftDelivery,...res.locals.sharedDraft,...res.locals.questionResponses,
           ...res.locals.submittedPartRead,...res.locals.peerLibrary,durationMs:Math.round(performance.now()-started),serverOccurredAt:new Date().toISOString()}));}
@@ -294,7 +296,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     const started=performance.now();
     let status='ok';
     const sourceTiming={};
-    try { return await portalAssignmentScheduleReader(classId,{sourceTiming}); }
+    try { return await portalAssignmentScheduleReader(classId,{sourceTiming,background}); }
     catch (error) { status='failed';sourceTiming.httpStatus??=error.httpStatus;throw error; }
     finally {
       try { logger?.info?.(JSON.stringify({type:'progress_log_read',operation:'portal_schedule',
@@ -582,8 +584,8 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
 
   registerDraftDisplayTimings({router,pool,authenticate,assignmentRead,displayTimingClassIds,logger});
 
-  router.patch('/attempts/draft', draftLimiter, asyncRoute(async (req, res) => {
-    const input = parseOrReply(draftSchema, req.body, res, 'INVALID_DRAFT');
+  router.patch('/attempts/draft', observeResponseWrite('draft_save',learningReadTiming), draftLimiter, asyncRoute(async (req, res) => {
+    const input = parseResponseWrite(draftSchema, req.body, res, 'INVALID_DRAFT');
     if (!input) return;
     const {telemetry,...draft} = await service.saveDraft({...input,includeTelemetry:!!logger?.info,displayTimingClassIds},learningReadTiming('draft_save',req,res));
     if(telemetry)res.on('finish',()=>{
@@ -595,8 +597,8 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     return res.json({ ok: true, draft });
   }));
 
-  router.post('/attempts/submit', submitLimiter, asyncRoute(async (req, res) => {
-    const input = parseOrReply(submitSchema, req.body, res, 'INVALID_SUBMISSION');
+  router.post('/attempts/submit', observeResponseWrite('submit_final',learningReadTiming), submitLimiter, asyncRoute(async (req, res) => {
+    const input = parseResponseWrite(submitSchema, req.body, res, 'INVALID_SUBMISSION');
     if (!input) return;
     const timing=learningReadTiming('submit_final',req,res);
     const submission = await service.submit(input,timing);
@@ -605,8 +607,8 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     return res.json({ ok: true, ...submission });
   }));
 
-  router.post('/attempts/checkpoints/submit', checkpointLimiter, asyncRoute(async (req, res) => {
-    const input = parseOrReply(checkpointSubmitSchema, req.body, res, 'INVALID_CHECKPOINT_SUBMISSION');
+  router.post('/attempts/checkpoints/submit', observeResponseWrite('submit_part',learningReadTiming), checkpointLimiter, asyncRoute(async (req, res) => {
+    const input = parseResponseWrite(checkpointSubmitSchema, req.body, res, 'INVALID_CHECKPOINT_SUBMISSION');
     if (!input) return;
     const timing=learningReadTiming('submit_part',req,res);
     const checkpointSubmission = await service.submitCheckpoint(input,timing);
@@ -661,7 +663,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     if (!logger?.info) return undefined;
     if(res.locals.progressLogTiming)return res.locals.progressLogTiming;
     const timing=res.locals.progressLogTiming={};
-    const correlation=randomUUID();
+    const correlation=res.locals.responseWriteId || res.locals.portalContext.correlation;
     const started=performance.now();
     const json=res.json.bind(res);
     res.json=body=>{
@@ -683,7 +685,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     };
     const record=cancelled=>{
       try {
-        logger.info(JSON.stringify({type:'progress_log_read',operation,correlation,status:cancelled?0:res.statusCode,
+        logger.info(JSON.stringify({type:'progress_log_read',operation,...res.locals.portalContext,correlation,status:cancelled?0:res.statusCode,
           cancelled,responseBytes:Number(res.get('Content-Length'))||0,method:req.method,
           durationMs:Math.round(performance.now()-started),...timing,serverOccurredAt:new Date().toISOString()}));
       } catch { /* Telemetry is independent of the response. */ }
@@ -753,21 +755,33 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     const input=parseOrReply(commentWriteSchema,req.body,res,'INVALID_SESSION_COMMENT');if(!input)return;
     return res.json({ok:true,comment:await service.saveSessionComment({...input,reviewer:req.reviewer})});
   }));
+  function commentReceipt(input) {
+    const {classId,studentRef,sessionNumber,assignmentId,portalSessionId,operationId}=input;
+    return {classId,studentRef,sessionNumber,assignmentId,portalSessionId,operationId};
+  }
+  const checkCommentOperations=process.env.LEARNING_COMMENT_RECONCILIATION!=='0';
+  router.post('/teacher/session-comments/operation-status',authenticate,featureReady,asyncRoute(async(req,res)=>{
+    if(!checkCommentOperations) return res.status(503).json({ok:false,error:'COMMENT_CHECK_PAUSED',message:'Tạm dừng đối chiếu nhận xét.'});
+    const input=parseOrReply(commentCheckSchema,req.body,res,'INVALID_COMMENT_TARGET');if(!input)return;
+    const checked=await service.checkSessionCommentOperation({...input,reviewer:req.reviewer});
+    res.locals.portalContext.commentResult=checked.operationStatus;
+    return res.json({ok:true,...checked});
+  }));
   router.get('/teacher/session-comments/editor',authenticate,featureReady,asyncRoute(async(req,res)=>{
     const input=parseOrReply(commentHistorySchema,req.query,res,'INVALID_COMMENT_TARGET');if(!input)return;
-    return res.json({ok:true,...await service.getSessionCommentEditor({...input,reviewer:req.reviewer})});
+    return res.json({ok:true,checkCommentOperations,...await service.getSessionCommentEditor({...input,reviewer:req.reviewer})});
   }));
   router.put('/teacher/session-comments/draft',authenticate,featureReady,asyncRoute(async(req,res)=>{
     const input=parseOrReply(commentDraftSchema,req.body,res,'INVALID_SESSION_COMMENT');if(!input)return;
-    return res.json({ok:true,draft:await service.saveSessionCommentDraft({...input,reviewer:req.reviewer})});
+    return res.json({ok:true,...commentReceipt(input),draft:await service.saveSessionCommentDraft({...input,reviewer:req.reviewer})});
   }));
   router.post('/teacher/session-comments/send',authenticate,featureReady,asyncRoute(async(req,res)=>{
     const input=parseOrReply(commentDraftSchema,req.body,res,'INVALID_SESSION_COMMENT');if(!input)return;
-    return res.json({ok:true,comment:await service.sendSessionComment({...input,reviewer:req.reviewer})});
+    return res.json({ok:true,...commentReceipt(input),comment:await service.sendSessionComment({...input,reviewer:req.reviewer})});
   }));
   router.post('/teacher/session-comments/delete',authenticate,featureReady,asyncRoute(async(req,res)=>{
     const input=parseOrReply(commentHideSchema,req.body,res,'INVALID_SESSION_COMMENT');if(!input)return;
-    return res.json({ok:true,comment:await service.deleteSessionComment({...input,reviewer:req.reviewer})});
+    return res.json({ok:true,...commentReceipt(input),comment:await service.deleteSessionComment({...input,reviewer:req.reviewer})});
   }));
   router.post('/teacher/session-comments/hide',authenticate,featureReady,asyncRoute(async(req,res)=>{
     const input=parseOrReply(commentHideSchema,req.body,res,'INVALID_SESSION_COMMENT');if(!input)return;
@@ -1340,12 +1354,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   }));
 
   router.use((error, _req, res, next) => {
-    if(error?.code==='CHECKLIST_SELECTION_INVALID'&&error.httpStatus===400){
-      try{logger?.info?.(JSON.stringify({type:'progress_log_selection_rejected',schemaVersion:1,
-        operation:_req.path.endsWith('/draft')?'draft':_req.path.includes('/checkpoints/')?'part':'final',
-        serverOccurredAt:new Date().toISOString()}));}catch{}
-      return res.status(400).json({ok:false,error:error.code,message:error.message,itemVersionId:error.itemVersionId});
-    }
+    if (rejectResponseInput(error,_req,res,logger)) return;
     if (!(error instanceof LearningError) && !(error instanceof FormAuthoringError)) return next(error);
     if(res.locals.sharedDraft)res.locals.sharedDraft.errorCode=error.code;
     if(res.locals.sharedDraft){

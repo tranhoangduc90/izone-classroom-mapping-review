@@ -118,6 +118,32 @@ export function createJourneyCommentService({pool,ErrorType,cipher,
         comment:commentView(await readPublished(db,input)),draft:draftView(await readDraft(db,input))};
     });
   }
+  // A read-only check, under the same locks as the writer. A newer revision or
+  // coincidentally identical text is never proof that this operation ran.
+  async function checkSessionCommentOperation(input) {
+    const action = input.action==='delete' ? 'hide' : input.action==='send' ? 'save' : 'draft';
+    const fingerprint=requestHash({...input,noteText:action==='hide'?null:commentText(input.noteText)},action);
+    return withTransaction(pool,async db=>{
+      await authorize(db,input);
+      await lock(db,`comment:${input.classId}:${input.studentRef}:${input.sessionNumber}`);
+      await lock(db,`comment-operation:${input.operationId}`);
+      await validateSession(db,input,{historical:true});
+      const result=await db.query(action==='draft'
+        ? 'SELECT request_hash,revision FROM learning.teacher_session_comment_draft_operation WHERE operation_id=$1::uuid'
+        : 'SELECT request_hash,revision FROM learning.student_session_comment_revision WHERE operation_id=$1::uuid',
+        [input.operationId]);
+      const row=result.rows[0];
+      if(row && row.request_hash!==fingerprint) {
+        fail('COMMENT_OPERATION_CONFLICT','Lượt này thuộc nội dung hoặc buổi khác. Hãy đối chiếu lịch sử.');
+      }
+      return {
+        classId:String(input.classId),studentRef:input.studentRef,sessionNumber:input.sessionNumber,
+        assignmentId:input.assignmentId,portalSessionId:input.portalSessionId,operationId:input.operationId,
+        operationStatus:row?'accepted':'not_recorded',operationRevision:row?Number(row.revision):null,
+        comment:commentView(await readPublished(db,input)),draft:draftView(await readDraft(db,input))
+      };
+    });
+  }
   async function saveSessionCommentDraft(input) {
     input={...input,noteText:commentText(input.noteText)};
     const fingerprint=requestHash(input,'draft');
@@ -263,6 +289,7 @@ export function createJourneyCommentService({pool,ErrorType,cipher,
   return {
     readComments,
     getSessionCommentEditor,
+    checkSessionCommentOperation,
     saveSessionCommentDraft,
     saveSessionComment:input=>writeComment(input),
     sendSessionComment:input=>writeComment(input),

@@ -29,7 +29,7 @@ export function createScheduleWarmup({refresh,now=Date.now,timers=globalThis,all
   }
   function failed(id,error){
     const tick=now();
-    if(error?.httpStatus===429)blockedUntil=Math.max(blockedUntil,error.retryAt||tick+5000);
+    if(error?.httpStatus===429 || error?.tokenTrace)blockedUntil=Math.max(blockedUntil,error.retryAt||tick+5000);
     const item=watching.get(id);
     if(item){
       item.failures++;

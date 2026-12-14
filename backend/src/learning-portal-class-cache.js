@@ -43,7 +43,7 @@ export function createLearningPortalClassCache(reader, {
     const jitter = Number(classId.slice(-3)) % 6 * 1000;
     entry.timer = timers.setTimeout(() => {
       if (entries.get(classId) !== entry || now() - entry.usedAt >= ttl ||
-          active >= maxConcurrent || pending.has(classId)) return;
+          active >= maxConcurrent - 1 || pending.has(classId)) return;
       // An idle or failing class cannot keep submitting work to Portal.
       void refresh(classId, entry.usedAt, true).catch(() => {});
     }, 45_000 + jitter);

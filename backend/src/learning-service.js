@@ -815,6 +815,10 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       return withTransaction(pool, async client => {
         const contextResult = await client.query(fetchLearningAttemptContextSql, [attemptToken]);
         const context = assertSingleRow(contextResult, 'ATTEMPT_NOT_FOUND', 'Không tìm thấy phiên đang làm.');
+        if (timing) {
+          timing.attemptTrace = sha256(String(context.attempt_id)).slice(0,16);
+          timing.serverRevision = Number(context.draft_revision);
+        }
         if (context.attempt_status !== 'active') {
           throw new LearningError('ATTEMPT_ALREADY_SUBMITTED', 'Phiếu này đã được nộp.', 409);
         }
@@ -863,6 +867,10 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         await measureJourney(timing,'lockMs',()=>lockSubmissionAssignment(client, { attemptToken }));
         const contextResult = await client.query(fetchLearningAttemptContextSql, [attemptToken]);
         const context = assertSingleRow(contextResult, 'ATTEMPT_NOT_FOUND', 'Không tìm thấy phiên đang làm.');
+        if (timing) {
+          timing.attemptTrace = sha256(String(context.attempt_id)).slice(0,16);
+          timing.serverRevision = Number(context.draft_revision);
+        }
         if (context.definition_hash !== definitionHash) {
           throw new LearningError('FORM_VERSION_MISMATCH', 'Form đã thay đổi; hãy tải lại đúng phiên bản.', 409);
         }
@@ -941,6 +949,10 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         await measureJourney(timing,'lockMs',()=>lockSubmissionAssignment(client, { attemptToken }));
         const contextResult = await client.query(fetchLearningAttemptContextSql, [attemptToken]);
         const context = assertSingleRow(contextResult, 'ATTEMPT_NOT_FOUND', 'Không tìm thấy phiên đang làm.');
+        if (timing) {
+          timing.attemptTrace = sha256(String(context.attempt_id)).slice(0,16);
+          timing.serverRevision = Number(context.draft_revision);
+        }
         if (context.student_ref === null || context.assignment_id === null) {
           throw new LearningError('ATTEMPT_IDENTITY_MISSING', 'Phiên làm bài thiếu identity.', 409);
         }
