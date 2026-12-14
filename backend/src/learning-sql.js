@@ -18,7 +18,26 @@ export function buildLearningClassAccessPredicate({ reviewerEmailSql, classIdSql
 
 // Mọi truy vấn dùng placeholder PostgreSQL; không ghép input học viên/giảng viên vào chuỗi SQL.
 
-export const fetchPublicLearningAssignmentSql = `SELECT
+// Hai câu cố định dùng chung lọc trạng thái, danh sách và phần mở. Bản có lịch chỉ dùng
+// để hiển thị. Khi ghi vẫn khóa phiếu và đọc hạn nộp trong giao dịch của lần ghi.
+const publicWindowFields = `
+  assignment.extension_closes_at, assignment.management_revision,
+  assignment.auto_submission_threshold_at, assignment.auto_submission_closes_at,
+  clock_timestamp() AS server_now,
+  (SELECT count(DISTINCT submission.student_ref) FROM learning.submission AS submission
+    WHERE submission.assignment_id = assignment.id AND submission.completeness = 'complete') AS complete_students,
+  target.portal_session_id::text AS pinned_id, binding.target_session_id::text AS binding_id,
+  binding.review_required,
+  CASE WHEN target.portal_session_id IS NULL AND binding.target_session_id IS NULL
+    THEN plan.session_dates END AS session_dates,`;
+const publicWindowTables = `
+LEFT JOIN learning.form_assignment_portal_target AS target ON target.assignment_id = assignment.id
+LEFT JOIN learning.portal_attendance_binding AS binding ON binding.assignment_id = assignment.id
+LEFT JOIN learning.class_journey_plan AS plan ON plan.erp_course_class_id = assignment.erp_course_class_id
+  AND target.portal_session_id IS NULL AND binding.target_session_id IS NULL`;
+
+function publicAssignmentQuery(includeWindow) {
+  return `SELECT
   assignment.id::text AS assignment_id,
   assignment.public_token::text AS public_token,
   assignment.organization_key,
@@ -29,7 +48,7 @@ export const fetchPublicLearningAssignmentSql = `SELECT
   assignment.title,
   assignment.opens_at,
   assignment.closes_at,
-  assignment.status,
+  assignment.status,${includeWindow ? publicWindowFields : ''}
   version.id::text AS form_version_id,
   version.definition_hash,
   COALESCE((
@@ -55,12 +74,16 @@ export const fetchPublicLearningAssignmentSql = `SELECT
     WHERE roster.assignment_id = assignment.id
   ), '[]'::jsonb) AS roster
 FROM learning.form_assignment AS assignment
-JOIN learning.form_version AS version ON version.id = assignment.form_version_id
+JOIN learning.form_version AS version ON version.id = assignment.form_version_id${includeWindow ? publicWindowTables : ''}
 WHERE assignment.public_token = $1::uuid
   AND assignment.status = 'published'
   AND version.status = 'published'
   AND (assignment.opens_at IS NULL OR assignment.opens_at <= now())
   AND (assignment.closes_at IS NULL OR assignment.closes_at > now());`;
+}
+
+export const fetchPublicLearningAssignmentSql = publicAssignmentQuery(false);
+export const fetchPublicLearningAssignmentSnapshotSql = publicAssignmentQuery(true);
 
 export const fetchPublishedLearningDefinitionSql = `SELECT public_definition
 FROM learning.form_version

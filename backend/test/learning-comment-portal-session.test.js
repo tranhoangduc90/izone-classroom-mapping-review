@@ -73,6 +73,10 @@ test('Ca IC2310 giả lập: nhận xét không cần kế hoạch khi phiếu c
   const draft = await service.saveSessionCommentDraft({
     ...lesson, noteText: 'Nhận xét thử', expectedRevision: 0, expectedDraftRevision: 0, operationId: randomUUID()
   });
+  const overview=await service.getCourseOverview({classId,reviewer});
+  const own=overview.students.find(s=>s.studentRef===studentRef);
+  assert.equal(own.cells.find(c=>c.sessionNumber===21).hasOwnDraft,true);
+  assert.equal(JSON.stringify(overview).includes('Nhận xét thử'),false);
   const publish = {
     ...lesson, noteText: 'Nhận xét thử', expectedRevision: 0, expectedDraftRevision: draft.revision, operationId: randomUUID()
   };
@@ -83,7 +87,10 @@ test('Ca IC2310 giả lập: nhận xét không cần kế hoạch khi phiếu c
   const link = await service.resolveStudentProgressLink({ ...lesson, operationId: randomUUID() });
   const journey = await service.getStudentCourseJourney({ accessToken: link.accessToken });
   const actual = journey.sessions.find(item => item.erpSessionId === '36252');
+  assert.equal(JSON.stringify(journey).includes('hasOwnDraft'),false);
   assert.equal(actual?.sessionComment?.noteText, 'Nhận xét thử');
+  const sentView=await service.getCourseOverview({classId,reviewer});
+  assert.ok(!sentView.students.some(student=>student.cells.some(cell=>cell.hasOwnDraft)));
   assert.equal(journey.sessions.some(item => item.erpSessionId !== '36252' && item.sessionComment), false);
 
   const effects = await database.query(`SELECT

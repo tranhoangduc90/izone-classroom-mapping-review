@@ -1,6 +1,8 @@
 import { learningTestSlugPattern } from './learning-test-slugs.js';
 import {createLearningAssignmentRoster} from './learning-assignment-roster.js';
 import {classIdsForRosterRefresh,createIntradayClassRoster,readIntradayRoster,readIntradayRosterClassIds} from './learning-intraday-class-roster.js';
+import { calendarCounts } from './learning-portal-assignment-schedule.js';
+import { selectionCounts } from './learning-selection-rules.js';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import express from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
@@ -229,6 +231,14 @@ function attemptRateKey(req) {
     : `ip:${ipKeyGenerator(req.ip)}`;
 }
 
+// Chỉ ghi nhóm thiết bị ước tính, không lưu chuỗi nhận diện trình duyệt.
+function screenDevice(req){
+  const ua=String(req.get('User-Agent')||'').slice(0,520);
+  if(/iPad|Tablet|Android(?!.*Mobile)/i.test(ua))return 'tablet';
+  if(req.get('Sec-CH-UA-Mobile')==='?1'||/iPhone|Mobile|iPod/i.test(ua))return 'mobile';
+  return /Windows|Macintosh|X11|CrOS/i.test(ua)?'desktop':'unknown';
+}
+
 export function createLearningRouter({ pool, authenticate:sharedAuthenticate, erpScheduleReader = null, classPolicy=null,
   portalAssignmentScheduleReader = null,portalClassRosterReader = null,
   portalFirstClasses=process.env.LEARNING_PORTAL_FIRST_CLASSES||'',
@@ -361,6 +371,8 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     checkpointAnalyticsClassIds, draftAnalyticsClassIds, logger,
     portalTestReader:portalTestReader||createLearningPortalTestReader({pool}),
     journeyJitOff:process.env.LEARNING_JOURNEY_JIT_OFF!=='false',
+    publicWindowSnapshot:Boolean(portalAssignmentReader&&(portalWindowIds.size||portalWindowCourses.size))
+      && process.env.LEARNING_PUBLIC_WINDOW_SNAPSHOT_DISABLED!=='1',
     publicDefinitionCacheBytes:process.env.LEARNING_PUBLIC_DEFINITION_CACHE==='false'?0:undefined,
     journeyCommentsEnabled,commentPortalSessionForClass,progressLinkCipher:journeyCommentsEnabled?
       createProgressLinkCipher({keys:progressLinkKeys,activeVersion:progressLinkKeyVersion}):null });
@@ -639,8 +651,9 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     const parsed=z.array(screenTiming).min(1).max(12).safeParse(input);
     if(!parsed.success)return res.status(400).end();
     try{
+      const device=screenDevice(req);
       for(const event of parsed.data)logger?.info?.(JSON.stringify({type:'progress_log_screen',
-        schemaVersion:1,...event,serverOccurredAt:new Date().toISOString()}));
+        schemaVersion:1,...event,device,serverOccurredAt:new Date().toISOString()}));
     }catch{/* Optional measurements cannot block a lesson. */}
     return res.status(204).end();
   });
@@ -652,6 +665,13 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     const started=performance.now();
     const json=res.json.bind(res);
     res.json=body=>{
+      if(operation==='course_journey'||operation==='course_overview'||operation==='portal_calendar'){
+        try{
+          const view=body?.journey||body?.overview||body;
+          if(view?.classId!=null)timing.classId=String(view.classId);
+          Object.assign(timing,calendarCounts(view?.portalSchedule));
+        }catch{/* Không ảnh hưởng phản hồi khi thiếu dữ liệu đo. */}
+      }
       if(typeof body?.error==='string'&&/^[A-Z][A-Z_0-9]{1,63}$/u.test(body.error))timing.error=body.error;
       if (req.get('origin')==='https://tranhoangduc90.github.io') {
         res.vary('Origin');
@@ -1121,10 +1141,26 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   router.put('/teacher/form-drafts/:id',authenticate,asyncRoute(async(req,res)=>{
     const path=parseOrReply(z.object({id:uuidSchema}).strict(),req.params,res,'INVALID_DRAFT_ID');if(!path) return;
     const input=parseOrReply(z.object({expectedRevision:z.number().int().positive(),sessionNumber:z.number().int().min(1).max(100).optional(),
+      selectionVersion:z.literal(1).optional(),operationId:uuidSchema.optional(),
       definition:z.record(z.string(),z.unknown()),gradingKey:z.record(z.string(),z.unknown())}).strict(),req.body,res,'INVALID_FORM_DRAFT');
     if(!input) return;
     res.locals.sharedDraft={draftId:path.id,revision:input.expectedRevision};
-    const draft=await drafts.save({...path,...input,reviewer:req.reviewer});
+    const saveAt=Date.now();
+    let draft, outcome='failed';
+    try{
+      draft=await drafts.save({...path,...input,reviewer:req.reviewer});
+      outcome='ok';
+    }catch(err){
+      if(err instanceof FormAuthoringError)outcome=err.code;
+      throw err;
+    }finally{
+      if(input.operationId){
+        try{logger?.info?.(JSON.stringify({type:'progress_log_ai_import',schemaVersion:1,stage:'save',
+          operation:createHash('sha256').update(input.operationId).digest('hex').slice(0,16),
+          status:outcome,...(draft?{replayed:!!draft.replayed,...selectionCounts(draft,input.operationId)}:{}),
+          durationMs:Date.now()-saveAt,serverOccurredAt:new Date().toISOString()}));}catch{}
+      }
+    }
     if(draft.scope==='izone')Object.assign(res.locals.sharedDraft,{scope:'izone',revision:draft.revision,courseCode:draft.definition.courseCode});
     res.set('Cache-Control','no-store');return res.json({ok:true,draft});
   }));
@@ -1137,8 +1173,21 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     keyGenerator:req=>req.reviewer.email,message:{ok:false,error:'AI_IMPORT_RATE_LIMIT',message:'Tối đa ba lượt nhập AI mỗi phút; hãy chờ rồi thử lại.'}});
   router.post('/teacher/form-drafts/:id/ai-import-preview',authenticate,aiImportLimiter,asyncRoute(async(req,res)=>{
     const path=parseOrReply(z.object({id:uuidSchema}).strict(),req.params,res,'INVALID_DRAFT_ID');if(!path)return;
-    const input=parseOrReply(z.object({text:z.string().min(1).max(60000),expectedRevision:z.number().int().positive()}).strict(),req.body,res,'INVALID_AI_IMPORT');if(!input)return;
-    res.set('Cache-Control','no-store');return res.json({ok:true,preview:await drafts.previewAiImport({...path,...input,reviewer:req.reviewer})});
+    const input=parseOrReply(z.object({text:z.string().min(1).max(60000),expectedRevision:z.number().int().positive(),
+      operationId:uuidSchema.optional(),selectionVersion:z.literal(1).optional(),targetBlockId:uuidSchema.optional()}).strict(),req.body,res,'INVALID_AI_IMPORT');if(!input)return;
+    const started=Date.now(), trace={type:'progress_log_ai_import',stage:'preview',schemaVersion:1,
+      operation:createHash('sha256').update(input.operationId||randomUUID()).digest('hex').slice(0,16)};
+    try{
+      const preview=await drafts.previewAiImport({...path,...input,reviewer:req.reviewer});
+      Object.assign(trace,{status:'ok',items:preview.rows.length,warnings:preview.warnings.length,
+        ...selectionCounts(preview.payload,preview.requestId),
+        attempts:preview.attempts,unmapped:Boolean(preview.unmappedText),...preview.timing,...preview.usage});
+      res.set('Cache-Control','no-store');return res.json({ok:true,preview});
+    }catch(err){
+      trace.status=err instanceof FormAuthoringError?err.code:'failed';throw err;
+    }finally{
+      try{logger?.info?.(JSON.stringify({...trace,durationMs:Date.now()-started,serverOccurredAt:new Date().toISOString()}));}catch{}
+    }
   }));
   router.post('/teacher/form-drafts/:id/import-preview',authenticate,asyncRoute(async(req,res)=>{
     const path=parseOrReply(z.object({id:uuidSchema}).strict(),req.params,res,'INVALID_DRAFT_ID');if(!path) return;
@@ -1291,6 +1340,12 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   }));
 
   router.use((error, _req, res, next) => {
+    if(error?.code==='CHECKLIST_SELECTION_INVALID'&&error.httpStatus===400){
+      try{logger?.info?.(JSON.stringify({type:'progress_log_selection_rejected',schemaVersion:1,
+        operation:_req.path.endsWith('/draft')?'draft':_req.path.includes('/checkpoints/')?'part':'final',
+        serverOccurredAt:new Date().toISOString()}));}catch{}
+      return res.status(400).json({ok:false,error:error.code,message:error.message,itemVersionId:error.itemVersionId});
+    }
     if (!(error instanceof LearningError) && !(error instanceof FormAuthoringError)) return next(error);
     if(res.locals.sharedDraft)res.locals.sharedDraft.errorCode=error.code;
     if(res.locals.sharedDraft){

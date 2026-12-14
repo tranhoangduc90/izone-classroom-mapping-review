@@ -8,7 +8,7 @@ import {catalogVisible,lockCatalog,assertCatalogSource,lockSharedLibraryDraft} f
 import {assignmentOrigin} from './learning-assignment-origin.js';
 import {assertSharedLibraryCurrent,assertSharedPublicationCurrent,sharedLibraryItem} from './learning-shared-library-revisions.js';
 import crypto from 'node:crypto';
-import {validateAuthoringPayload,FormAuthoringError} from './learning-form-authoring.js';
+import {assertSelectionRelease,validateAuthoringPayload,FormAuthoringError} from './learning-form-authoring.js';
 import {sha256,stableStringify,gradeLearningSubmission} from './learning-domain.js';
 import {parseFormDefinition,parseFormGradingKey} from './learning-contracts.js';
 import {decorateSchedule,matchesConfirmedScheduleSlot} from './learning-schedule-plan.js';
@@ -41,6 +41,7 @@ function validatePublishedSource({definition,gradingKey}){
   // Nguồn đã phát được kiểm bằng hợp đồng reader/chấm hiện hành, không áp danh mục tạo câu mới.
   // Giữ nguyên payload/hash lịch sử; không thêm default hoặc chuyển dạng khi giao lại.
   parseFormDefinition(definition);parseFormGradingKey(gradingKey);
+  assertSelectionRelease(definition,gradingKey);
   if(definition.formVersionId!==gradingKey.formVersionId)throw fail('PUBLICATION_CONTENT_MISMATCH','Đáp án không thuộc phiên bản nguồn.',500);
   gradeLearningSubmission({definition,gradingKey,responses:{}});
   return {definition:structuredClone(definition),gradingKey:structuredClone(gradingKey),contentHash:sha256(stableStringify({definition,gradingKey}))};
@@ -429,6 +430,7 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
           return {...await readDelivery(database,prior,target.sessionNumber),replayed:true};
         }
         const source=await publication(database,id,reviewer);
+        assertSelectionRelease(source.public_definition,source.private_definition);
         const selectedOrigin=origin?await assignmentOrigin(database,source,origin,reviewer):null;
         if(sharedRevisionCatalog&&(!selectedOrigin||selectedOrigin.scope==='izone'))
           await assertSharedPublicationCurrent(database,source,selectedOrigin);

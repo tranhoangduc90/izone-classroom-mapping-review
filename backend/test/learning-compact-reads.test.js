@@ -109,3 +109,68 @@ test('PostgreSQL · public status, already submitted, journey stamps and class a
     }
   }finally{await f.close();}
 });
+
+test('Đọc phiếu và hạn nộp một lần, giữ quyền, buổi thật và kiểm lại khi ghi',
+ {skip:!process.env.PROGRESS_LOG_FIXTURE_URL,timeout:55000},async()=>{
+  const clock={value:'2026-10-06T12:00:00Z'};
+  const f=await postgresFixture({clock,asApplication:true,studentCount:4});
+  try{
+    await f.pool.query(await readFile(new URL('../ops/learning-migrations/202611040001_form_assignment_portal_target.sql',import.meta.url),'utf8'));
+    const {published,assignment,inputs}=await publishedFixture(f);
+    const token=published.publicToken;
+    let n=0,fail=false,statusCode=1;
+    const fresh=[];
+    const opts={
+      pool:{...f.clockPool,query:(...args)=>{n++;return f.clockPool.query(...args)}},
+      portalWindowForClass:async()=>true,
+      portalAssignmentReader:async(classId,options)=>{
+        fresh.push(options.fresh);
+        if(fail)throw Error('offline');
+        return {classId,sessions:[{erpSessionId:'709',startsAt:'2026-10-06 18:30:00',endsAt:'2026-10-06 20:30:00',statusCode}],
+          scheduleCheckedAt:clock.value};
+      }
+    };
+    const {createLearningService}=await import('../src/learning-service.js');
+    const old=createLearningService(opts),fast=createLearningService({...opts,publicWindowSnapshot:true});
+    const get=async(settings={statusOnly:true})=>{
+      const left={},right={};
+      n=0;
+      const prev=await old.getPublicAssignment(token,left,settings);
+      const count=n;n=0;
+      const next=await fast.getPublicAssignment(token,right,settings);
+      assert.deepEqual(next,prev);assert.equal(left.publicWindowRead,'separate');assert.equal(right.publicWindowRead,'snapshot');
+      assert.equal(n+2,count);
+      if(settings.statusOnly&&!settings.studentRef)assert.equal(n,1);
+      assert.doesNotMatch(JSON.stringify(next),/session_dates|pinned_id|binding_id|review_required|gradingKey|correctAnswers/);
+      return next;
+    };
+    const unlinked=await get();
+    assert.equal(unlinked.submissionWindow.canSubmit,true);
+    await f.pool.query(`INSERT INTO learning.form_assignment_portal_target
+      (assignment_id,portal_session_id,starts_at,attendance_fingerprint) VALUES($1,709,'2026-10-06 18:30:00','ok')`,[assignment.assignmentId]);
+    const seen=await get({verifyPortalSchedule:true});
+    assert.equal(seen.submissionWindow.portalSession.id,'709');
+    assert.equal(seen.submissionWindow.canSubmit,true);
+    assert.deepEqual(fresh.slice(-2),[true,true]);
+    assert.equal((await get({statusOnly:true,studentRef:randomUUID()})).entryStudentRef,null);
+    assert.equal((await get({statusOnly:true,studentRef:assignment.roster[0].studentRef})).entryStudentRef,assignment.roster[0].studentRef);
+    assert.equal((await get()).submissionWindow.completeStudents,0);
+    fail=true;
+    assert.equal((await get()).submissionWindow.reason,'schedule_unavailable');
+    fail=false;statusCode=2;
+    assert.equal((await get()).submissionWindow.canSubmit,false);
+    statusCode=1;
+    clock.value='2026-10-06T10:00:00Z';
+    assert.equal((await get()).submissionWindow.reason,'not_open');
+    clock.value='2026-10-06T12:00:00Z';
+    for(const input of inputs.slice(0,3))await f.service.submit(input);
+    const after=await get();
+    assert.equal(after.submissionWindow.completeStudents,3);
+    assert.equal(after.submissionWindow.canSubmit,true);
+    clock.value='2026-10-06T15:00:00Z';
+    assert.equal((await get()).submissionWindow.reason,'three_students_cutoff');
+    await assert.rejects(fast.submit(inputs[3]),e=>e.code==='ASSIGNMENT_CLOSED');
+    await assert.rejects(fast.getPublicAssignment(randomUUID(),{}),e=>e.code==='ASSIGNMENT_NOT_AVAILABLE');
+    assert.equal((await f.pool.query('SELECT count(*)::int n FROM learning.submission')).rows[0].n,3);
+  }finally{await f.close()}
+});

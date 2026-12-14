@@ -99,7 +99,8 @@ function assertResponseIdentity(definition, responses) {
         || new Set(value).size !== value.length
         || value.some(optionId => !item.options.some(option => option.id === optionId))
         || (exclusive && value.includes(exclusive) && value.length > 1)) {
-        const error = new Error('Checklist vượt quá số lựa chọn hoặc có lựa chọn không hợp lệ.');
+        const error = new Error('Câu '+(item.displayNumber||item.position)+': Checklist vượt giới hạn, trùng hoặc có phương án không thể chọn cùng nhau.');
+        error.itemVersionId=item.itemVersionId;
         error.code = 'CHECKLIST_SELECTION_INVALID';
         error.httpStatus = 400;
         throw error;

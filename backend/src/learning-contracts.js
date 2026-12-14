@@ -231,10 +231,6 @@ const formBlockSchema = z.object({
       context.addIssue({code:'custom',path:['items',index,'graderType'],
         message:'Phần Khảo sát chỉ ghi nhận thông tin, không chấm điểm.'});
     }
-    if (item.layoutType === 'multiple_choice_cards' && item.interactionConfig.maxSelections !== undefined) {
-      context.addIssue({code:'custom',path:['items',index,'interactionConfig','maxSelections'],
-        message:'Khảo sát cho chọn tùy số phương án phù hợp.'});
-    }
   }
 });
 
@@ -365,15 +361,22 @@ export const formGradingKeyV1Schema = z.object({
   authoringState:z.record(uuidSchema,z.object({
     exerciseShape:z.string().max(128000).optional(),
     exerciseMaxScore:z.number().positive().max(100).optional(),
+    surveyLimit:z.number().int().min(1).max(40).optional(),
     sources:z.record(uuidSchema,z.string().max(2000)).optional(),
     answerRows:z.record(z.string().min(1).max(80),z.array(z.object({id:uuidSchema,value:z.string().max(300),touched:z.boolean().optional()}).strict()).max(40)).optional()
   }).strict()).optional(),
   importSources:z.record(uuidSchema,z.object({documentId:z.string().regex(/^[A-Za-z0-9_-]{10,120}$/u),tabId:z.string().max(200),
     sourceHash:z.string().regex(/^[a-f0-9]{64}$/u),questionKey:z.string().regex(/^[a-f0-9]{64}$/u),contentHash:z.string().regex(/^[a-f0-9]{64}$/u),sourceLabel:z.string().max(500)
   }).strict()).optional(),
+  // Teacher-only provenance. Never add this to FormDefinition or to a student's receipt.
+  selectionSources:z.record(uuidSchema,z.object({
+    version:z.literal(1),sourceHash:z.string().regex(/^[a-f0-9]{64}$/u),requestId:uuidSchema,
+    capQuote:z.string().max(1000),exclusiveQuote:z.string().max(2000),reviewRequired:z.boolean(),
+    maxSelections:z.number().int().min(1).max(40).optional(),exclusiveOptionId:z.string().min(1).max(80).optional()
+  }).strict()).optional(),
   importReviews: z.record(uuidSchema,z.object({
     sourceLabel:z.string().max(500),sourceQuote:z.string().max(20000),sourceKey:z.string().max(10000),
-    sourceHash:z.string().regex(/^[a-f0-9]{64}$/u),keyStatus:z.enum(['missing','mismatch','conflict','proposed']),
+    sourceHash:z.string().regex(/^[a-f0-9]{64}$/u),keyStatus:z.enum(['missing','mismatch','conflict','proposed','selection']),selectionReview:z.boolean().optional(),
     documentId:z.string().regex(/^[A-Za-z0-9_-]{10,120}$/u).optional(),tabId:z.string().max(200).optional(),revisionId:z.string().max(1000).optional(),
     candidates:z.array(z.string().max(2000)).max(40),messages:z.array(z.string().max(2000)).max(20),
     reviewedContent:z.string().max(30000).optional()

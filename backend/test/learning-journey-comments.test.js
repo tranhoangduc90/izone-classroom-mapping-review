@@ -42,6 +42,8 @@ test('Hành trình riêng và nhận xét: dữ liệu, quyền, phiên bản, r
    assert.equal((await service.saveSessionComment(input)).revision,1);
    await assert.rejects(()=>service.saveSessionComment({...input,noteText:'Khác'}),e=>e.code==='COMMENT_OPERATION_CONFLICT');
    const journey=await service.getStudentCourseJourney({accessToken:link.accessToken});assert.equal(journey.sessions[1].sessionComment.noteText,note.noteText);
+   assert.equal(journey.sessions[1].sessionNumber,target.sessionNumber);
+   assert.ok(!journey.sessions.some(s=>s.sessionNumber!==target.sessionNumber&&s.sessionComment));
    const detail=await service.getStudentCourseSessionDetail({accessToken:link.accessToken,sessionNumber:2});
    assert.equal(detail.definition,null);assert.equal(detail.sessionComment.noteText,note.noteText);assert.deepEqual(detail.responses,{});
    const batch=await service.getStudentSessionComments({accessToken:link.accessToken});assert.equal(batch.comments.length,1);

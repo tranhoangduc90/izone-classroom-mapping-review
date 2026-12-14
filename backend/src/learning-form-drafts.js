@@ -1,6 +1,7 @@
 // Nhận nháp của giảng viên đã đăng nhập: kiểm đúng chủ/lớp, revision và danh mục trước mọi lần ghi.
 // Key chỉ trả vào phiên của người sở hữu; mọi save/import không tạo phiếu, roster hoặc Portal job.
 import crypto from 'node:crypto';
+import {selectionWritesPaused,aiImportPaused} from './learning-authoring-policy.js';
 import {catalogVisible,assertCatalogSource,lockCatalog} from './learning-catalog-archive.js';
 import {sha256,stableStringify} from './learning-domain.js';
 import {withTransaction} from './db.js';
@@ -8,7 +9,7 @@ import {assertSharedCourse,sharedCourseCapabilities} from './learning-shared-cou
 import {lockSharedLibraryDraft} from './learning-catalog-archive.js';
 import {assertSharedLibraryCurrent} from './learning-shared-library-revisions.js';
 import {authorizeLearningClassSql,authorizeLearningJourneyPlanAssignmentSql} from './learning-sql.js';
-import {validateAuthoringPayload,copyAuthoringPayload,FormAuthoringError} from './learning-form-authoring.js';
+import {validateAuthoringPayload,copyAuthoringPayload,FormAuthoringError,hasSelectionRule} from './learning-form-authoring.js';
 import {previewFormImport} from './learning-form-import.js';
 import {createLearningFormPublishingService} from './learning-form-publishing.js';
 import {previewAiImport} from './learning-ai-import.js';
@@ -23,6 +24,48 @@ function dto(row,{includeKey=true}={}) {
     revision:Number(row.revision),status:row.status,contentHash:row.content_hash,definition:row.public_definition,
     ...(includeKey?{gradingKey:row.private_definition}:{}),approvedRevision:row.approved_revision||null,
     updatedAt:row.updated_at,assignmentId:row.published_assignment_id||null};
+}
+
+function preventNewRules(next,old){
+  if(!selectionWritesPaused())return;
+  const known=new Map((old?.public_definition?.blocks||[]).flatMap(b=>b.items.map(i=>[i.itemVersionId,i])));
+  for(const item of next.definition.blocks.flatMap(b=>b.items)){
+    if(!hasSelectionRule(item,next.gradingKey))continue;
+    const existing=known.get(item.itemVersionId);
+    if(!existing||stableStringify(existing.interactionConfig)!==stableStringify(item.interactionConfig))
+      throw error('DRAFT_SELECTION_PAUSED','Tạm dừng tạo quy tắc lựa chọn mới. Giữ lại nội dung để kiểm tra.',503);
+  }
+}
+function guardSelectionSave(row,next,selectionVersion){
+  preventNewRules(next,row);
+  const nextItems=new Map(next.definition.blocks.flatMap(b=>b.items.map(i=>[i.itemVersionId,i])));
+  const oldKey=row.private_definition||{};
+  for(const previous of row.public_definition.blocks.flatMap(b=>b.items)){
+    const id=previous.itemVersionId, current=nextItems.get(id);
+    if(!current)continue; // Removing a question deliberately is different from stripping its rule.
+    const source=oldKey.selectionSources?.[id],after=next.gradingKey.selectionSources?.[id];
+    const oldConfig=previous.interactionConfig||{};
+    const protectedSurvey=previous.layoutType==='multiple_choice_cards'&&previous.graderType==='none'
+      &&(oldConfig.maxSelections!==undefined||oldConfig.exclusiveOptionId!==undefined);
+    if(source&&(!after||stableStringify(source)!==stableStringify(after))||
+       oldKey.importReviews?.[id]?.selectionReview&&!next.gradingKey.importReviews?.[id]?.selectionReview){
+      throw error('DRAFT_SELECTION_SOURCE_CHANGED','Cần giữ bằng chứng và cảnh báo của câu đã nhập. Hãy tải lại bản đang lưu.');
+    }
+    if(!source&&!protectedSurvey)continue;
+    const config=current.interactionConfig||{};
+    if(selectionVersion!==1&&(oldConfig.maxSelections!==config.maxSelections||oldConfig.exclusiveOptionId!==config.exclusiveOptionId||
+      previous.layoutType!==current.layoutType||previous.kind!==current.kind||stableStringify(previous.options)!==stableStringify(current.options))){
+      throw error('DRAFT_SELECTION_UPGRADE','Tab này chưa hỗ trợ quy tắc chọn. Giữ nội dung đang soạn và mở lại phiếu trong tab mới.');
+    }
+  }
+}
+
+function checkImportSpace(row,targetBlockId,n=1){
+  const blocks=row.public_definition.blocks;
+  const target=targetBlockId?blocks.find(b=>b.blockId===targetBlockId):null;
+  if(targetBlockId&&!target)throw error('AI_IMPORT_TARGET','Phần đã chọn không còn trong nháp.');
+  const remaining=Math.min(100-blocks.reduce((count,b)=>count+b.items.length,0),target?40-target.items.length:100);
+  if(n>remaining)throw error('AI_IMPORT_LIMIT','Chỉ còn chỗ cho '+remaining+' câu'+(target?' trong phần này':' trên phiếu')+'. Hãy chia lại nội dung.',422);
 }
 
 function validateDraftPreview(definition,gradingKey) {
@@ -65,6 +108,7 @@ export function createLearningFormDraftService({pool,erpScheduleReader=null,port
       ||scope!=='class'&&(classId!==null||sessionNumber!==null||sourceAssignmentId!==null))
       throw error('DRAFT_SCOPE_MISMATCH','Lớp và buổi chỉ được lưu với nháp theo lớp.',400);
     const checked=validateAuthoringPayload({definition,gradingKey,allowIncomplete:true});
+    preventNewRules(checked);
     return withTransaction(pool,async client=>{
       if(scope==='izone')await assertSharedCourse(client,reviewer.email,checked.definition.courseCode);
       else if(scope==='class')await authorizeClass(client,classId,reviewer);
@@ -193,7 +237,7 @@ export function createLearningFormDraftService({pool,erpScheduleReader=null,port
       }
       return value;
     },
-    async save({id,expectedRevision,sessionNumber=null,definition,gradingKey,reviewer}) {
+    async save({id,expectedRevision,sessionNumber=null,definition,gradingKey,reviewer,selectionVersion}) {
       const checked=validateAuthoringPayload({definition,gradingKey,allowIncomplete:true});
       return withTransaction(pool,async client=>{
         const revision=await lockSharedLibraryDraft(client,id,sharedRevisionCatalog);
@@ -220,6 +264,7 @@ export function createLearningFormDraftService({pool,erpScheduleReader=null,port
           return {...dto(row),...(revision?{sharedLibraryEdit:true}:{}),missingAnswers:checked.missingAnswers,replayed:true};
         }
         if(Number(row.revision)!==expectedRevision) throw error('DRAFT_STALE','Nháp đã được lưu ở tab khác. Bản đang soạn chưa được ghi đè; hãy đối chiếu phiên bản mới.');
+        guardSelectionSave(row,checked,selectionVersion);
         const saved=await client.query(`UPDATE learning.form_draft SET public_definition=$2::jsonb,
           private_definition=$3::jsonb,content_hash=$4,session_number=$5,revision=revision+1,status='draft',
           approved_hash=NULL,approved_revision=NULL,approved_by_email=NULL,approved_at=NULL,updated_at=now()
@@ -253,11 +298,23 @@ export function createLearningFormDraftService({pool,erpScheduleReader=null,port
       const copied=copyAuthoringPayload({definition:source.rows[0].public_definition,gradingKey:source.rows[0].private_definition});
       return create({classId,sessionNumber,definition:copied.definition,gradingKey:copied.gradingKey,operationId,sourceAssignmentId:assignmentId,reviewer});
     },
-    async previewAiImport({id,text,expectedRevision,reviewer}) {
+    async previewAiImport({id,text,expectedRevision,reviewer,operationId,targetBlockId,selectionVersion}) {
       const row=await owned(pool,id,reviewer);
       if(Number(row.revision)!==expectedRevision)throw error('DRAFT_STALE','Nháp đã đổi; đối chiếu trước khi nhập AI.');
       if(row.status==='published')throw error('DRAFT_ALREADY_PUBLISHED','Tạo bản sao trước khi nhập thêm câu.');
-      const preview=await previewAiImport({text,definition:row.public_definition,gradingKey:row.private_definition});
+      checkImportSpace(row,targetBlockId);
+      if(aiImportPaused())throw error('AI_IMPORT_PAUSED','Tạm dừng tạo bài bằng AI. Hãy giữ lại nguồn và đối chiếu thủ công.',503);
+      if(operationId&&Object.values(row.private_definition.selectionSources||{}).some(s=>s.requestId===operationId))
+        throw error('AI_IMPORT_ALREADY_APPLIED','Lượt nhập này đã có trong bản lưu. Hãy mở lại nháp để kiểm tra.');
+      const preview=await previewAiImport({text,definition:row.public_definition,gradingKey:row.private_definition,
+        ...(operationId?{requestId:operationId}:{}),targetBlockId});
+      if(aiImportPaused())throw error('AI_IMPORT_PAUSED','Đã dừng nhập AI. Giữ đề để đối chiếu, chưa thêm câu nào.',503);
+      checkImportSpace(row,targetBlockId,preview.rows.length);
+      const sources=Object.values(preview.payload.gradingKey.selectionSources||{}).filter(s=>s.requestId===preview.requestId);
+      if(sources.length&&selectionVersion!==1)
+        throw error('AI_IMPORT_UPGRADE','Cần mở bộ soạn mới để kiểm quy tắc chọn. Hãy giữ đề và tải lại trang trước khi nhập.');
+      if(sources.length&&selectionWritesPaused())
+        throw error('AI_IMPORT_PAUSED','Tạm dừng thêm quy tắc lựa chọn. Giữ đề để đối chiếu trước khi nhập.',503);
       const after=await owned(pool,id,reviewer);
       if(after.revision!==row.revision||after.content_hash!==row.content_hash)throw error('DRAFT_STALE','Nháp đổi trong khi AI xử lý; chưa thêm câu, hãy xem trước lại.');
       return {...preview,baseRevision:Number(row.revision)};

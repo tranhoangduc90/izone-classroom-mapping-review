@@ -178,9 +178,13 @@ export function portalAssignmentStorageNumber(slot, reserved) {
 
 export function portalCalendar(schedule, planDates = [], booked = []) {
   const links=new Map(planDates.filter(item=>item.erpSessionId).map(item=>[item.sessionNumber,item.erpSessionId]));
+  const planned=new Map(links),historyConflicts=new Set(),commentSlots=new Map();
   const occupied=new Map();
   for(const item of booked){
     const key=Number(item.session_number);
+    // History metadata never changes a storage number, attendance binding or submission window.
+    if(planned.has(key)&&planned.get(key)!==item.portal_session_id||item.comment_conflict)historyConflicts.add(key);
+    if(item.comment_slot)commentSlots.set(key,item.comment_slot);
     if(occupied.has(key)&&occupied.get(key)!==item.portal_session_id)occupied.set(key,null);
     else if(!occupied.has(key))occupied.set(key,item.portal_session_id);
   }
@@ -191,7 +195,10 @@ export function portalCalendar(schedule, planDates = [], booked = []) {
   const distinct=new Map(schedule.sessions.map(slot=>[slot.erpSessionId,slot]));
   return {version:schedule.fingerprint,checkedAt:schedule.scheduleCheckedAt,refreshInMs:schedule.scheduleRefreshInMs,
     links:[...links].sort(([a],[b])=>a-b).map(([storageSessionNumber,id])=>({storageSessionNumber,id,
-      ...(conflicts.has(storageSessionNumber)?{reviewRequired:true}:{})})),
+      ...(conflicts.has(storageSessionNumber)?{reviewRequired:true}:{}),
+      ...(historyConflicts.has(storageSessionNumber)?{historyConflict:true}:{}),
+      ...(commentSlots.has(storageSessionNumber)?{commentSlot:commentSlots.get(storageSessionNumber)}:{})})),
+    ...(schedule.ambiguous?{ambiguous:true}:{}),
     stale:schedule.scheduleStale===true,entries:[...distinct.values()].map(slot=>({
       id:slot.erpSessionId,sessionNumber:slot.proposalEligible?slot.erpSessionNumber:null,startsAt:slot.startsAt,
       date:slot.date,status:occurrences.get(slot.erpSessionId)>1?'needs_review':
@@ -259,3 +266,25 @@ export const occupiedPortalTargetsSql = `SELECT a.session_number,target.starts_a
   LEFT JOIN learning.portal_attendance_binding binding ON binding.assignment_id=a.id
   LEFT JOIN learning.class_journey_plan plan ON plan.erp_course_class_id=a.erp_course_class_id
   WHERE a.erp_course_class_id=$1::bigint AND a.status IN ('published','closed')`;
+
+// Đếm số buổi có nhiều số lưu đã xác nhận cùng đích trong một lịch.
+// Không trả lại mã buổi, số lưu hay nội dung. Không dùng số đo này để chọn đích ghi.
+export function calendarCounts(calendar){
+  if(!calendar||!Array.isArray(calendar.links)||!Array.isArray(calendar.entries))return {};
+  if(calendar.ambiguous||calendar.stale)return {historyState:'unverified'};
+  const active=new Set(calendar.entries.filter(e=>e.status==='active'&&e.id&&e.sessionNumber>0).map(e=>String(e.id)));
+  const rows=new Map(),conflicts=new Set();
+  for(const l of calendar.links){
+    const n=l.storageSessionNumber;
+    if(!Number.isInteger(n)||n<1)continue;
+    if(l.reviewRequired||l.historyConflict||rows.has(n))conflicts.add(n);
+    rows.set(n,String(l.id));
+  }
+  const seen=new Set(),repeated=new Set();
+  for(const [number,id] of rows){
+    if(conflicts.has(number)||!active.has(id))continue;
+    if(seen.has(id))repeated.add(id);
+    seen.add(id);
+  }
+  return {historyState:'observed',linkedHistoryGroups:repeated.size,historyConflicts:conflicts.size};
+}
