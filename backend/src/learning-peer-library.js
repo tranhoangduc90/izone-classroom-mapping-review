@@ -101,19 +101,20 @@ export function createLearningPeerLibrary({pool,allowedEmails=process.env.LEARNI
       const plain=fold(converted);
       const {rows:[result]}=await pool.query(catalog+`,
         normalized AS (SELECT scoped.*,labels.stripped_title FROM scoped
-          CROSS JOIN LATERAL (SELECT translate(lower(normalize(public_definition->>'title')),$3,$4) AS stripped_title) labels),
+          CROSS JOIN LATERAL (SELECT regexp_replace(translate(lower(normalize(public_definition->>'title')),$3,$4),'[[:space:]]+',' ','g') AS stripped_title) labels),
         filtered AS (SELECT * FROM normalized WHERE ($1::text IS NULL OR owner_id=$1)
           AND strpos(stripped_title,$2)>0),
         paged AS (SELECT * FROM filtered WHERE ($5::text IS NULL OR course=$5)
           ORDER BY updated_at DESC,id DESC,kind LIMIT $7 OFFSET $6)
         SELECT (SELECT count(*)::integer FROM filtered) AS total,
+          (SELECT count(*)::integer FROM scoped) AS available,
           (SELECT count(*)::integer FROM filtered WHERE course='56') AS k56,
           (SELECT count(*)::integer FROM filtered WHERE course='67') AS k67,
           (SELECT coalesce(jsonb_agg(to_jsonb(people) ORDER BY people.name,people.id),'[]'::jsonb)
            FROM (SELECT DISTINCT owner_id AS id,owner_name AS name FROM scoped) people) AS teachers,
           (SELECT coalesce(jsonb_agg(to_jsonb(paged)-'private_definition' ORDER BY updated_at DESC,id DESC,kind),'[]'::jsonb) FROM paged) AS entries`,
-        [ownerId,fold(query),converted,plain,courseCode,offset,limit+1]);
-      return {entries:result.entries.slice(0,limit).map(metadata),teachers:result.teachers,
+        [ownerId,fold(query.trim().replace(/\s+/gu,' ')),converted,plain,courseCode,offset,limit+1]);
+      return {entries:result.entries.slice(0,limit).map(metadata),teachers:result.teachers,available:result.available,
         counts:{all:result.total,'56':result.k56,'67':result.k67},
         nextOffset:result.entries.length>limit?offset+limit:null};
     },

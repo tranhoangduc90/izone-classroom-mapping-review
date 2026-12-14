@@ -1,6 +1,7 @@
 // Nhận CSV hoặc văn bản phân cột tab, giữ nguyên Unicode/nháy/phẩy/xuống dòng trong ô.
 // Trả bản xem trước cùng lỗi có số dòng; không ghi DB, bỏ dòng lỗi hoặc phát hành phiếu.
 import crypto from 'node:crypto';
+import {readSelectionRules,tagSelectionSource} from './learning-selection-rules.js';
 import {AUTHORING_TYPES,FormAuthoringError,validateAuthoringPayload} from './learning-form-authoring.js';
 const columns=new Set(['type','prompt','checkpoint','block_title','options','answer','required','config',
   'display_number','skill','alias','depends_on','when','graded']);
@@ -60,6 +61,7 @@ export function previewFormImport(raw,{definition:baseDefinition,gradingKey:base
     return {rows:[],errors:[{line:1,message:'Tiêu đề thiếu prompt, trùng cột hoặc có cột chưa hỗ trợ.'}],payload:null};
   }
   const items=[],rows=[],aliases=new Map(),blocks=new Map();
+  let requestId;
   const definition=baseDefinition?structuredClone(baseDefinition):{schemaVersion:'FormDefinitionV1',formVersionId:uuid(),
     title:'Phiếu nhập từ văn bản',kind:'mixed',answerReleasePolicy:'hidden',blocks:[]};
   const gradingKey=baseKey?structuredClone(baseKey):{schemaVersion:'FormGradingKeyV1',formVersionId:definition.formVersionId,graderVersion:1,items:{},groups:{}};
@@ -94,6 +96,27 @@ export function previewFormImport(raw,{definition:baseDefinition,gradingKey:base
           else if(config.sentenceLines) config.responseCount=config.sentenceLines.reduce((n,row)=>n+row.parts.length-1,0);
           else throw new Error('Gapfill cần sentenceLines hoặc beforeText + afterText trong config.');
         } else if(config.sentenceLines) throw new Error('Chọn gapfill cho các ô nằm trong câu.');
+      } else if(type==='multi') {
+        item.interactionType='multi_choice_group';item.layoutType='multiple_choice_cards';item.pedagogicalTypeCode='multiple_choice';
+        item.kind=boolean(value.graded||'',Boolean(value.answer))?'exercise':'survey';
+        if(item.kind==='exercise'){
+          const ids=(value.answer||'').split(/\s*[,;/|]\s*/u).map(id=>id.trim()).filter(Boolean);
+          item.graderType='exact_option_set';item.maxScore=1;
+          config.maxSelections??=ids.length||options.length;
+          if(ids.length)gradingKey.items[item.itemVersionId]={graderType:item.graderType,expectedOptionIds:ids};
+        }else{
+          if(value.answer)throw new Error('Không dùng đáp án chấm cho khảo sát.');
+          const rules=readSelectionRules(item.prompt,options);
+          for(const [field,expected] of Object.entries(rules.config)){
+            if(config[field]!==undefined&&config[field]!==expected)rules.issues.push('Lời dẫn và cấu hình lựa chọn chưa khớp nhau.');
+            else config[field]=expected;
+          }
+          if(rules.issues.length||Object.keys(rules.config).length){
+            requestId??=crypto.randomUUID();
+            tagSelectionSource(item,gradingKey,rules,{requestId,sourceHash:crypto.createHash('sha256').update(raw).digest('hex'),
+              sourceQuote:item.prompt,index:record.line-2,origin:'CSV'});
+          }
+        }
       } else if(type==='speaking_checklist') {
         item.interactionType='multi_choice_group';item.layoutType='speaking_issue_checklist';item.pedagogicalTypeCode='speaking_reflection';
         config.maxSelections??=Math.min(2,options.length);
@@ -103,10 +126,10 @@ export function previewFormImport(raw,{definition:baseDefinition,gradingKey:base
         const parent=aliases.get(value.depends_on);
         if(!parent) throw new Error('depends_on cần alias của câu lựa chọn đứng trước.');
         item.required=false;config.visibleWhenItemVersionId=parent.itemVersionId;config.visibleWhenValue=value.when;
-        config.requiredWhenVisible=true;item.interactionType=parent.layoutType==='speaking_issue_checklist'?'long_text':'short_text';
+        config.requiredWhenVisible=true;item.interactionType=parent.interactionType==='multi_choice_group'?'long_text':'short_text';
         item.layoutType=item.interactionType==='long_text'?'inline_option_text':'conditional_other_text';
       }
-      if(!['mcq','dropdown'].includes(type)&&(value.answer||value.graded)) throw new Error('Các dạng này chưa chấm tự động; bỏ answer/graded.');
+      if(!['mcq','dropdown','multi'].includes(type)&&(value.answer||value.graded)) throw new Error('Các dạng này chưa chấm tự động; bỏ answer/graded.');
       if(value.alias) {
         if(aliases.has(value.alias)) throw new Error('alias bị trùng.');
         aliases.set(value.alias,item);
@@ -115,6 +138,7 @@ export function previewFormImport(raw,{definition:baseDefinition,gradingKey:base
       // Giữ đúng thứ tự dòng nhập; hai đoạn cùng tên nhưng cách nhau không được gom rồi đảo câu phụ thuộc.
       if(key!==lastBlockKey){currentBlock={blockId:uuid(),checkpoint,title:blockTitle,instructions:'',items:[]};blocks.set(currentBlock.blockId,currentBlock);lastBlockKey=key;}
       currentBlock.items.push(item);items.push(item);rows.push({line:record.line,type,prompt:item.prompt,checkpoint,
+        ...(gradingKey.importReviews?.[item.itemVersionId]||{}),
         optionCount:options.length,required:item.required,slotCount:config.responseCount||1,graderType:item.graderType});
     } catch(error) {errors.push({line:record.line,message:error.message});}
   }
@@ -124,7 +148,7 @@ export function previewFormImport(raw,{definition:baseDefinition,gradingKey:base
   try {
     // Nội dung mới nhập phải hợp lệ; phần nháp cũ còn trống vẫn được giữ để giảng viên viết tiếp.
     const addedIds=new Set(items.map(item=>item.itemVersionId)),addedKey=structuredClone(gradingKey);
-    for(const name of ['items','referenceAnswers','referenceAnswersBySlot','authoringState','savedExerciseKeys','explanations','importReviews','importSources'])if(addedKey[name])addedKey[name]=Object.fromEntries(Object.entries(addedKey[name]).filter(([id])=>addedIds.has(id)));
+    for(const name of ['items','referenceAnswers','referenceAnswersBySlot','authoringState','savedExerciseKeys','explanations','importReviews','importSources','selectionSources'])if(addedKey[name])addedKey[name]=Object.fromEntries(Object.entries(addedKey[name]).filter(([id])=>addedIds.has(id)));
     validateAuthoringPayload({definition:{...definition,title:definition.title||'Kiểm nội dung nhập',blocks:[...blocks.values()]},gradingKey:addedKey});
     const checked=validateAuthoringPayload({definition,gradingKey,allowIncomplete:true});
     return {rows,errors,payload:{definition:checked.definition,gradingKey:checked.gradingKey},

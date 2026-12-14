@@ -1,0 +1,12 @@
+--- a/src/learning-routes.js
++++ b/src/learning-routes.js
+@@ -752,3 +752,9 @@
+   router.use((error, _req, res, next) => {
++    if(error?.code==='CHECKLIST_SELECTION_INVALID'&&error.httpStatus===400){
++      try{console.info(JSON.stringify({type:'progress_log_selection_rejected',surface:'demo',schemaVersion:1,
++        operation:_req.path.endsWith('/draft')?'draft':_req.path.includes('/checkpoints/')?'part':'final',
++        serverOccurredAt:new Date().toISOString()}));}catch{}
++      return res.status(400).json({ok:false,error:error.code,message:error.message,itemVersionId:error.itemVersionId});
++    }
+     if (!(error instanceof LearningError) && !(error instanceof FormAuthoringError)) return next(error);
+     return res.status(error.httpStatus).json({ ok: false, error: error.code, message: error.message,

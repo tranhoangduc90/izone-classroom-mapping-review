@@ -1,0 +1,115 @@
+--- a/src/learning-docs-import.js
++++ b/src/learning-docs-import.js
+@@ -1,8 +1,9 @@
+ // Đọc cấu trúc Docs thành đề xuất riêng cho GV. Không suy đáp án, không ghi Google hoặc phát phiếu.
+ // Nguồn, key đề xuất và cảnh báo ở nhánh private; nội dung học viên chỉ có câu/ô trả lời.
+-import {createHash} from 'node:crypto';
++import {createHash,randomUUID} from 'node:crypto';
++import {readSelectionRules,tagSelectionSource,hasSelectionHint} from './learning-selection-rules.js';
+ import {createDirectDocsReader,loadDocsReadCredentials} from './speaking-docs-read.js';
+ import {previewFormImport} from './learning-form-import.js';
+-import {FormAuthoringError} from './learning-form-authoring.js';
++import {FormAuthoringError,validateAuthoringPayload} from './learning-form-authoring.js';
+ import {sourceText,paragraphs,inlineKey,matchesKey,hasHighlight,optionsFor,keyEvidence,gapLine,gapEvidence,tableShape} from './learning-docs-shapes.js';
+ import {lessonHeading,headingKey,questionOrigin} from './learning-docs-identity.js';
+@@ -12,5 +13,5 @@
+ const questionPattern=/^Câu\s*(\d+)(?:\s*\([^)]*\))?\s*[:.]/iu;
+ const partPattern=/^Phần\s*(\d+)/iu;
+-const subjective=/em thấy|em cảm|cảm thấy|em nhận|tự đánh giá|partner|hữu ích|cần luyện thêm|cần ưu tiên cải thiện|mình cần|khiến em gặp|khó khăn nhất|em muốn|chia sẻ/iu;
++const subjective=/em (?:gặp khó khăn|thích|cần luyện|cần ôn|đã làm hoạt động)|khảo sát|em thấy|em cảm|cảm thấy|em nhận|tự đánh giá|partner|hữu ích|cần luyện thêm|cần ưu tiên cải thiện|mình cần|khiến em gặp|khó khăn nhất|em muốn|chia sẻ/iu;
+ const writingArea=text=>/^[\s✎.…_]+$/u.test(text)&&/[.…_]{5}/u.test(text);
+ const csv=value=>'"'+String(value??'').replaceAll('"','""')+'"';
+@@ -118,8 +119,8 @@
+ }
+ function previewDocsGroups(snapshot,groups,{definition,gradingKey,targetBlockId}={}){
+-  const records=[],reviews=[],warnings=[];
++  const records=[],reviews=[],warnings=[],selections=new Map();
+   const add=(q,type,prompt,options=[],config={},evidence=null,condition={})=>{
+     const line=records.length+2,sourceLabel=`${snapshot.lessonLabel?snapshot.lessonLabel+' · ':''}${q.section}${q.skill?' · '+q.skill:''} · Câu ${q.number}`;
+-    records.push([type,prompt,'1',q.section,JSON.stringify(options.map(({id,label})=>({id,label}))),JSON.stringify(config),q.skill,
++    records.push([type,prompt,'1',q.section,JSON.stringify(options.map(({id,label})=>({id,label}))),JSON.stringify(config),q.skill||(type==='multi'?'general':''),
+       ['mcq','dropdown'].includes(type)?'true':'',q.number,condition.alias||'',condition.dependsOn||'',condition.when||''].map(csv).join(','));
+     reviews.push({line,sourceLabel,documentId:snapshot.documentId,tabId:snapshot.tabId,revisionId:snapshot.revisionId,
+@@ -145,12 +146,16 @@
+     if(options.length>=2){
+       if(survey){
+-        const exclusive=options.find(o=>/chưa.*(?:vấn đề|khó khăn)|không.*(?:vấn đề|khó khăn)|đã khá tự tin/iu.test(o.label));
+-        const count=q.stem.match(/chọn\s*(?:tối đa\s*)?(\d+|hai|ba)/iu)?.[1];
+-        const maxSelections=count?({hai:2,ba:3}[count.toLowerCase()]||Number(count)):/chọn nhiều|tất cả.*phù hợp/iu.test(q.stem)?options.length:1;
+-        if(maxSelections<1||maxSelections>options.length){hold(q,'Giới hạn chọn không khớp số lựa chọn nguồn.');continue;}
++        // Đọc cả lời dặn phía sau danh sách, không suy loại trừ từ nội dung của đáp án cuối.
++        const rules=readSelectionRules(all,options);
++        if(options.some((o,i)=>o.id!==String.fromCharCode(65+i)))rules.issues.push('Thứ tự ký hiệu phương án cần đối chiếu với nguồn.');
++        const multiple=rules.multi||hasSelectionHint(all);
+         const alias='source-'+records.length,staleKey=[...keyMatches.map(k=>k.lines.join('\n')),...q.body.filter(b=>inlineKey(b.text)).map(sourceText)];
+         const evidence=staleKey.length?{status:'mismatch',candidates:[],sourceKey:staleKey.join('\n'),
+           messages:['KEY GẮN VÀO CÂU TỰ ĐÁNH GIÁ: cần giảng viên kiểm số câu/phạm vi key. Không có đáp án đúng cho cảm nhận cá nhân.']}:null;
+-        add(q,'speaking_checklist',q.stem,options,{maxSelections,...(exclusive?{exclusiveOptionId:exclusive.id}:{})},evidence,{alias});
++        if(multiple){
++          const extra=q.body.filter(b=>!b.table&&!inlineKey(b.text)&&!options.some(o=>o.block===b)&&hasSelectionHint(b.text)).map(sourceText);
++          selections.set(records.length,rules);
++          add(q,'multi',[q.stem,...extra].join('\n'),options,rules.config,evidence,{alias});
++        }else add(q,'speaking_checklist',q.stem,options,{maxSelections:1},evidence,{alias});
+         const other=options.find(o=>/khác/iu.test(o.label));
+         if(other)add(q,'conditional_explanation','Khác — em hãy nêu rõ:',[],{showOnlyWhenSelected:true},null,{dependsOn:alias,when:other.id});
+@@ -219,10 +224,28 @@
+       sourceLabel:review.sourceLabel,sourceQuote:review.sourceQuote,sourceKey:review.sourceKey,keyStatus:review.keyStatus,
+       candidates:review.candidates,messages:review.messages,sourceHash:snapshot.sourceHash,
+-      documentId:snapshot.documentId,tabId:snapshot.tabId,revisionId:snapshot.revisionId};});
++      documentId:snapshot.documentId,tabId:snapshot.tabId,revisionId:snapshot.revisionId};
++      const rules=selections.get(index);
++      if(rules&&added[index]){
++        const id=added[index].itemVersionId;
++        tagSelectionSource(added[index],key,rules,{requestId:randomUUID(),sourceHash:snapshot.sourceHash,sourceQuote:review.sourceQuote,index,origin:'Docs'});
++        if(key.importReviews[id]){
++          Object.assign(key.importReviews[id],{sourceLabel:review.sourceLabel,documentId:snapshot.documentId,
++            tabId:snapshot.tabId,revisionId:snapshot.revisionId});
++          Object.assign(review,key.importReviews[id]);
++          warnings.push(...rules.issues.map(message=>review.sourceLabel+' · '+message));
++        }
++      }
++    });
+     if(targetBlockId){const target=preview.payload.definition.blocks.find(b=>b.blockId===targetBlockId);if(!target)throw fail('DOC_IMPORT_TARGET','Phần nhận câu đã thay đổi. Mở lại từ đúng phần.');
+       const ids=new Set(added.map(i=>i.itemVersionId));for(const b of preview.payload.definition.blocks)b.items=b.items.filter(i=>!ids.has(i.itemVersionId));
++      if(target.items.length+added.length>40)throw fail('DOC_IMPORT_LIMIT','Phần này chỉ còn chỗ cho '+(40-target.items.length)+' câu. Hãy chia lại tài liệu.');
+       target.items.push(...added);const existingBlocks=new Set((definition?.blocks||[]).map(b=>b.blockId));
+       preview.payload.definition.blocks=preview.payload.definition.blocks.filter(b=>existingBlocks.has(b.blockId)||b.items.length);
+       preview.payload.definition.blocks.flatMap(b=>b.items).forEach((item,index)=>{item.position=index+1;});}
++  }
++  if(preview.payload){
++    const checked=validateAuthoringPayload({...preview.payload,allowIncomplete:true});
++    preview.contentHash=checked.contentHash;
++    preview.payload={definition:checked.definition,gradingKey:checked.gradingKey};
+   }
+   for(const [i,review]of reviews.entries())if(preview.rows[i])Object.assign(preview.rows[i],{...review,itemVersionId:added[i]?.itemVersionId});
+--- a/src/learning-docs-batch.js
++++ b/src/learning-docs-batch.js
+@@ -8,5 +8,6 @@
++import {selectionWritesPaused} from './learning-authoring-policy.js';
+ const fail=(code,message,status=409)=>new FormAuthoringError(code,message,[],status);
+ const clone=value=>structuredClone(value);
+-const fields=['items','referenceAnswers','explanations','importReviews','importSources'];
++const fields=['items','referenceAnswers','explanations','importReviews','importSources','selectionSources'];
+ function unique(values,name,max=100){
+  if(!Array.isArray(values)||!values.length||values.length>max||new Set(values).size!==values.length)throw fail('DOC_BATCH_SELECTION','Chọn '+name+' hợp lệ, không trùng ID.');
+@@ -136,5 +137,5 @@
+      alreadyImportedQuestions:results.filter(r=>r.status==='already_imported').length,duplicateSourceQuestions:results.filter(r=>r.status==='duplicate_source').length,
+      sourceKeyWarnings:[...catalogs.values()].reduce((n,c)=>n+c.warnings.length,0),
+-     keyProblems:results.reduce((n,r)=>n+r.reviews.filter(v=>['missing','mismatch','conflict'].includes(v.keyStatus)).length,0)};
++     keyProblems:results.reduce((n,r)=>n+r.reviews.filter(v=>['missing','mismatch','conflict','selection'].includes(v.keyStatus)).length,0)};
+     const plan={planId:randomUUID(),requestHash,baseRevision:Number(draft.revision),baseHash:draft.content_hash,catalogRevision:Number(s.catalog_revision),targetBlockId:s.target_block_id,
+      versions,results,stats,manualRegions:[...catalogs.values()].flatMap(c=>docsCatalogSummary(c).manualRegions),warnings:[...catalogs.values()].flatMap(c=>c.warnings)};
+@@ -176,4 +177,6 @@
+     if(position>100||definition.blocks.length>20)throw fail('DOC_BATCH_CAPACITY','Nháp vượt 100 trường nhập hoặc 20 phần. Chọn ít câu hơn; chưa thêm một phần lô.');
+     definition.blocks.flatMap(b=>b.items).forEach((item,index)=>{item.position=index+1;});
++    if(selectionWritesPaused()&&added.some(id=>gradingKey.selectionSources?.[id]))
++      throw fail('DOC_IMPORT_PAUSED','Tạm dừng thêm khảo sát có quy tắc chọn. Hãy giữ tài liệu để đối chiếu.',503);
+     const checked=validateAuthoringPayload({definition,gradingKey,allowIncomplete:true});
+     const saved=await client.query(`UPDATE learning.form_draft SET public_definition=$2::jsonb,private_definition=$3::jsonb,content_hash=$4,
+@@ -185,5 +188,5 @@
+     const receipt={planId,operationId,appliedQuestions:questionIds.length,addedItemIds:added,revision:Number(readback.revision),excludedByTeacher:available.size-questionIds.length,
+      needsReviewQuestions:plan.stats.needsReviewQuestions,incompleteDocuments:plan.stats.incompleteDocuments,manualRegions:plan.manualRegions.length,sourceKeyWarnings:plan.stats.sourceKeyWarnings||0,
+-     keyProblems:plan.results.filter(r=>selected.has(r.questionId)).reduce((n,r)=>n+r.reviews.filter(v=>['missing','mismatch','conflict'].includes(v.keyStatus)).length,0)};
++     keyProblems:plan.results.filter(r=>selected.has(r.questionId)).reduce((n,r)=>n+r.reviews.filter(v=>['missing','mismatch','conflict','selection'].includes(v.keyStatus)).length,0)};
+     await client.query(`INSERT INTO learning.form_docs_import_receipt(operation_id,session_id,draft_id,request_hash,result) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5::jsonb);`,
+      [operationId,sessionId,id,requestHash,JSON.stringify(receipt)]);

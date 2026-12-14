@@ -49,6 +49,8 @@ test('cùng ID dời ngày/giờ: giữ attempt/nháp/đích, Journey và kế h
   assert.deepEqual((await f.pool.query('SELECT * FROM learning.attendance_record')).rows,attendance);
   const journey=await f.service.getStudentCourseJourney({publicToken:f.published.publicToken,studentRef:student.studentRef,identityConfirmed:true});
   const lesson=journey.sessions.find(s=>s.sessionNumber===3);assert.equal(lesson.erpSessionId,'45');assert.equal(lesson.sessionDate,'2026-10-19');assert.equal(lesson.sessionStartTime,'19:00:00');assert.equal(lesson.scheduleStatus,'connected');
+  assert.equal(journey.sessions.filter(s=>s.sessionNumber===3).length,1);
+  assert.equal((await f.pool.query('SELECT count(*)::int n FROM learning.attempt')).rows[0].n,1);
   const plan=await f.service.getTeacherJourneyPlan({classId:'2139',reviewer});assert.equal(plan.sessionDates[0].date,'2026-10-19');assert.equal(plan.sessionDates[0].erpSessionId,'45');
  }finally{await f.close();}
 });

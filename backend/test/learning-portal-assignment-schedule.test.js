@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { applyPortalSubmissionWindow } from '../src/learning-portal-window.js';
 import { canRefreshBoundSchedule } from '../src/learning-schedule-identity.js';
-import { createPortalAssignmentScheduleReader, assignmentPortalSchedule, portalAssignmentTargets } from '../src/learning-portal-assignment-schedule.js';
+import { createPortalAssignmentScheduleReader, assignmentPortalSchedule, portalAssignmentTargets, projectPortalJourney } from '../src/learning-portal-assignment-schedule.js';
 
 const tokenUrl = 'https://accounts.izone.edu.vn/realms/izone/protocol/openid-connect/token';
 const scheduleUrl = id => `https://gateway.izone.edu.vn/portal/v1/course-classes/${id}/class-sessions`;
@@ -143,4 +143,39 @@ test('Portal holiday has no ordinal and keeps the next teaching session writable
     { targetSessionId: '203', scheduleFingerprint: schedule.attendanceFingerprint }), true);
   assert.equal(canRefreshBoundSchedule({ targetSessionId: '202', scheduleFingerprint: schedule.attendanceFingerprint },
     { targetSessionId: '202', scheduleFingerprint: schedule.attendanceFingerprint }), false);
+});
+
+test('Lịch sử nhiều số lưu chỉ đánh dấu liên kết, giữ nguyên phiếu, lịch nghỉ và khóa thao tác',()=>{
+ const view={totalSessions:3,sessions:[2,6,7,96,98,100].map(sessionNumber=>({sessionNumber,assignmentId:sessionNumber===2?'saved':null}))};
+ const slot=(id,num,day,statusCode=1)=>({erpSessionId:id,erpSessionNumber:num,startsAt:day+' 18:30:00',date:day,proposalEligible:statusCode===1,statusCode});
+ const schedule={sessions:[slot('12',2,'2026-09-17'),slot('16',null,'2026-10-01',2),slot('17',6,'2026-10-05'),slot('18',7,'2026-10-08')]};
+ const plan=[{sessionNumber:2,erpSessionId:'12'},{sessionNumber:6,erpSessionId:'16'},{sessionNumber:7,erpSessionId:'17'}];
+ const rows=[{session_number:100,portal_session_id:'12',comment_slot:'preview'},
+   {session_number:96,portal_session_id:'18',comment_slot:'saved'},
+   {session_number:6,portal_session_id:'17'},{session_number:98,portal_session_id:'12',portal_target_conflict:true}];
+ const run=s=>projectPortalJourney(view,s,plan,rows,'2026-10-09');
+ const result=run(schedule),links=new Map(result.portalSchedule.links.map(link=>[link.storageSessionNumber,link]));
+ assert.deepEqual(result.sessions.map(s=>s.sessionNumber),view.sessions.map(s=>s.sessionNumber));
+ assert.equal(result.sessions[0].assignmentId,'saved');assert.equal(result.totalSessions,3);
+ assert.equal(links.get(100).id,links.get(2).id);assert.equal(links.get(100).commentSlot,'preview');
+ assert.equal(links.get(6).historyConflict,true);assert.equal(links.get(7).historyConflict,undefined);
+ assert.equal(links.get(96).id,'18');assert.equal(links.get(96).commentSlot,'saved');
+ assert.equal(links.get(98).reviewRequired,true);assert.equal(result.sessions[4].scheduleStatus,'needs_review');
+ assert.equal(result.portalSchedule.entries.find(s=>s.id==='16').status,'cancelled');
+ assert.equal(run({...schedule,scheduleStale:true}).sessions[0].scheduleStatus,'temporarily_unavailable');
+ assert.equal(run({...schedule,ambiguous:true}).portalSchedule.ambiguous,true);
+ assert.equal(view.sessions[0].portalSessionNumber,undefined);
+});
+
+test('Đếm nhóm trùng theo lớp và mã Portal, tách các đích mâu thuẫn và lịch cũ',async()=>{
+ const {calendarCounts}=await import('../src/learning-portal-assignment-schedule.js');
+ const entries=[{id:'p',status:'active',sessionNumber:2},{id:'q',status:'cancelled',sessionNumber:3}];
+ const links=[2,100,101].map(storageSessionNumber=>({id:'p',storageSessionNumber}));
+ links.push({id:'q',storageSessionNumber:96},{id:'q',storageSessionNumber:4});
+ assert.deepEqual(calendarCounts({entries,links}),{historyState:'observed',linkedHistoryGroups:1,historyConflicts:0});
+ assert.deepEqual(calendarCounts({entries,links,stale:true}),{historyState:'unverified'});
+ assert.deepEqual(calendarCounts({entries,links,ambiguous:true}),{historyState:'unverified'});
+ links[1].historyConflict=true;links[2].reviewRequired=true;
+ assert.deepEqual(calendarCounts({entries,links}),{historyState:'observed',linkedHistoryGroups:0,historyConflicts:2});
+ assert.deepEqual(calendarCounts(null),{});
 });

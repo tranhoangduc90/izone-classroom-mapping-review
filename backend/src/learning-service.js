@@ -48,6 +48,7 @@ import {
   fetchLearningTeacherLiveDraftsSql,
   fetchLearningTeacherLiveDraftDeltaSql,
   fetchPublicLearningAssignmentSql,
+  fetchPublicLearningAssignmentSnapshotSql,
   fetchPublishedLearningDefinitionSql,
   fetchLearningJourneyContextSql,
   fetchLearningJourneyPlanSql,
@@ -282,7 +283,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
   testResultReader = null, portalTestReader = null, portalAssignmentReader = null, journeyCommentsEnabled = false, progressLinkCipher = null,
   portalFirstForClass=()=>false,portalWindowForClass=()=>false,refreshClassRoster=null,journeyJitOff = true, publicDefinitionCacheBytes = 16 * 1024 * 1024,
   checkpointAnalyticsClassIds = [], draftAnalyticsClassIds = [], logger = null,
-  commentPortalSessionForClass = () => false }) {
+  publicWindowSnapshot = false, commentPortalSessionForClass = () => false }) {
   if (!pool) throw new Error('Learning service cần database pool riêng.');
   const comments=journeyCommentsEnabled?createJourneyCommentService({
     pool,ErrorType:LearningError,cipher:progressLinkCipher,commentPortalSessionForClass,
@@ -362,10 +363,18 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         :{...view,portalTestCoverage:response.coverage,students:view.students.map(s=>({...s,externalTests:[...(s.externalTests||[]),...(byStudent.get(s.studentRef)||[])]}))};
     }catch{return studentRef?{...view,coverage:{...view.coverage,portalTests:'temporarily_unavailable'}}:{...view,portalTestCoverage:'temporarily_unavailable'};}
   }
-  async function attachComments(view,classId,studentRef=null) {
+  async function attachComments(view,classId,studentRef=null,reviewer=null) {
     if(!comments) return view;
     view={...view,journeyCommentsEnabled:true};
-    const notes=await comments.readComments(classId,studentRef,{visibleOnly:!!studentRef});
+    const [notes,drafts]=await Promise.all([
+      comments.readComments(classId,studentRef,{visibleOnly:!!studentRef}),
+      !studentRef&&reviewer?.email&&view.portalSchedule
+        ?pool.query(`SELECT student_ref::text,session_number FROM learning.teacher_session_comment_draft
+            WHERE teacher_email=$1 AND erp_course_class_id=$2::bigint AND note_text IS NOT NULL`,
+            [reviewer.email.trim().toLowerCase(),classId])
+        :null
+    ]);
+    const ownDrafts=new Set((drafts?.rows||[]).map(row=>row.student_ref+':'+row.session_number));
     const commentStorageConflicts=new Set(view.commentStorageConflicts);
     delete view.commentStorageConflicts;
     const byKey=new Map(notes.filter(note=>!commentStorageConflicts.has(note.sessionNumber))
@@ -373,7 +382,8 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     if(view.sessions && studentRef) return {...view,sessions:view.sessions.map(session=>({...session,
       sessionComment:byKey.get(studentRef+':'+session.sessionNumber)||null}))};
     return {...view,students:view.students.map(student=>({...student,
-      ...(student.cells?{cells:student.cells.map(cell=>({...cell,sessionComment:byKey.get(student.studentRef+':'+cell.sessionNumber)||null}))}
+      ...(student.cells?{cells:student.cells.map(cell=>({...cell,
+          ...(ownDrafts.has(student.studentRef+':'+cell.sessionNumber)?{hasOwnDraft:true}:{}),sessionComment:byKey.get(student.studentRef+':'+cell.sessionNumber)||null}))}
         :{sessionComment:byKey.get(student.studentRef+':'+view.sessionNumber)||null})}))};
   }
 
@@ -398,15 +408,15 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
   }
 
   async function resolvePortalWindow(database,assignmentId,classId,window,{
-    forDisplay=false,fresh=false,portalWindowKnown=false,timing
+    forDisplay=false,fresh=false,portalWindowKnown=false,timing,displayRow
   }={}){
     if(!portalAssignmentReader||(!portalWindowKnown&&!await portalWindowForClass(classId,timing)))return window;
-    const {rows:[row]}=await measureJourney(timing,'portalBindingMs',()=>database.query(`SELECT a.session_number,p.session_dates,
+    const row=forDisplay&&displayRow?displayRow:(await measureJourney(timing,'portalBindingMs',()=>database.query(`SELECT a.session_number,p.session_dates,
       target.portal_session_id::text AS pinned_id,binding.target_session_id::text AS binding_id,binding.review_required
       FROM learning.form_assignment a
       LEFT JOIN learning.form_assignment_portal_target target ON target.assignment_id=a.id
       LEFT JOIN learning.portal_attendance_binding binding ON binding.assignment_id=a.id
-      LEFT JOIN learning.class_journey_plan p ON p.erp_course_class_id=a.erp_course_class_id WHERE a.id=$1::uuid`,[assignmentId]));
+      LEFT JOIN learning.class_journey_plan p ON p.erp_course_class_id=a.erp_course_class_id WHERE a.id=$1::uuid`,[assignmentId]))).rows[0];
     const portalId=row?.pinned_id||row?.binding_id||normalizeJourneySessionDates(row?.session_dates)
       .find(item=>item.sessionNumber===Number(row?.session_number))?.erpSessionId;
     if(!portalId)return window;
@@ -501,6 +511,17 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     })),{portalFirst:true});
   }
 
+  function historyTargets(booked,bindings,preview){
+    const occupied=new Map(booked.map(row=>[Number(row.session_number),row.portal_session_id]));
+    const saved=new Map(bindings.map(row=>[Number(row.session_number),row.portal_session_id]));
+    return [
+      ...booked.map(row=>saved.has(Number(row.session_number))&&saved.get(Number(row.session_number))!==row.portal_session_id
+        ?{...row,comment_conflict:true}:row),
+      ...bindings.filter(row=>!occupied.has(Number(row.session_number))).map(row=>({...row,comment_slot:'saved'})),
+      ...preview.filter(row=>!occupied.has(Number(row.session_number))).map(row=>({...row,comment_slot:'preview'}))
+    ];
+  }
+
   async function readPortalCalendar(classId,timing,{includeUnassigned=false}={}) {
     if(!await portalFirstForClass(classId))return null;
     try {
@@ -510,14 +531,13 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       const preview=includeUnassigned&&comments&&await commentPortalSessionForClass(classId)
         ?previewUnassignedCommentSessions(schedule,(await pool.query(reservedPortalStorageNumbersSql,[classId])).rows,bindings)
         :[];
-      const numbers=new Set(booked.rows.map(row=>Number(row.session_number)));
-      const rows=[...booked.rows,...[...bindings,...preview].filter(binding=>!numbers.has(Number(binding.session_number)))];
+      const rows=historyTargets(booked.rows,bindings,preview);
       return portalCalendar(schedule,normalizeJourneySessionDates(plan.rows[0]?.session_dates),rows);
     }
     catch { throw new LearningError('ERP_SCHEDULE_UNAVAILABLE','Tạm thời chưa đọc được lịch Portal.',503); }
   }
 
-  async function currentPublicWindow(assignment,verifyPortalSchedule,timing){
+  async function currentPublicWindow(assignment,verifyPortalSchedule,timing,displayRow){
     if(timing){
       timing.classId=assignment.class.id;
       timing.portalScheduleVerification=verifyPortalSchedule===true;
@@ -525,7 +545,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     if(await measureJourney(timing,'classMetadataMs',()=>portalWindowForClass(assignment.class.id,timing))){
       return {...assignment,submissionWindow:await resolvePortalWindow(pool,assignment.assignmentId,
         assignment.class.id,assignment.submissionWindow,{
-          forDisplay:true, fresh:verifyPortalSchedule, portalWindowKnown:true, timing
+          forDisplay:true, fresh:verifyPortalSchedule, portalWindowKnown:true, timing, displayRow
         })};
     }
     return verifyPortalSchedule?verifyPortalOpen(assignment,timing):assignment;
@@ -574,11 +594,26 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         const preview=view.students&&comments&&await commentPortalSessionForClass(classId)
           ?previewUnassignedCommentSessions(schedule,(await pool.query(reservedPortalStorageNumbersSql,[classId])).rows,bindings)
           :[];
-        const rows=[...booked.rows,...[...bindings,...preview].filter(binding=>!byNumber.has(Number(binding.session_number)))];
+        const rows=historyTargets(booked.rows,bindings,preview);
         const journey=includeStoredCommentSessions(view,[...bindings,...preview]);
-        return projectPortalJourney({...journey,commentStorageConflicts},schedule,
+        const projected=projectPortalJourney({...journey,commentStorageConflicts},schedule,
           normalizeJourneySessionDates(plan.rows[0]?.session_dates),rows,vietnamDate.format(new Date()),
           {applyWindow:await portalWindowForClass(classId)});
+        try {
+          const calendar=projected.portalSchedule;
+          const linked=new Map(calendar.links.map(link=>[link.storageSessionNumber,link]));
+          const grouped=new Map();
+          for(const session of projected.sessions){
+            const link=linked.get(session.sessionNumber);
+            if(!link||link.historyConflict||link.reviewRequired||calendar.ambiguous||session.scheduleStatus!=='connected')continue;
+            grouped.set(link.id,(grouped.get(link.id)||0)+1);
+          }
+          logger?.info?.(JSON.stringify({type:'progress_log_history',classId,role:view.students?'teacher':'student',
+            rows:projected.sessions.length,sharedSlots:[...grouped.values()].filter(count=>count>1).length,
+            conflicts:calendar.links.filter(link=>link.historyConflict||link.reviewRequired).length,
+            status:projected.scheduleStatus,serverOccurredAt:new Date().toISOString()}));
+        } catch { /* A diagnostic event must never block the class. */ }
+        return projected;
       } catch { return {...view,scheduleStatus:'temporarily_unavailable',
         portalSchedule:{version:null,checkedAt:null,refreshInMs:30000,stale:true,entries:[]}}; }
     }
@@ -670,14 +705,17 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     },
     async getPublicAssignment(publicToken,timing,{verifyPortalSchedule=false,statusOnly=false,studentRef}={}) {
       // Only coalesce reads in flight. Re-evaluate the schedule and each person's membership independently.
+      if(timing)timing.publicWindowRead=publicWindowSnapshot?'snapshot':'separate';
       let pending=pendingPublicAssignments.get(publicToken);
       if(!pending){
         pending=(async()=>{
-          const result=await measureJourney(timing,'assignmentSqlMs',()=>pool.query(fetchPublicLearningAssignmentSql,[publicToken]));
+          const sql=publicWindowSnapshot?fetchPublicLearningAssignmentSnapshotSql:fetchPublicLearningAssignmentSql;
+          const result=await measureJourney(timing,'assignmentSqlMs',()=>pool.query(sql,[publicToken]));
           const row=assertSingleRow(result,'ASSIGNMENT_NOT_AVAILABLE',
             'Phiếu chưa được mở, đã đóng hoặc không còn tồn tại.');
           const assignment=publicAssignment(row);
-          assignment.submissionWindow=await measureJourney(timing,'windowMs',()=>readSubmissionWindow(pool,assignment.assignmentId));
+          assignment.submissionWindow=publicWindowSnapshot?submissionWindowFromRow(row)
+            :await measureJourney(timing,'windowMs',()=>readSubmissionWindow(pool,assignment.assignmentId));
           return {row,assignment};
         })();
         pendingPublicAssignments.set(publicToken,pending);
@@ -695,7 +733,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         ...(studentRef?{entryStudentRef:roster.some(row=>row.studentRef===studentRef)?studentRef:null,
           firstBlockId:definition.blocks[0]?.blockId}:{}),
       }:{...assignment,definition:structuredClone(definition)};
-      return currentPublicWindow(output,verifyPortalSchedule,timing);
+      return currentPublicWindow(output,verifyPortalSchedule,timing,publicWindowSnapshot?row:null);
     },
     async getSubmissionStatus({publicToken,studentRef,sessionNumber},timing){
       const row=assertSingleRow(await measureJourney(timing,'sqlMs',()=>pool.query(fetchLearningSubmissionStatusSql,
@@ -1803,11 +1841,11 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
               currentRoster:roster.rows,rows:status.rows,testCoverage:'connected',
               testResults:results.filter(item=>bySlug.has(item.result.testSlug)).map(item=>({...item,sessionNumber:bySlug.get(item.result.testSlug)}))});
             if(testResultReader.readAllClass)for(const student of model.students)student.externalTests=results.filter(item=>item.studentRef===student.studentRef).map(item=>item.result);
-            return attachComments(await attachPortalTests(await attachCurrentSchedule(model,classId),classId),target.class_id);
+            return attachComments(await attachPortalTests(await attachCurrentSchedule(model,classId),classId),target.class_id,null,reviewer);
           } catch { /* Nguồn Test lỗi không chặn xem dữ liệu Progress Log của lớp. */ }
         }
       }
-      return attachComments(await attachPortalTests(await attachCurrentSchedule(overview,classId),classId),target.class_id);
+      return attachComments(await attachPortalTests(await attachCurrentSchedule(overview,classId),classId),target.class_id,null,reviewer);
     },
 
     async getCourseSessionDetail({classId,sessionNumber,studentRef,reviewer}) {
@@ -1826,6 +1864,8 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         status:cell.status,sessionDate:session?.sessionDate||null,
         ...(row?.assignment_id?{assignmentId:row.assignment_id}:{}),
         ...(hasPortalContext?{portalSessionId:session.erpSessionId}:{}),
+        ...(overview.portalSchedule?.links?.some(link=>link.storageSessionNumber===sessionNumber
+          &&(link.historyConflict||link.reviewRequired))?{commentTargetNeedsReview:true}:{}),
         ...(session?.portalSessionNumber?{displaySessionNumber:session.portalSessionNumber}:{}),
         testResult:cell.testResult,testCoverage:overview.testCoverage,
         definition:row?parseFormDefinition(asObject(row.public_definition)):null,
