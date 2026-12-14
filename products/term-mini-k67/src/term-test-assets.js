@@ -12,7 +12,7 @@ const ASSETS = Object.freeze({
     listeningDurationSeconds: 1735,
     listeningReviewSeconds: 120,
     readingDurationMinutes: 60,
-    writingDurationMinutes: 40
+    writingDurationMinutes: 45
   }),
   'term-test-2': Object.freeze({
     content: 'term-test-2/content.json',
@@ -21,7 +21,7 @@ const ASSETS = Object.freeze({
     listeningDurationSeconds: 1844,
     listeningReviewSeconds: 120,
     readingDurationMinutes: 60,
-    writingDurationMinutes: 60
+    writingDurationMinutes: 75
   }),
   'pretest-lesson-16': Object.freeze({
     content: 'pretest-lesson-16/content.json',
@@ -89,6 +89,9 @@ export function createTermTestAssetService({ assetDir, sessionSecret }) {
       const file = resolveAsset(assetDir, definition.content);
       const parsed = JSON.parse(await fs.promises.readFile(file, 'utf8'));
       if (parsed?.baseTestSlug !== testSlug) throw new Error('Nội dung đề không khớp mã bài test.');
+      if (testSlug === 'term-test-1' || testSlug === 'term-test-2') {
+        parsed.timing = { ...parsed.timing, writingMinutes: definition.writingDurationMinutes };
+      }
       contentCache.set(testSlug, parsed);
       return parsed;
     })().finally(()=>contentWork.delete(testSlug));
