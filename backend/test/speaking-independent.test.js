@@ -808,7 +808,10 @@ test('Nguồn Classroom đến sau khác tên tự chọn phải vào review và
     const s=await docs.start(input);
     await docs.register({courseId:'826336470852',courseWorkId:'123456',assignmentCode:code,classroomState:'PUBLISHED'});
     await docs.sync({courseId:'826336470852',courseWorkId:'123456',submissions:[{id:'fixture-submission',userId:'fixture-user',documentId:doc.documentId}]});
-    const plan=await docs.plan({documentId:doc.documentId,document:doc});doc=documentFixture(doc.documentId,plan.url);
+    await assert.rejects(docs.plan({documentId:doc.documentId,document:doc}),{code:'SPEAKING_SELECTED_IDENTITY_CONFLICT'});
+    // A CTA written before the match must still report the conflict during readback.
+    const plan=planSpeakingCopyCta({documentId:doc.documentId,document:doc,classCode:input.classCode,assignmentCode:input.assignmentCode});
+    doc=documentFixture(doc.documentId,plan.url);
     const result=await docs.verify({documentId:doc.documentId,document:doc});
     assert.equal(result.status,'review');assert.equal(result.reason,'SELECTED_IDENTITY_CONFLICT');
     const p=(await f.pool.query('SELECT student_ref,course_id FROM speaking_independent.profile WHERE id=(SELECT profile_id FROM speaking_independent.work_unit WHERE id=$1)',[s.workUnitId])).rows[0];

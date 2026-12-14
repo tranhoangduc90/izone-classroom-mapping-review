@@ -1,4 +1,5 @@
 import { createHash,createHmac,randomUUID } from 'node:crypto';
+import { requireSpeakingOwner, flagSpeakingOwnerConflict } from './speaking-selected-identity.js';
 import { createMultiCourseworkEntry } from './speaking-multi-coursework-entry.js';
 import { withTransaction } from './db.js';
 import { SpeakingHomeworkError } from './speaking-homework.js';
@@ -69,6 +70,7 @@ export function createIndependentDocuments({pool,source,accessSecret,gateway,sel
     const prepared=await withTransaction(pool,async db=>{
       await classroomCopyBoundary?.requireLegacyDocument(documentId, db);
       await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`document:${documentId}:${verified.tabId}`]);
+      await requireSpeakingOwner(db,documentId,assignmentCode);
       let u=(await db.query(`SELECT u.*,p.identity_ref,p.student_name,p.class_id,p.class_code,p.student_ref,p.course_id
         FROM speaking_independent.document_binding b JOIN speaking_independent.work_unit u ON u.id=b.work_unit_id
         JOIN speaking_independent.profile p ON p.id=u.profile_id
@@ -161,6 +163,7 @@ export function createIndependentDocuments({pool,source,accessSecret,gateway,sel
         const current=(await db.query(`SELECT u.*,p.identity_ref,p.class_id,p.class_code,p.student_ref,p.course_id
           FROM speaking_independent.work_unit u JOIN speaking_independent.profile p ON p.id=u.profile_id
           WHERE u.id=$1 FOR UPDATE OF u,p`,[u.id])).rows[0];
+        await requireSpeakingOwner(db,input.documentId,input.assignmentCode,member.student_ref);
         if(current.course_id) {
           if(current.student_ref!==input.studentRef || current.class_code!==c.scope.class_code)
             error('DOCUMENT_PROFILE_MISMATCH','Chủ bài đã được xác nhận; hãy mở lại đúng tên.');
@@ -223,10 +226,15 @@ export function createIndependentDocuments({pool,source,accessSecret,gateway,sel
             THEN NULL ELSE speaking_independent.source_binding.cta_verified_at END
         WHERE speaking_independent.source_binding.google_user_id=EXCLUDED.google_user_id
           AND (speaking_independent.source_binding.student_ref IS NOT DISTINCT FROM EXCLUDED.student_ref
-            OR (speaking_independent.source_binding.student_ref IS NULL AND EXCLUDED.student_ref IS NOT NULL)) RETURNING cta_verified_at`,
+            OR (speaking_independent.source_binding.student_ref IS NULL AND EXCLUDED.student_ref IS NOT NULL)) RETURNING cta_verified_at,status`,
       [input.courseId,input.courseWorkId,s.id,s.userId,s.documentId,member?.student_ref||null,a.assignment_code]);
       if(!result.rows.length) error('SOURCE_CONFLICT','Nguồn Classroom có chủ bài mâu thuẫn; cần kiểm lại.');
-      if(!result.rows[0].cta_verified_at) pending.push({documentId:s.documentId,classroomSubmissionId:s.id,classCode:a.class_code,assignmentCode:a.assignment_code});
+      if(!result.rows[0].cta_verified_at) {
+        if(member && result.rows[0].status==='pending') {
+          await flagSpeakingOwnerConflict(pool,input.courseId,input.courseWorkId,s,member.student_ref,a.assignment_code);
+        }
+        pending.push({documentId:s.documentId,classroomSubmissionId:s.id,classCode:a.class_code,assignmentCode:a.assignment_code});
+      }
     }
     return {pending,bound:input.submissions.filter(s=>s.documentId).length-skippedExcluded-unmatched,unmatched,skippedExcluded};
   }
@@ -240,6 +248,7 @@ export function createIndependentDocuments({pool,source,accessSecret,gateway,sel
   async function plan(input) {
     await classroomCopyBoundary?.requireLegacyDocument(input.documentId);
     const b=await binding(input.documentId);
+    await requireSpeakingOwner(pool,input.documentId,b.assignment_code);
     validateIndependentDocument(input.document,{documentId:input.documentId,assignmentCode:b.assignment_code});
     return {...planSpeakingCopyCta({...input,classCode:b.class_code,assignmentCode:b.assignment_code}),documentId:input.documentId};
   }
