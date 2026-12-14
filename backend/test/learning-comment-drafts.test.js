@@ -92,9 +92,31 @@ test('Thẻ 24: nháp riêng, mở máy khác, gửi độc lập, sửa/xóa v�
     const body={classId:'2139',studentRef:ref,sessionNumber:1,noteText:'Mới',expectedRevision:1,expectedDraftRevision:0,operationId:id()};
     assert.equal((await request(app).put(root+'/draft').send({...body,teacherEmail:other.email})).status,400);
     assert.equal((await request(app).post(root+'/send').send(body)).status,200);
+    const check=async input=>request(app).post(root+'/operation-status').send(input);
+    const original={...body,action:'send'};
+    const verified=await check(original);
+    assert.equal(verified.status,200);
+    assert.equal(verified.body.operationStatus,'accepted');
+    assert.equal(verified.body.operationRevision,2);
+    assert.equal(verified.body.operationId,body.operationId);
+    assert.equal(verified.headers['cache-control'],'no-store');
+    assert.equal((await check({...original,operationId:id()})).body.operationStatus,'not_recorded');
+    assert.equal((await check({...original,noteText:'nội dung đã sửa'})).status,409);
+    assert.equal((await check({...original,sessionNumber:2})).status,409);
+    assert.equal((await check({...original,reviewerEmail:'other'})).status,400);
+    await assert.rejects(service.checkSessionCommentOperation({...original,reviewer:other}),e=>e.code==='COMMENT_OPERATION_CONFLICT');
+    await assert.rejects(service.checkSessionCommentOperation({...original,reviewer:{email:'denied@example.test'}}),e=>e.code==='CLASS_ACCESS_DENIED');
     const legacy={classId:'2139',studentRef:ref,sessionNumber:1,noteText:'Client cũ',expectedRevision:2,operationId:id()};
     assert.equal((await request(app).put(root).send(legacy)).status,200);
     assert.equal((await request(app).post(root+'/hide').send({...legacy,noteText:undefined,expectedRevision:3,operationId:id()})).status,200);
+    const latest=await check(original);
+    assert.equal(latest.body.operationRevision,2);assert.equal(latest.body.comment.revision,4);
+    const never={...body,action:'draft',noteText:'Nháp sau',expectedRevision:4,operationId:id()};
+    assert.equal((await check(never)).body.operationStatus,'not_recorded');
+    const {action,...onlyDraft}=never;
+    assert.equal((await request(app).put(root+'/draft').send(onlyDraft)).status,200);
+    assert.equal((await check(never)).body.operationRevision,1);
+    assert.equal((await service.getSessionCommentHistory({...target,sessionNumber:1})).length,4);
     const counts=await database.query(`SELECT (SELECT count(*) FROM learning.attempt)::int AS attempts,
       (SELECT count(*) FROM learning.submission)::int AS submissions,(SELECT count(*) FROM learning.attendance_event)::int AS events,
       (SELECT count(*) FROM learning.outbox_job)::int AS jobs`);

@@ -23,7 +23,7 @@ draft_save submit_final submit_part course_journey course_status portal_calendar
 session_comments live_updates course_skills course_questions course_overview teacher_dashboard
 teacher_entry teacher_labels teacher_options definition_warmup portal_class_directory_page
 portal_class_directory portal_class_queue portal_class_roster portal_class_detail portal_schedule portal_schedule_warmup
-portal_upcoming portal_schedule_read portal_schedule_token portal_submission_window preflight
+portal_upcoming portal_schedule_read portal_schedule_token portal_token_refresh portal_submission_window preflight
 """.split())
 SOURCES = {"portal_class_directory_page", "portal_class_roster", "portal_class_detail", "portal_schedule"}
 SCREENS = set("picker worksheet journey session classes dashboard overview statistics editor calendar comments status".split())
@@ -31,7 +31,7 @@ ACTIONS = set("direct journey restore login background resume retry navigation r
 LATENCIES = """
 poolWaitMs lockMs scheduleGuardMs windowMs writeMs attendanceMs deadlineMs definitionMs
 assignmentSqlMs classMetadataMs classMetadataAgeMs portalBindingMs portalScheduleMs portalScheduleAgeMs
-scheduleMs testsMs analyticsMs detailMs commentsMs portalTestsMs queueMs
+scheduleMs testsMs analyticsMs detailMs commentsMs portalTestsMs queueMs tokenWaitMs tokenRetryMs retryInMs
 """.split()
 ACCESS = re.compile(
     r'\[([^\]]+)\]\s+"(GET|POST|OPTIONS|PATCH|PUT|DELETE) '

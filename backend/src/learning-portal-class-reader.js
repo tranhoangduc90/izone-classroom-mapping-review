@@ -34,10 +34,11 @@ export function createLearningPortalClassReader({auth, fetchImpl = fetch, logger
     const started = performance.now();
     let httpStatus;
     let outcome = 'ok';
+    const authTiming = {};
     let networkRetries = 0, upstreamGets = 0;
     try {
       if (now() < retryAt) throw portalReadError('PORTAL_CLASS_RATE_LIMITED', 429);
-      let token = await auth.get();
+      let token = await auth.get({background,timing:authTiming});
       const deadline = performance.now() + 5000;
       function request(maximumMs) {
         const remaining = Math.floor(deadline - performance.now());
@@ -61,7 +62,8 @@ export function createLearningPortalClassReader({auth, fetchImpl = fetch, logger
       }
       if (response.status === 401) {
         auth.invalidate(token);
-        token = await auth.get();
+        if (networkRetries || performance.now() >= deadline) throw portalReadError('PORTAL_CLASS_HTTP_ERROR',401);
+        token = await auth.get({background,timing:authTiming});
         response = await request(5000);
       }
       httpStatus = response.status;
@@ -86,11 +88,13 @@ export function createLearningPortalClassReader({auth, fetchImpl = fetch, logger
       else if (error.code?.startsWith('PORTAL_CLASS_')) outcome = error.code;
       else outcome = 'PORTAL_CLASS_SOURCE_ERROR';
       httpStatus ??= error.httpStatus;
-      throw portalReadError(outcome, httpStatus);
+      const sourceError = portalReadError(outcome,httpStatus);
+      if (error.tokenTrace) Object.assign(sourceError,{tokenTrace:error.tokenTrace,retryAt:error.retryAt});
+      throw sourceError;
     } finally {
       try {
         logger?.info?.(JSON.stringify({type: 'progress_log_read', operation, source: 'portal', background,
-          status: outcome, classId, httpStatus, networkRetries, upstreamGets, durationMs: Math.round(performance.now() - started),
+          status: outcome, classId, httpStatus, networkRetries, upstreamGets, ...authTiming, durationMs: Math.round(performance.now() - started),
           serverOccurredAt: new Date().toISOString()}));
       } catch { /* Telemetry must not change the API result. */ }
     }

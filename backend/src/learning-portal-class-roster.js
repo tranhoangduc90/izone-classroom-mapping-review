@@ -36,6 +36,7 @@ export function createPortalClassRosterReader({credentialsFile,fetchImpl=fetch,l
   const pending=new Map(),cache=new Map();
   async function read(classId,background){
     const startedAt=clock();
+    const authTiming={};
     let upstreamGets=0,httpStatus;
     const request=async token=>{
       upstreamGets++;
@@ -46,24 +47,25 @@ export function createPortalClassRosterReader({credentialsFile,fetchImpl=fetch,l
       return response;
     };
     try{
-      let token=await tokenSource.get();
+      let token=await tokenSource.get({background,timing:authTiming});
       let response=await request(token);
       if(response.status===401){
         tokenSource.invalidate(token);
-        token=await tokenSource.get();
+        token=await tokenSource.get({background,timing:authTiming});
         response=await request(token);
+        if(response.status===401)tokenSource.invalidate(token);
       }
       if(!response.ok)throw unavailable();
       const snapshot=portalClassRegistrations(await response.json(),classId);
       const checkedAt=clock();
       cache.set(classId,{...snapshot,startedAt:new Date(startedAt).toISOString(),checkedAt:new Date(checkedAt).toISOString()});
       try{logger?.info?.(JSON.stringify({type:'progress_log_read',operation:'portal_class_roster',
-        classId,background,upstreamGets,httpStatus,serverOccurredAt:new Date(checkedAt).toISOString(),
+        classId,background,upstreamGets,httpStatus,...authTiming,serverOccurredAt:new Date(checkedAt).toISOString(),
         status:'verified',eligible:snapshot.members.length,durationMs:checkedAt-startedAt}));}catch{}
       return cache.get(classId);
     }catch(error){
       try{logger?.warn?.(JSON.stringify({type:'progress_log_read',operation:'portal_class_roster',
-        classId,background,upstreamGets,httpStatus,serverOccurredAt:new Date(clock()).toISOString(),
+        classId,background,upstreamGets,httpStatus,...authTiming,serverOccurredAt:new Date(clock()).toISOString(),
         durationMs:clock()-startedAt,status:'unavailable',reason:error.code||'PORTAL_ROSTER_UNAVAILABLE'}));}catch{}
       throw error.code?.startsWith('PORTAL_ROSTER_')?error:unavailable();
     }

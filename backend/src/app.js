@@ -1421,8 +1421,7 @@ export function createApp({
       progressLinkKeys:config.learningProgressLinkKeys,progressLinkKeyVersion:config.learningProgressLinkKeyVersion,
       erpScheduleReader: scheduleReader,
       classPolicy,
-      portalClassRosterReader: config.learningPortalScheduleCredentialsFile?createPortalClassRosterReader({
-        credentialsFile:config.learningPortalScheduleCredentialsFile,logger}):null,
+      portalClassRosterReader: tokenReader ? createPortalClassRosterReader({tokenReader,logger}) : null,
       portalAssignmentScheduleReader: portalScheduleReader,
       testSourceReader: createLearningTestSourceReader({ pool }),
       testResultReader: learningTestResultReader ?? createLearningTestResultReader({ pool })

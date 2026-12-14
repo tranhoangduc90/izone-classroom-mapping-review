@@ -12,7 +12,8 @@ const config = { learningAttendanceSyncUrl: 'https://fixture.test/portal',
   learningAttendanceSyncSecret: 'fixture-only-secret', learningAttendanceSyncTimeoutMs: 1000 };
 
 test('Pilot cách ly 20 bài qua checkpoint, Portal giả và burst mở tối đa 100 lượt', {timeout:60000}, async () => {
-  const fixture=await postgresFixture({asApplication:true,studentCount:20});
+  // A load burst exercises an open evening class. Separate clock tests cover the 22:00 cutoff.
+  const fixture=await postgresFixture({clock:{value:'2026-10-06T12:00:00Z'},asApplication:true,studentCount:20});
   try{
     const {published,assignment}=await publishedFixture(fixture);
     const {publicToken,assignmentId}=published;

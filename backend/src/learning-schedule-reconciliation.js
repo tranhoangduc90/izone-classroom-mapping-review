@@ -107,7 +107,7 @@ export function createScheduleMonitor(reader, { classIds = [], intervalMs = 3000
         return entry;
       } catch (error) {
         const tick=now();
-        const retryMs=Math.max(2000+Math.floor(Math.random()*3001),Number(error?.retryAt||0)-tick);
+        const retryMs=Math.max(error?.tokenTrace ? 250 : 2000+Math.floor(Math.random()*3001),Number(error?.retryAt||0)-tick);
         const entry={...saved,error,at:tick,retryMs};
         // A speculative failure cannot invalidate an unexpired, authoritative result.
         if(!(background&&saved&&!saved.error&&tick-saved.at<cacheMs))store(id,entry);

@@ -1,0 +1,101 @@
+--- a/src/learning-routes.js
++++ b/src/learning-routes.js
+@@ -15,4 +15,7 @@
+ import {registerStudentPortalRoutes} from './learning-student-portal.js';
+
++import {responseMapSchema} from './learning-contracts.js';
++import {observeResponseWrite,parseResponseWrite,rejectResponseInput} from './learning-response-input.js';
++
+ const uuidSchema = z.string().uuid();
+ const publicAssignmentSchema = z.object({ publicToken: uuidSchema }).strict();
+@@ -27,12 +30,5 @@
+   revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+   definitionHash: z.string().regex(/^[0-9a-f]{64}$/),
+-  responses: z.record(uuidSchema, z.union([
+-    z.string().max(12_000),
+-    z.array(z.string().max(2_000)).min(1).max(10),
+-    z.object({
+-      correct: z.number().int().min(0).max(10_000),
+-      total: z.number().int().min(1).max(10_000)
+-    }).strict()
+-  ]))
++  responses: responseMapSchema
+ }).strict();
+ const checkpointSubmitSchema = z.object({
+@@ -366,4 +362,13 @@
+   }));
+
++  // The preview must also verify an uncertain draft without creating another attempt.
++  router.post('/attempts/resume', journeyLimiter, asyncRoute(async (req, res) => {
++    const input = parseOrReply(startAttemptSchema, req.body, res, 'INVALID_ATTEMPT_START');
++    if (!input) return;
++    const attempt = await service.startAttempt({...input,resumeOnly:true});
++    res.set('Cache-Control','no-store');
++    return res.json({ok:true,attempt});
++  }));
++
+   router.post('/attempts/start', startLimiter, asyncRoute(async (req, res) => {
+     const input = parseOrReply(startAttemptSchema, req.body, res, 'INVALID_ATTEMPT_START');
+@@ -374,6 +379,6 @@
+   }));
+
+-  router.patch('/attempts/draft', draftLimiter, asyncRoute(async (req, res) => {
+-    const input = parseOrReply(draftSchema, req.body, res, 'INVALID_DRAFT');
++  router.patch('/attempts/draft', observeResponseWrite('draft_save'), draftLimiter, asyncRoute(async (req, res) => {
++    const input = parseResponseWrite(draftSchema, req.body, res, 'INVALID_DRAFT');
+     if (!input) return;
+     const draft = await service.saveDraft(input);
+@@ -382,6 +387,6 @@
+   }));
+
+-  router.post('/attempts/submit', submitLimiter, asyncRoute(async (req, res) => {
+-    const input = parseOrReply(submitSchema, req.body, res, 'INVALID_SUBMISSION');
++  router.post('/attempts/submit', observeResponseWrite('submit_final'), submitLimiter, asyncRoute(async (req, res) => {
++    const input = parseResponseWrite(submitSchema, req.body, res, 'INVALID_SUBMISSION');
+     if (!input) return;
+     const submission = await service.submit(input);
+@@ -390,6 +395,6 @@
+   }));
+
+-  router.post('/attempts/checkpoints/submit', checkpointLimiter, asyncRoute(async (req, res) => {
+-    const input = parseOrReply(checkpointSubmitSchema, req.body, res, 'INVALID_CHECKPOINT_SUBMISSION');
++  router.post('/attempts/checkpoints/submit', observeResponseWrite('submit_part'), checkpointLimiter, asyncRoute(async (req, res) => {
++    const input = parseResponseWrite(checkpointSubmitSchema, req.body, res, 'INVALID_CHECKPOINT_SUBMISSION');
+     if (!input) return;
+     const checkpointSubmission = await service.submitCheckpoint(input);
+@@ -751,10 +756,5 @@
+
+   router.use((error, _req, res, next) => {
+-    if(error?.code==='CHECKLIST_SELECTION_INVALID'&&error.httpStatus===400){
+-      try{console.info(JSON.stringify({type:'progress_log_selection_rejected',surface:'demo',schemaVersion:1,
+-        operation:_req.path.endsWith('/draft')?'draft':_req.path.includes('/checkpoints/')?'part':'final',
+-        serverOccurredAt:new Date().toISOString()}));}catch{}
+-      return res.status(400).json({ok:false,error:error.code,message:error.message,itemVersionId:error.itemVersionId});
+-    }
++    if (rejectResponseInput(error,_req,res,logger ?? console)) return;
+     if (!(error instanceof LearningError) && !(error instanceof FormAuthoringError)) return next(error);
+     return res.status(error.httpStatus).json({ ok: false, error: error.code, message: error.message,
+--- a/src/learning-service.js
++++ b/src/learning-service.js
+@@ -374,5 +374,5 @@
+     },
+
+-    async startAttempt({ publicToken, studentRef, clientIdempotencyKey, identityConfirmed }) {
++    async startAttempt({ publicToken, studentRef, clientIdempotencyKey, identityConfirmed, resumeOnly=false }) {
+       if (identityConfirmed !== true) {
+         throw new LearningError('IDENTITY_NOT_CONFIRMED', 'Bạn cần xác nhận đúng tên trước khi bắt đầu.');
+@@ -387,5 +387,6 @@
+           'Không tìm thấy học viên trong đúng phiếu của lớp này.'
+         );
+-        const attemptResult = await client.query(insertLearningAttemptSql, [
++        const attemptResult = resumeOnly ? await client.query(`SELECT id::text AS attempt_id,attempt_token::text,assignment_id::text,form_version_id::text,
++          definition_hash,student_ref::text,draft,draft_revision,status FROM learning.attempt WHERE assignment_id=$1::uuid AND student_ref=$2::uuid AND status='active'`,[student.assignment_id,student.student_ref]) : await client.query(insertLearningAttemptSql, [
+           student.assignment_id,
+           student.form_version_id,
+@@ -394,5 +395,5 @@
+           clientIdempotencyKey
+         ]);
+-        const attempt = assertSingleRow(attemptResult, 'ATTEMPT_NOT_CREATED', 'Chưa thể mở phiếu.', 409);
++        const attempt = assertSingleRow(attemptResult, resumeOnly?'ATTEMPT_NOT_FOUND':'ATTEMPT_NOT_CREATED', 'Chưa có phiên đang làm.', resumeOnly?404:409);
+         if (attempt.student_ref !== student.student_ref || attempt.assignment_id !== student.assignment_id) {
+           throw new LearningError('ATTEMPT_IDENTITY_MISMATCH', 'Phiên làm bài không khớp học viên.', 409);
