@@ -93,7 +93,7 @@ async function fixture(t, eligibleDocuments, directDocEntryIds=[], registeredDoc
   }
   const post = (endpoint,input) => request(api).post(prefix+endpoint).send(input);
   const verifyDocument = documentId => documents.verify({documentId,document:docsData.get(documentId)});
-  return {db,pool,api,post,query,addDocument,verifyDocument};
+  return {db,pool,api,post,query,addDocument,verifyDocument,documents,docsData};
 }
 
 const selected = (input, ref, form) => ({...input,studentRef:ref,identityConfirmed:true,
@@ -261,6 +261,75 @@ test('Speaking: nguồn Classroom mới được xác nhận không cần danh s
   assert.equal(readback.directDocEntry,undefined);
   assert.equal((await f.query('SELECT count(*)::int n FROM speaking_independent.self_match_decision')).rows[0].n,1);
   assert.equal((await f.query('SELECT count(*)::int n FROM speaking_independent.self_match_notice')).rows[0].n,0);
+});
+
+test('Speaking: a later Classroom match never opens or overwrites a different document draft', async t => {
+  const f=await fixture(t,[],[],true);
+  const documentId='fixture-clash-after-mapping';
+  const input=await f.addDocument(documentId,'google-late');
+  const session=(await f.post('/session/start-selected',selected(input,approved)).expect(200)).body.session;
+  const old={studentRef:approved,accessToken:session.accessToken};
+  await f.post('/open',old).expect(200);
+  const initial=await f.query(`SELECT to_jsonb(u) AS unit,to_jsonb(p) AS profile FROM speaking_independent.work_unit u
+    JOIN speaking_independent.profile p ON p.id=u.profile_id WHERE u.id=$1`,[session.workUnitId]);
+  assert.equal(initial.rows[0].profile.student_ref,approved);
+  assert.equal(initial.rows[0].unit.status,'draft');
+  // A classroom administrator later approves a different learner on the same Google account.
+  await f.query("UPDATE mapping.student_mapping_review SET classroom_user_id='google-late',status='approved' WHERE public_id=$1",[pending]);
+  await f.query("INSERT INTO mapping.student_identity_mapping(erp_student_contact_id,google_user_id,match_method) VALUES(11,'google-late','manual')");
+  const sync=()=>f.documents.sync({courseId,courseWorkId,submissions:[{id:'submission-'+documentId,userId:'google-late',documentId}]});
+  const check=async()=> (await f.query('SELECT status,student_ref,cta_verified_at,work_unit_id FROM speaking_independent.source_binding WHERE document_id=$1',[documentId])).rows[0];
+  const synced=await sync();
+  assert.equal((await check()).student_ref,pending);
+  assert.equal((await check()).cta_verified_at,null);
+  assert.equal(synced.pending.length,1);
+  const blocked='SPEAKING_SELECTED_IDENTITY_CONFLICT';
+  const inspect=async (action,args) => {
+    const response=await f.post(action,args);
+    assert.equal(response.status,409,action+' must hold a conflicting identity for review');
+    assert.equal(response.body.error,blocked);
+    assert.equal(response.body.assignment,undefined);
+    assert.equal(response.body.session,undefined);
+    assert.equal(JSON.stringify(response.body).includes(approved),false);
+    assert.equal(JSON.stringify(response.body).includes(pending),false);
+  };
+  await inspect('/assignment/open',input);
+  await inspect('/assignment/roster',input);
+  await inspect('/session/start-selected',selected(input,pending));
+  await inspect('/session/start-selected',selected(input,approved));
+  await inspect('/open',old);
+  const plan=()=>f.documents.plan({documentId,document:f.docsData.get(documentId)});
+  await assert.rejects(plan,{code:blocked});
+  assert.deepEqual(await check(),{status:'review',student_ref:pending,cta_verified_at:null,work_unit_id:null});
+  assert.equal((await f.verifyDocument(documentId)).reason,'SELECTED_IDENTITY_CONFLICT');
+  await sync();
+  await assert.rejects(plan,{code:blocked});
+  await inspect('/assignment/open',input);
+  const after=(await f.query(`SELECT to_jsonb(u) AS unit,to_jsonb(p) AS profile FROM speaking_independent.work_unit u
+    JOIN speaking_independent.profile p ON p.id=u.profile_id WHERE u.id=$1`,[session.workUnitId])).rows;
+  assert.deepEqual(after,initial.rows);
+  assert.equal((await f.query("SELECT count(*)::int n FROM speaking_independent.event WHERE kind='identity_selected'")).rows[0].n,1);
+  assert.equal((await f.query("SELECT count(*)::int n FROM speaking_independent.self_match_decision")).rows[0].n,0);
+  assert.equal((await f.query("SELECT count(*)::int n FROM speaking_independent.work_unit")).rows[0].n,1);
+  const other=await f.addDocument('fixture-separate-click','google-another');
+  await f.post('/assignment/open',other).expect(200);
+});
+
+test('Speaking: a later match for the selected learner keeps the same draft and prevents a different selection', async t=>{
+  const f=await fixture(t,[],[],true);
+  const documentId='fixture-same-after-mapping';
+  const input=await f.addDocument(documentId,'google-late');
+  const before=(await f.post('/session/start-selected',selected(input,pending)).expect(200)).body.session;
+  await f.query("UPDATE mapping.student_mapping_review SET classroom_user_id='google-late',status='approved' WHERE public_id=$1",[pending]);
+  await f.query("INSERT INTO mapping.student_identity_mapping(erp_student_contact_id,google_user_id,match_method) VALUES(11,'google-late','manual')");
+  await f.documents.sync({courseId,courseWorkId,submissions:[{id:'submission-'+documentId,userId:'google-late',documentId}]});
+  const wrong=await f.post('/session/start-selected',selected(input,approved)).expect(409);
+  assert.equal(wrong.body.error,'SPEAKING_SELECTED_IDENTITY_CONFLICT');
+  assert.equal((await f.verifyDocument(documentId)).status,'linked');
+  const after=(await f.post('/session/start-selected',selected(input,pending)).expect(200)).body.session;
+  assert.equal(after.workUnitId,before.workUnitId);
+  await f.post('/open',{studentRef:pending,accessToken:after.accessToken}).expect(200);
+  assert.equal((await f.query("SELECT count(*)::int n FROM speaking_independent.self_match_decision")).rows[0].n,0);
 });
 
 test('Speaking: bỏ qua bài đã thu hồi và nối lại CTA với đúng bài đang hoạt động', async t => {

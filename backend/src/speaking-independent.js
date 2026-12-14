@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { requireSpeakingOwner } from './speaking-selected-identity.js';
 import { withTransaction } from './db.js';
 import { parseSpeakingShareUrl, SpeakingHomeworkError } from './speaking-homework.js';
 import { createPendingRoster } from './pending-roster.js';
@@ -137,6 +138,7 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
       WHERE u.token_hash=$1 AND (p.identity_ref=$2 OR p.student_ref=$2) AND u.revoked_at IS NULL ${lock?'FOR UPDATE OF u':''}`,
     [hash(identity.accessToken),identity.studentRef])).rows[0];
     if (!u) fail('SESSION_INVALID','Phiên làm bài không còn hợp lệ. Hãy mở lại bài.',403);
+    if (!classroomUnit && u.document_id) await requireSpeakingOwner(db,u.document_id,u.assignment_code);
     // Danh sách đã nhớ không cấp quyền: kiểm đăng ký hiện hành ở mỗi lượt.
     const currentContext=await unitContext(u);
     return classroomUnit ? {...u,currentContext} : u;
