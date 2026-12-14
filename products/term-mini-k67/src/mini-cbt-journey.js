@@ -643,6 +643,11 @@ function mountCbtJourney(app, { pool, config, assets, requireContext, readStuden
     if (!state.journey.activated_at && (state.session.listening_started_at || state.attempt?.reading_started_at || state.session.audio_owner_id)) {
       throw problem('OFFLINE_CONFLICT','Lượt đã bắt đầu trên máy chủ.');
     }
+    // Unstarted offline packages keep the old 40/60-minute clock. The release window
+    // was empty from this UTC boundary until cutover. Keep active journeys and their permits intact.
+    if (profile.writing && !state.journey.activated_at && clock(state.session.prepared_at) < Date.parse('2026-12-14T00:00:00Z')) {
+      throw problem('OFFLINE_CONFLICT','Thời gian Writing đã thay đổi. Hãy mở lại đường dẫn bài thi trong tab mới có mạng để nhận đúng thời gian.',409);
+    }
     const activated = state.journey.activated_at || (await db.query(`UPDATE ${table}
       SET activated_at=clock_timestamp() WHERE session_id=$1 RETURNING activated_at`,[state.session.id])).rows[0].activated_at;
     return {ok:true,version,examSessionToken:state.session.id,generation:body.generation,activatedAt:clock(activated),serverNow:clock(state.now)};
