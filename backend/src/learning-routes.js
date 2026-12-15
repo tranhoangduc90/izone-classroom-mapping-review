@@ -252,6 +252,22 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   sharedEditingEnabled=sharedRevisionCatalog&&process.env.LEARNING_SHARED_EDITING!=='false' }) {
   const router = express.Router();
   router.use(observePortalRequest);
+  // A limiter or an early permission check can end a read before learningReadTiming.
+  router.use((req,res,next)=>{
+    const context=res.locals.portalContext;
+    if(context.clientRequest&&logger?.info){
+      const started=performance.now();
+      const record=cancelled=>{
+        if(res.locals.progressLogTiming)return;
+        try{logger.info(JSON.stringify({type:'progress_log_transport',...context,method:req.method,
+          status:cancelled?0:res.statusCode,cancelled,durationMs:Math.round(performance.now()-started),
+          serverOccurredAt:new Date().toISOString()}));}catch{/* Diagnostic only. */}
+      };
+      res.once('finish',()=>record(false));
+      res.once('close',()=>{if(!res.writableFinished)record(true);});
+    }
+    next();
+  });
   const displayTimingClassIds = logger?.info ? draftDisplayTimingClassIds.filter(id=>draftAnalyticsClassIds.includes(id)) : [];
   const authenticate=classPolicy?((req,res,next)=>sharedAuthenticate(req,res,error=>{
     if(error)return next(error);
@@ -290,8 +306,15 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   const commentPortalSessionForClass=async classId=>commentSessionIds.has(String(classId))&&await portalFirstForClass(classId);
   const portalWindowIds=configuredIds(process.env.LEARNING_PORTAL_WINDOW_CLASS_IDS||'');
   const portalWindowCourses=configuredIds(process.env.LEARNING_PORTAL_WINDOW_COURSES||'');
-  const portalWindowForClass=async (classId,timing)=>portalWindowIds.has(String(classId))
-    ||Boolean(portalWindowCourses.size&&portalWindowCourses.has(await classPolicy?.sourceCourseId?.(classId,timing)));
+  const portalWindowForClass=async (classId,timing)=>{
+    if(portalWindowIds.has(String(classId))){
+      if(timing)timing.classMetadataRoute='pinned_class';
+      return true;
+    }
+    const lookup=portalWindowCourses.size&&classPolicy?.sourceCourseId;
+    if(timing)timing.classMetadataRoute=lookup?'course_lookup':portalWindowCourses.size?'no_directory':'no_course_filter';
+    return Boolean(portalWindowCourses.size&&portalWindowCourses.has(await classPolicy?.sourceCourseId?.(classId,timing)));
+  };
   const readPortal=portalAssignmentScheduleReader&&(async (classId,{background=false}={})=>{
     const started=performance.now();
     let status='ok';
@@ -633,15 +656,36 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
 
   registerStudentPortalRoutes(router,{pool,service,testResultReader,limiter:journeyLimiter});
   registerTeacherWritingResultRoutes(router,{authenticate,service,testResultReader,classRead});
+  const ms=z.number().int().min(0).max(86400000);
+  const randomKey=z.string().regex(/^[a-f0-9]{24}$/u);
+  const revisionNumber=z.string().regex(/^\d{1,18}$/u);
   const screenTiming=z.object({
     role:z.enum(['student','teacher']),
     source:z.enum(['direct','journey','restore','login','background','resume','retry','navigation','reload']),
-    screen:z.enum(['picker','worksheet','journey','session','classes','dashboard','overview','statistics','editor','calendar','comments','status']),
+    screen:z.enum(['picker','worksheet','journey','session','classes','dashboard','overview','statistics','editor','calendar','comments','status','save_ack','part_ack','final_ack']),
     version:z.string().regex(/^[0-9a-f]{16}$/u),
     correlation:uuidSchema.optional(),elapsedMs:z.number().int().min(0).max(86400000),
     requests:z.number().int().min(0).max(10000),bytes:z.number().int().min(0).max(1000000000),
     retries:z.number().int().min(0).max(100),outcome:z.enum(['ready','failed','cancelled','timeout']),
     status:z.number().int().min(0).max(599).optional()
+  }).strict();
+  const screenWithSteps=screenTiming.extend({
+    action:randomKey,entry:z.enum(['direct','reload','journey','teacher']),sentAfterMs:ms,
+    hiddenStart:z.boolean(),hiddenEnd:z.boolean(),paint:z.enum(['frame','unavailable']),
+    interactiveMs:ms.optional(),frameMs:ms.optional(),applyMs:ms.optional(),sessionWaitMs:ms.optional(),
+    controllerMs:ms.optional(),documentMs:ms.optional(),assets:z.number().int().min(0).max(10000).optional(),
+    transferred:z.number().int().min(0).max(1000000000).optional(),cached:z.number().int().min(0).max(10000).optional(),
+    mode:z.enum(['live','poll']).optional(),revision:revisionNumber.optional(),
+    reason:z.enum(['pagehide','deadline','abort','offline','hidden','http','failure',
+      'class_change','superseded','signed_out']).optional()
+  }).strict();
+  const requestStep=z.object({
+    kind:z.literal('request'),action:randomKey,sequence:z.number().int().min(1).max(999),key:randomKey,
+    waitMs:ms,sentAfterMs:ms,stage:z.enum(['start','headers','body','parsed']),hidden:z.boolean(),
+    status:z.number().int().min(0).max(599).optional(),correlation:uuidSchema.optional(),
+    network:z.enum(['unavailable','observed']),problem:z.enum(['timeout','offline','abort','invalid','failed']).optional(),
+    endMs:ms.optional(),headerMs:ms.optional(),bodyMs:ms.optional(),parseMs:ms.optional(),apiMs:ms.optional(),
+    preRequestMs:ms.optional(),dnsMs:ms.optional(),connectMs:ms.optional(),ttfbMs:ms.optional(),downloadMs:ms.optional()
   }).strict();
   const timingLimiter=rateLimit({windowMs:60000,limit:2400,standardHeaders:false,legacyHeaders:false});
   // No cookies are needed. Accept only bounded, typed measurements, never a URL, name or free-form error.
@@ -650,12 +694,12 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     if(req.get('origin')!=='https://tranhoangduc90.github.io')return res.status(403).end();
     let input;
     try{input=JSON.parse(req.body);}catch{return res.status(400).end();}
-    const parsed=z.array(screenTiming).min(1).max(12).safeParse(input);
+    const parsed=z.array(z.union([requestStep,screenWithSteps,screenTiming])).min(1).max(12).safeParse(input);
     if(!parsed.success)return res.status(400).end();
     try{
       const device=screenDevice(req);
-      for(const event of parsed.data)logger?.info?.(JSON.stringify({type:'progress_log_screen',
-        schemaVersion:1,...event,device,serverOccurredAt:new Date().toISOString()}));
+      for(const event of parsed.data)logger?.info?.(JSON.stringify({type:event.kind==='request'?'progress_log_request':'progress_log_screen',
+        schemaVersion:event.action?2:1,...event,device,serverOccurredAt:new Date().toISOString()}));
     }catch{/* Optional measurements cannot block a lesson. */}
     return res.status(204).end();
   });
@@ -678,7 +722,8 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
       if (req.get('origin')==='https://tranhoangduc90.github.io') {
         res.vary('Origin');
         res.set('Timing-Allow-Origin','https://tranhoangduc90.github.io');
-        res.set('Server-Timing',`progress_log;dur=${Math.round(performance.now()-started)}, progress_request;desc="${correlation}"`);
+        const protocol=res.locals.portalContext.clientRequest?', progress_metrics_v2':'';
+        res.set('Server-Timing',`progress_log;dur=${Math.round(performance.now()-started)}, progress_request;desc="${correlation}"${protocol}`);
         res.append('Access-Control-Expose-Headers','Server-Timing');
       }
       return json(body);
@@ -817,13 +862,18 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
 
   router.get('/teacher/assignments/:assignmentId/live-updates',authenticate,asyncRoute(async(req,res)=>{
     const requestAtMs = Date.now();
-    learningReadTiming('live_updates',req,res);
+    const timing=learningReadTiming('live_updates',req,res);
     const path=parseOrReply(z.object({assignmentId:uuidSchema}).strict(),req.params,res,'INVALID_ASSIGNMENT');if(!path)return;
     const input=parseOrReply(z.object({after:z.string().regex(/^\d{1,18}$/).default('0'),force:z.enum(['0','1']).default('0'),
       view:z.enum(['full','overview','roster']).default('full'),submittedParts:z.literal('1').optional(),draftAnalytics:z.literal('1').optional()}).strict(),req.query,res,'INVALID_LIVE_REVISION');if(!input)return;
     res.set('Cache-Control','no-store');
     const update=await liveUpdates.read({...path,reviewer:req.reviewer,after:input.after,force:input.force==='1',
       view:input.view,submittedParts:input.submittedParts==='1',draftAnalytics:input.draftAnalytics==='1',displayTimingClassIds});
+    if(timing&&update.dashboard){
+      timing.boardTrace=createHash('sha256').update(path.assignmentId.toLowerCase()).digest('hex').slice(0,16);
+      timing.boardRevision=update.revision;
+      timing.classId=update.dashboard.classId;
+    }
     if(update.analytics?.parts)res.locals.submittedPartRead={assignmentId:path.assignmentId,
       analyticsRevision:update.revision,analyticsAfter:input.after,analyticsSubmitted:update.analytics.submittedCount,
       ...(update.analytics.draftAnalytics?{analyticsDrafts:true,analyticsDraftAnswers:update.analytics.items.reduce((total,item)=>total+item.counts.draftAnswered,0)}:{})};
@@ -1279,7 +1329,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     const timing=learningReadTiming('teacher_dashboard',req,res)||{};
     const dashboard = await service.getTeacherDashboard({ assignmentId: input.assignment, reviewer: await assignmentRead(req.reviewer,input.assignment) },timing);
     res.set('Cache-Control', 'no-store');
-    return res.json({ ok: true, dashboard, liveUpdatesEnabled:liveForClass(timing.classId??dashboard.classId) });
+    return res.json({ ok: true, dashboard, ...(timing.boardRevision?{boardRevision:timing.boardRevision}:{}), liveUpdatesEnabled:liveForClass(timing.classId??dashboard.classId) });
   }));
 
   if (demoSourceSecret) router.post('/teacher/demo-grants', authenticate, asyncRoute(async (req, res) => {

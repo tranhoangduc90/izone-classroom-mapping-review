@@ -174,3 +174,37 @@ test('Đọc phiếu và hạn nộp một lần, giữ quyền, buổi thật v
     assert.equal((await f.pool.query('SELECT count(*)::int n FROM learning.submission')).rows[0].n,3);
   }finally{await f.close()}
 });
+
+test('Keep legacy screen timings and bounded request steps without accepting free-form values',async()=>{
+  const events=[],app=appFor({},events),origin='https://tranhoangduc90.github.io';
+  const send=data=>request(app).post('/api/learning/screen-timings').type('text/plain')
+    .set('Origin',origin).send(JSON.stringify(data));
+  const event={version:'1234567890abcdef',role:'student',source:'retry',screen:'worksheet',
+    outcome:'timeout',elapsedMs:7001,requests:1,retries:1,bytes:0};
+  const action='a'.repeat(24),key='b'.repeat(24);
+  const extended={...event,action,sentAfterMs:19000,entry:'journey',paint:'unavailable',
+    hiddenStart:false,hiddenEnd:false,reason:'deadline'};
+  const step={kind:'request',action,key,sequence:1,stage:'start',waitMs:19,hidden:false,
+    network:'unavailable',problem:'timeout',endMs:7001,sentAfterMs:19000};
+  for(const invalid of [{...step,sequence:0},{...step,sequence:1000},{...step,key:'c'.repeat(23)},
+    {...step,waitMs:-1},{...step,action:'https://private.invalid'},{...step,path:'/test'},
+    {...step,problem:'token'},{...extended,reason:'private'},{...extended,entry:'student-ref'}])
+    await send([invalid]).expect(400);
+  assert.equal(events.length,0);
+  await send([event,extended,step]).expect(204);
+  assert.deepEqual(events.map(x=>x.schemaVersion),[1,2,2]);
+  assert.equal(events[2].type,'progress_log_request');assert.equal(events[2].key,key);
+  assert.equal(events[1].action,action);
+  const attempt=async(id,from=origin)=>request(app).get('/api/learning/teacher/options?view=entry')
+    .set('Origin',from).set('Accept','application/json,application/x-pl-'+id).expect(401);
+  for(const id of [action+'.0.'+key,action+'.10.extra',action+'.10.'+key+'x',action+'.01.'+key])await attempt(id);
+  await attempt(action+'.10.'+key,'https://example.test');
+  assert.ok(!events.some(e=>e.clientRequest));
+  await attempt(action+'.10.'+key);
+  const transport=events.filter(e=>e.type==='progress_log_transport');
+  assert.equal(transport.length,1);
+  assert.equal(transport[0].clientAction,action);
+  assert.equal(transport[0].clientSequence,10);
+  assert.equal(transport[0].clientRequest,key);
+  assert.equal(transport[0].status,401);
+});

@@ -378,7 +378,7 @@ test('dịch vụ demo từ chối biến một kho learning có sẵn thành kh
   } finally { await database.close(); }
 });
 
-test('kho bản thử cũ nhận bảng Journey khi khởi động lại và giữ nguyên lượt thử', async () => {
+test('kho bản thử cũ nhận bảng Journey và phiên bản bảng lớp, giữ nguyên lượt thử qua hai lần mở', async () => {
   const database = new PGlite();
   try {
     await initializeLearningDemoDatabase(database);
@@ -388,13 +388,33 @@ test('kho bản thử cũ nhận bảng Journey khi khởi động lại và gi�
       fetchSource: async () => source });
     await request(app).post('/api/demo/runs').set(demoHeaders)
       .send({ grant: grantFor(sourceTokenA, source) }).expect(201);
-    await database.exec('DROP TABLE learning.class_journey_plan;');
+    // Reconstruct the previous schema in this test's in-memory PGlite only.
+    const before = await database.query('SELECT id FROM learning.form_assignment ORDER BY id');
+    assert.ok(before.rows.length > 0);
+    await database.exec(`DROP TABLE learning.class_journey_plan;
+      DROP FUNCTION learning.capture_live_change() CASCADE;
+      DROP FUNCTION learning.record_live_change(uuid,uuid,text[]);
+      DROP TABLE learning.assignment_live_change, learning.assignment_live_revision;`);
     await initializeLearningDemoDatabase(database);
+    const revisions = () => database.query(
+      'SELECT assignment_id AS id,revision::text AS revision FROM learning.assignment_live_revision ORDER BY assignment_id'
+    );
+    assert.deepEqual((await revisions()).rows, before.rows.map(row => ({ ...row, revision: '0' })));
+    await database.query('UPDATE learning.form_assignment SET title=title WHERE id=$1', [before.rows[0].id]);
+    assert.equal((await revisions()).rows[0].revision, '0');
+    await database.query("UPDATE learning.form_assignment SET title=title || ' v2' WHERE id=$1", [before.rows[0].id]);
+    const changed = (await revisions()).rows;
+    assert.equal(changed[0].revision, '1');
+    await initializeLearningDemoDatabase(database);
+    assert.deepEqual((await revisions()).rows, changed);
     const readback = await database.query(`SELECT
       to_regclass('learning.class_journey_plan') AS plan_table,
       (SELECT count(*)::int FROM learning_demo.run) AS run_count`);
     assert.equal(readback.rows[0].plan_table, 'learning.class_journey_plan');
     assert.equal(readback.rows[0].run_count, 1);
+    await database.exec('DROP TABLE learning.assignment_live_change;');
+    await assert.rejects(initializeLearningDemoDatabase(database), /thiếu một bảng cập nhật/);
+    assert.deepEqual((await revisions()).rows, changed);
   } finally { await database.close(); }
 });
 
