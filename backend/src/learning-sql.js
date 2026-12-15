@@ -1431,8 +1431,11 @@ LEFT JOIN learning.class_journey_plan AS plan
 CROSS JOIN sessions
 CROSS JOIN reports;`;
 
+// Read the board marker in the same snapshot as the roster, never from a later query.
 export const fetchLearningTeacherDashboardSql = `SELECT
   assignment.id::text AS assignment_id,
+  (SELECT live.revision::text FROM learning.assignment_live_revision AS live
+    WHERE live.assignment_id=assignment.id) AS board_revision,
   assignment.title,
   assignment.session_number,
   assignment.class_name_snapshot AS class_name,

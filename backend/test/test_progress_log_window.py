@@ -1,5 +1,6 @@
 """Sanity checks for the read-only Progress Log operator report."""
 
+import datetime as dt
 import importlib.util
 import json
 from pathlib import Path
@@ -89,6 +90,64 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(report["apiMs"]["portal_token_refresh.ok"]["p95"], 85)
         self.assertEqual(report["stepsMs"]["assignment_open.tokenWaitMs"]["p95"], 78)
         self.assertNotIn("do-not-print", json.dumps(report))
+
+
+report = window.report
+start = dt.datetime(2026, 12, 15, 11, 20, tzinfo=dt.timezone.utc)
+def t(ms):
+    return start + dt.timedelta(milliseconds=ms)
+
+a = "1"*24
+k = "2"*24
+ref = "11111111-2222-4333-8444-555555555555"
+
+
+class WindowTest(unittest.TestCase):
+    def test_legacy_and_new(self):
+        action = {"type":"progress_log_screen","role":"teacher","version":"a"*16,
+                  "screen":"dashboard","source":"background","elapsedMs":55,
+                  "outcome":"ready","status":200,"correlation":ref,"device":"desktop"}
+        api = {"type":"progress_log_read","operation":"teacher_dashboard","classId":"2140",
+               "boardRevision":"9","boardTrace":"b"*16,"status":200,"correlation":ref,
+               "clientAction":a,"clientSequence":1,"clientRequest":k,"durationMs":15}
+        part = {"type":"progress_log_read","operation":"submit_part","status":201,
+                "boardTrace":"b"*16,"boardRevision":"8","replayed":False}
+        step = {"type":"progress_log_request","action":a,"key":k,"sequence":1,
+                "headerMs":22,"bodyMs":18,"stage":"parsed","network":"unavailable"}
+        proxy = {"key":a+".1."+k,"finished":f"{t(200).timestamp():.3f}",
+                 "duration":"0.021","headers":"0.015","status":200}
+        events = [dict(action,serverOccurredAt=t(0).isoformat()),
+                  dict(action,action=a,entry="teacher",mode="poll",revision="9",paint="frame",
+                       sentAfterMs=3000,serverOccurredAt=t(3200).isoformat()),
+                  step, dict(api,serverOccurredAt=t(200).isoformat()),part,dict(part,replayed=True),
+                  {**api,"operation":"assignment_open","clientRequest":None,
+                   "classMetadataRoute":"pinned_class","portalScheduleCache":"hit"}]
+        raw = [json.dumps(proxy)] + [t(100).isoformat()+" "+json.dumps(e) for e in events]
+        output = report(raw, start, t(3500))
+        self.assertEqual(output["counts"]["screens"], 2)
+        trace = output["transport"]
+        self.assertEqual(trace["coverage"]["allThree"], 1)
+        self.assertEqual(trace["coverage"]["legacyScreens"], 1)
+        self.assertEqual(trace["coverage"]["networkUnavailable"], 1)
+        self.assertEqual(trace["coverage"]["parts"], 1)
+        self.assertEqual(trace["board"]["poll.ackToBoardApiMs"]["p95"], 100)
+        self.assertEqual(trace["board"]["poll.ackToFrameEstimateMs"]["p95"], 155)
+        self.assertEqual(trace["metadataRoutes"], {"assignment_open.pinned_class.chưa ghi nhận/hit":1})
+        self.assertEqual(report(raw, t(200), t(201))["transport"]["coverage"]["proxyCalls"], 1)
+        self.assertEqual(report(raw, start, t(200))["transport"]["coverage"]["proxyCalls"], 0)
+        self.assertFalse(any(secret in json.dumps(output) for secret in (a, k, ref)))
+        dup = report(raw+[raw[0]])["transport"]
+        self.assertEqual(dup["coverage"]["ambiguous"], 1)
+        self.assertEqual(dup["board"], {})
+
+    def test_missing_links_do_not_imply_server_success(self):
+        step = dict(type="progress_log_request",action=a,key=k,sequence=1,stage="start",
+                    problem="offline",token="should-be-absent")
+        probe = report([json.dumps(step), '{"key": "bad", "status": 200}', "{"])["transport"]
+        self.assertEqual(probe["coverage"]["browserOnly"],1)
+        self.assertEqual(probe["coverage"]["request.offline"],1)
+        self.assertEqual(probe["coverage"]["noScreen"],1)
+        self.assertNotIn("should-be-absent",json.dumps(probe))
 
 
 if __name__ == "__main__":

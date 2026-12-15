@@ -419,7 +419,11 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       LEFT JOIN learning.class_journey_plan p ON p.erp_course_class_id=a.erp_course_class_id WHERE a.id=$1::uuid`,[assignmentId]))).rows[0];
     const portalId=row?.pinned_id||row?.binding_id||normalizeJourneySessionDates(row?.session_dates)
       .find(item=>item.sessionNumber===Number(row?.session_number))?.erpSessionId;
-    if(!portalId)return window;
+    if(!portalId){
+      if(timing)timing.portalScheduleRoute='no_binding';
+      return window;
+    }
+    if(timing)timing.portalScheduleRoute=forDisplay?'display':'admission';
     let schedule;
     try{
       const raw=await measureJourney(timing,'portalScheduleMs',()=>portalAssignmentReader(classId,{
@@ -928,6 +932,20 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         ]));
         const row = assertSingleRow(inserted, 'CHECKPOINT_NOT_SAVED', 'Không lưu được phần vừa hoàn thành.', 500);
         const attendance = await measureJourney(timing,'attendanceMs',()=>recordCheckpointAttendance(client, context, row.checkpoint_submission_id, submittedAt));
+        if(timing&&logger?.info){
+          // The trigger owns this assignment revision until COMMIT. Never pair a later write with this receipt.
+          timing.boardTrace=sha256(String(context.assignment_id)).slice(0,16);
+          await measureJourney(timing,'boardVersionMs',async()=>{
+            await client.query('SAVEPOINT board_version');
+            try{
+              const result=await client.query(`SELECT revision::text AS board_revision FROM learning.assignment_live_revision
+                WHERE assignment_id=$1::uuid AND transaction_id=txid_current()`,[context.assignment_id]);
+              timing.boardRevision=result.rows[0]?.board_revision;
+            }catch{
+              await client.query('ROLLBACK TO SAVEPOINT board_version');
+            }
+          });
+        }
         return {
           checkpointSubmissionId: row.checkpoint_submission_id,
           blockId,
@@ -1965,7 +1983,11 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         scoresByStudent.set(scoreRow.student_ref, current);
       }
       const submission=await readSubmissionWindow(pool,row.assignment_id,{withClass:true});
-      if(timing)timing.classId=submission.classId;
+      if(timing){
+        timing.classId=submission.classId;
+        timing.boardTrace=sha256(String(row.assignment_id)).slice(0,16);
+        timing.boardRevision=row.board_revision;
+      }
       const submissionWindow=await resolvePortalWindow(pool,row.assignment_id,submission.classId,submission.window,{forDisplay:true,timing});
       return {
         assignmentId: row.assignment_id,
