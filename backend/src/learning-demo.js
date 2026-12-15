@@ -75,6 +75,22 @@ export async function openLearningDemoDatabase(dataDir) {
   return database;
 }
 
+// The dashboard snapshot reads the same revision as the main service. Only run
+// the additive migration after proving this is an isolated demo database.
+async function ensureDemoBoardRevisions(database) {
+  const { rows: [state] } = await database.query(`SELECT
+    to_regclass('learning.assignment_live_revision') AS revisions,
+    to_regclass('learning.assignment_live_change') AS changes`);
+  if (state.revisions && state.changes) return;
+  if (state.revisions || state.changes) {
+    throw new Error('Kho thử thiếu một bảng cập nhật. Cần đối chiếu trước khi khởi động.');
+  }
+  const migration = await readFile(
+    new URL('../ops/learning-migrations/202610230001_teacher_live_updates.sql', import.meta.url), 'utf8'
+  );
+  await database.exec(migration);
+}
+
 export async function initializeLearningDemoDatabase(database) {
   // An additive catalog migration; does not alter or reset demo attempts.
   const marker = await database.query(`SELECT to_regclass('learning_demo.environment_marker') AS marker,
@@ -94,6 +110,7 @@ export async function initializeLearningDemoDatabase(database) {
     await database.exec(await readFile(new URL('../ops/learning-migrations/202610190001_checkpoint_attendance_source.sql', import.meta.url), 'utf8'));
     await database.exec(await readFile(new URL('../ops/learning-migrations/202610220001_assignment_management.sql', import.meta.url), 'utf8'));
     await database.exec(await readFile(new URL('../ops/learning-migrations/202611050002_form_catalog_archive.sql', import.meta.url),'utf8'));
+    await ensureDemoBoardRevisions(database);
     return;
   }
   if (marker.rows[0].learning_table) throw new Error('Từ chối biến kho dữ liệu khác thành kho demo.');
@@ -106,6 +123,7 @@ export async function initializeLearningDemoDatabase(database) {
   const runSql = await readFile(new URL('../ops/learning-demo/demo-run.sql', import.meta.url), 'utf8');
   await database.exec(runSql);
   await database.exec(await readFile(new URL('../ops/learning-migrations/202611050002_form_catalog_archive.sql', import.meta.url),'utf8'));
+  await ensureDemoBoardRevisions(database);
 }
 
 export function createDemoSourceFetcher({ url, secret, fetchImpl = fetch }) {
