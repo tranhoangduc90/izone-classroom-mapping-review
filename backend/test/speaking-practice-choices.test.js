@@ -79,3 +79,17 @@ test('same message can finish feedback and open a new question, never certify it
   await assert.rejects(check({...partial,feedbackQuote:5}),{code:'PRACTICE_PROGRESS_INVALID'});
   await assert.rejects(check({...complete,feedbackQuote:3,repeatQuote:6}),{code:'PRACTICE_QUESTION_CHANGED'});
 });
+
+test('opening tutor instructions are not evidence and do not shift original positions',async()=>{
+  const [exercise,question,answer,repeat]=exercises[0];
+  const setup={role:'user',text:'Bạn là một gia sư IELTS Speaking chuyên nghiệp. '+'EXAMPLE_ONLY '.repeat(100)};
+  const chat=[setup,...makeChat(question,answer,repeat)];
+  const result=await analyzePracticeConversation(chat,exercise,async(_,opts)=>{
+    const {prompt}=JSON.parse(opts.body);
+    assert.doesNotMatch(prompt,/EXAMPLE_ONLY/);
+    assert.match(prompt,/\[2\] assistant/);
+    return reply({matched:true,completed:true,confidence:.95,questionText:1,answerQuote:2,feedbackQuote:3,repeatQuote:4});
+  });
+  assert.deepEqual(result.completedTurns,[[2,3,4,5]]);
+  assert.ok(chat[0].text.includes('EXAMPLE_ONLY'));
+});

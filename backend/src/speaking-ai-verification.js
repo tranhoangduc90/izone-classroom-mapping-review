@@ -30,6 +30,13 @@ function evidenceCatalog(messages,strict,numberedReferences,learnerFields,assist
   // assigning the same display numbers. The full scoped keys never leave this map.
   const offset=scopeNumbers && scope ? 100 + parseInt(scope.slice(0,12),16)%800 : 0;
   messages.forEach((message,index)=>{
+    // The initial tutor setup contains demonstration answers. Keep it in the fingerprint
+    // and retain the original message positions, but never issue a selectable id for it.
+    if(choices && index===0 && message.role==='user' && message.text.length>1000 &&
+       /^(?:[#*\s]*vai trò[^\n]{0,100}\n[\s*#]*)?bạn là (?:một )?(?:gia sư|huấn luyện viên)(?: AI)? IELTS Speaking/iu.test(message.text.trim())){
+      lines.push('[1] Hướng dẫn thiết lập gia sư, không phải lượt thực hành.');
+      return;
+    }
     let serial=0;
     const allowed=message.role==='assistant'?assistantFields:learnerFields;
     const fields=choices && allowed.length?' ('+allowed.join(', ')+')':'';
