@@ -1,3 +1,4 @@
+import { SHORT, targeted, lessonForAttempt, scopedDefinition, materialFor, resultFields, freezeRoute } from './listening-routes.js';
 import {CODE,TOTAL_MS,ListeningError,fail,hash,secret,uuid,emptyDraft,validateContent,grade,statusMessage,
  issueLease,checkpoint,recoverCheckpoint,publicAttempt,checkLease,canonical,LISTENING_ANNOTATION_LIMIT} from './domain.js';
 import {timingFor} from './domain.js';
@@ -16,7 +17,7 @@ export async function transaction(pool,fn){
  catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }
 const initialState=()=>({attempts:[],events:[],firstCompleted:null,sequence:0});
-export function createListeningService({pool,context,clock=Date.now,pageBase,resolveCurrentOwner,journal=null,verifyClassroomEntry,verifyBinding=async()=>fail('OWNER_PROOF_REQUIRED','Chưa cấu hình đối chiếu chủ bản Docs.',503)}){
+export function createListeningService({pool,context,preHomework,clock=Date.now,pageBase,resolveCurrentOwner,journal=null,verifyClassroomEntry,verifyBinding=async()=>fail('OWNER_PROOF_REQUIRED','Chưa cấu hình đối chiếu chủ bản Docs.',503)}){
  const observedTransaction=createJournalTransaction({pool,transaction,journal,clock});
  const entryContext=createEntryContext({pool,context,schema:'listening_practice',fail,lessonFor:code=>authoredLesson(code),resolveCurrentOwner});
  async function guardEntry({documentId,code,token,entryToken}){
@@ -63,8 +64,9 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
   const preparation=classroomPreparation(b,clock);
   return{identity:{studentRef:b.student_ref,name:b.member.name,classCode:b.class_code,assignmentId:b.assignment_id||b.classroom_delivery_id,
    bindingId:b.id,entryMode:preparation?'classroom':b.document_id?'homework':'shared',documentId:b.document_id||b.owner_proof?.homework?.documentId||null,documentUrl:(b.document_id||b.owner_proof?.homework?.documentId)?`https://docs.google.com/document/d/${b.document_id||b.owner_proof.homework.documentId}/edit?tab=${encodeURIComponent(b.tab_id||b.owner_proof.homework.tabId)}`:null},
-   lesson:authoredLesson(b.code),attempts:state.attempts.map(publicAttempt),events,firstCompleted:state.firstCompleted,annotationLimit:LISTENING_ANNOTATION_LIMIT,
-   ...(preparation?{preparation,contentVersion:b.version}:{}),...(lease?{lease}:{}),...(definition?{definition:b.definition}:{})};
+   lesson:lessonForAttempt(b,state.attempts.at(-1)),
+   ...(targeted(b)&&preHomework?{listeningRoutes:true}:{}),attempts:state.attempts.map(publicAttempt),events,firstCompleted:state.firstCompleted,annotationLimit:LISTENING_ANNOTATION_LIMIT,
+   ...(preparation?{preparation,contentVersion:b.version}:{}),...(lease?{lease}:{}),...(definition?{definition:scopedDefinition(b.definition,state.attempts.at(-1))}:{})};
  }
  async function work(db,b){
   await db.query('INSERT INTO listening_practice.work(binding_id,state) VALUES($1,$2) ON CONFLICT DO NOTHING',[b.id,initialState()]);
@@ -92,6 +94,8 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
     const lease=proof?.id===a?.lease?.id&&['running','paused'].includes(a.status)&&clock()-a.lease.lastSeen<=7000?proof:undefined;
     return view(db,b,state,{lease,definition:Boolean(old.response.definition)});
    }
+   if (['begin','reset'].includes(kind) && targeted(b) && preHomework && !preHomework.legacy?.() && !input.variant)
+    fail('CLIENT_UPDATE_REQUIRED','Hãy tải lại trang để xem đúng lộ trình trước khi bắt đầu.',409);
    const result=await fn(db,b,state,record);await save(db,b,state);
    await db.query('INSERT INTO listening_practice.operation(binding_id,operation_id,fingerprint,response) VALUES($1,$2,$3,$4)',[b.id,input.operationId,fingerprint,result]);
    record(b,state,kind,input.operationId,{leaseIssued:Boolean(result.lease)});
@@ -106,8 +110,9 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
  }
  function submitted(a,b,state,method){
   a.status='submitted';a.method=method;a.completedAt=new Date(clock()).toISOString();a.submissionId=uuid();
-  if(method==='timeout')a.usedMs=timingFor(b.code).totalMs;
-  a.result=grade(a.draft.answers,b.answer_key,b.code,b.definition);a.finalScore=a.result.score;
+  if(method==='timeout')a.usedMs=timingFor(a.code||b.code).totalMs;
+  const material=materialFor(b,a);
+  a.result=grade(a.draft.answers,material.answer_key,a.code||b.code,material.definition);a.finalScore=a.result.score;
   state.firstCompleted??=a.no;
   // Giữ proof cuối để gửi lại đúng snapshot đã khóa; không nhận sửa bài sau nộp.
   a.finalDraftHash=hash(JSON.stringify(a.draft));
@@ -320,24 +325,52 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
    return{token,...await view(db,b,state)};
   });
  }
+ async function issueNew(db,b,state,input,record){
+  const code=targeted(b)&&preHomework ? await preHomework.authorize(b,state,input.variant) : b.code;
+  const {a,lease}=createAttempt(state,input.owner,code);
+  freezeRoute(a,b);
+  if(r2Eligible(scopedDefinition(b.definition,a).audio.sha256))a.audioDeliveryPolicy=R2_POLICY;
+  if(a.route)preHomework?.audit('begin',b,{count:a.route.questionCount,attemptId:a.id});
+  await enqueue(db,b,state,a,record);return view(db,b,state,{lease,definition:true});
+ }
+ async function study(input,clip=false){
+  return transaction(pool,async db=>{
+   const b=await binding(db,{token:input.token});
+   if(!targeted(b)||!preHomework)fail('NOT_AVAILABLE','Bài này không có phần ôn.',404);
+   requireClassroomStart(b,clock);
+   if(b.assignment_status!=='open')fail('ASSIGNMENT_CLOSED','Bài chưa mở hoặc đã đóng.');
+   const state=await work(db,b),last=state.attempts.at(-1);
+   if ((last?.id||null)!==(input.attemptId||null)) fail('ATTEMPT_CHANGED','Lượt làm bài đã thay đổi. Hãy tải lại trang.');
+   if(last?.status==='running')fail('ATTEMPT_ACTIVE','Bạn đang làm bài chính. Hãy tiếp tục lượt hiện tại.');
+   if(last?.status==='paused')checkLease(last,input.lease);
+   const before=state.listeningPre?.revision;
+   const result=await preHomework.step(b,state,input,clip);
+   if(before!==state.listeningPre?.revision)await save(db,b,state);
+   return result;
+  });
+ }
  const begin=input=>operation(input,'begin',async(db,b,state,record)=>{
   requireClassroomStart(b,clock);
   if(b.assignment_status!=='open')fail('ASSIGNMENT_CLOSED','Bài chưa mở hoặc đã đóng.');
   if(state.attempts.length)fail('ATTEMPT_EXISTS','Bạn đã có lần làm bài. Dùng Tiếp tục hoặc Reset.');
-  const{a,lease}=createAttempt(state,input.owner,b.code);if(r2Eligible(b.definition.audio.sha256))a.audioDeliveryPolicy=R2_POLICY;await enqueue(db,b,state,a,record);return view(db,b,state,{lease,definition:true});
+  return issueNew(db,b,state,input,record);
  });
  const resume=input=>operation(input,'resume',async(db,b,state,record)=>{
   const a=active(state,input.attemptId);
+  if(a.code===SHORT&&input.variant!=='parts34')fail('CLIENT_UPDATE_REQUIRED','Hãy tải lại trang để tiếp tục bài 20 câu.',409);
   if(input.recovery){if(!recoverCheckpoint(a,input.recovery.snapshot,input.recovery.lease,clock()))return view(db,b,state);}
   else if(a.progressRecovery)return view(db,b,state);
-  if(a.usedMs>=timingFor(b.code).totalMs){submitted(a,b,state,'timeout');await enqueue(db,b,state,a,record);return view(db,b,state);}
+  if(a.usedMs>=timingFor(a.code||b.code).totalMs){submitted(a,b,state,'timeout');await enqueue(db,b,state,a,record);return view(db,b,state);}
   const lease=issueLease(a,input.owner,clock());return view(db,b,state,{lease,definition:true});
  });
  async function activate(input){
   return transaction(pool,async db=>{
    const b=await binding(db,{token:input.token}),state=await work(db,b),a=active(state,input.attemptId);checkLease(a,input.lease);
    if(a.lease.activationCancelled||a.lease.activated&&a.status!=='running')fail('LEASE_REACTIVATION_REQUIRED','Lần làm bài đã tạm dừng. Nhấn Tiếp tục để mở lại.');
-   if(!a.lease.activated){a.lease.activated=true;a.lease.lastSeen=clock();a.lease.startedAt=clock();a.status='running';await save(db,b,state);}
+   if(!a.lease.activated){a.lease.activated=true;a.lease.lastSeen=clock();a.lease.startedAt=clock();a.status='running';
+    if(a.route?.readAheadMs && a.usedMs<a.route.readAheadMs)
+     preHomework?.audit('read_ahead',b,{attemptId:a.id,positionMs:a.usedMs,remainingMs:a.route.readAheadMs-a.usedMs});
+    await save(db,b,state);}
    return view(db,b,state);
   });
  }
@@ -348,7 +381,7 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
    if(a.status==='paused'&&!pause)fail('ATTEMPT_PAUSED','Lần làm bài đang tạm dừng.');
    if(pause){if(!recoverCheckpoint(a,input.snapshot,input.lease,clock())){await save(db,b,state);record(b,state,'pause');return view(db,b,state);}}
    else checkpoint(a,input.snapshot,input.lease,clock());
-   if(a.usedMs>=timingFor(b.code).totalMs){submitted(a,b,state,'timeout');await enqueue(db,b,state,a,record);}
+   if(a.usedMs>=timingFor(a.code||b.code).totalMs){submitted(a,b,state,'timeout');await enqueue(db,b,state,a,record);}
    else if(pause){a.status='paused';a.lease.activationCancelled=true;}
    await save(db,b,state);if(pause)record(b,state,'pause');return view(db,b,state);
   });
@@ -362,12 +395,12 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
    checkLease(old,input.lease);if(input.snapshot)recoverCheckpoint(old,input.snapshot,input.lease,clock());
    old.status='reset';old.endedAt=new Date(clock()).toISOString();
   }
-  const{a,lease}=createAttempt(state,input.owner,b.code);if(r2Eligible(b.definition.audio.sha256))a.audioDeliveryPolicy=R2_POLICY;await enqueue(db,b,state,a,record);return view(db,b,state,{lease,definition:true});
+  return issueNew(db,b,state,input,record);
  });
  const submit=input=>operation(input,'submit',async(db,b,state,record)=>{
   const a=active(state,input.attemptId);if(!recoverCheckpoint(a,input.snapshot,input.lease,clock()))return view(db,b,state);
-  if(input.method==='timeout'&&a.usedMs<timingFor(b.code).totalMs)fail('TIME_NOT_EXHAUSTED','Máy chủ chưa xác nhận dùng hết giờ.');
-  submitted(a,b,state,a.usedMs>=timingFor(b.code).totalMs?'timeout':'manual');await enqueue(db,b,state,a,record);return view(db,b,state);
+  if(input.method==='timeout'&&a.usedMs<timingFor(a.code||b.code).totalMs)fail('TIME_NOT_EXHAUSTED','Máy chủ chưa xác nhận dùng hết giờ.');
+  submitted(a,b,state,a.usedMs>=timingFor(a.code||b.code).totalMs?'timeout':'manual');await enqueue(db,b,state,a,record);return view(db,b,state);
  });
  async function journalScopes({token}){
   if(!token)fail('UNAUTHORIZED','Phiên học viên không còn hợp lệ.',401);
@@ -381,7 +414,7 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
   const b=await binding(pool,{token}),state=(await pool.query('SELECT state FROM listening_practice.work WHERE binding_id=$1',[b.id])).rows[0]?.state;
   const a=state?.attempts.find(x=>x.id===attemptId&&x.status==='submitted');
   if(!a)fail('RESULT_NOT_AVAILABLE','Chỉ mở đáp án sau khi nộp bài.',404);
-  return{...await view(pool,b,state),attempt:publicAttempt(a),key:b.answer_key,explanations:b.explanations,definition:b.definition,contentVersion:b.version};
+  return{...await view(pool,b,state),attempt:publicAttempt(a),...resultFields(b,a)};
  }
  async function teacherResult({submissionId,email,subject}){
   const rows=(await pool.query(`SELECT w.binding_id,w.state,a.class_id FROM listening_practice.work w
@@ -390,12 +423,12 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
   if(rows.length!==1)fail('RESULT_NOT_FOUND','Không tìm thấy kết quả.',404);
   if(!await context.teacher(rows[0].class_id,email,subject))fail('ACCESS_DENIED','Tài khoản này chưa có quyền lớp.',403);
   const b=await binding(pool,{bindingId:rows[0].binding_id,history:true}),state=rows[0].state,a=state.attempts.find(x=>x.submissionId===submissionId);
-  return{...await view(pool,b,state),attempt:publicAttempt(a),key:b.answer_key,explanations:b.explanations,definition:b.definition,contentVersion:b.version};
+  return{...await view(pool,b,state),attempt:publicAttempt(a),...resultFields(b,a)};
  }
  async function audioAccess({token,attemptId}){
   const b=await binding(pool,{token}),state=(await pool.query('SELECT state FROM listening_practice.work WHERE binding_id=$1',[b.id])).rows[0]?.state;
   const a=active(state||initialState(),attemptId);
-  return{sha256:b.definition.audio.sha256,r2Direct:a.audioDeliveryPolicy===R2_POLICY};
+  return{sha256:scopedDefinition(b.definition,a).audio.sha256,r2Direct:a.audioDeliveryPolicy===R2_POLICY};
  }
  async function configureAssignment({assignmentId,status}){
   return transaction(pool,async db=>{
@@ -418,6 +451,6 @@ export function createListeningService({pool,context,clock=Date.now,pageBase,res
   if(!row)fail('JOB_NOT_BLOCKED','Chỉ gửi lại công việc đã bị chặn.',409);return{jobId,status:'pending'};
  }
  const classroomEntry=createClassroomPracticeEntry({pool,transaction,clock,pageBase,verifyClassroomEntry,binding,view,initialState});
- return{entryContext:entryContext.resolve,classroomCopy:classroomEntry.copy,classroomLogin:classroomEntry.login,guardEntry,journalScopes,audioAccess,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,classroomDelivery,lessonCatalog,lessonRoster,sharedLogin,
+ return{study,entryContext:entryContext.resolve,classroomCopy:classroomEntry.copy,classroomLogin:classroomEntry.login,guardEntry,journalScopes,audioAccess,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,classroomDelivery,lessonCatalog,lessonRoster,sharedLogin,
   teacherProgress:createTeacherProgress({pool,context})};
 }

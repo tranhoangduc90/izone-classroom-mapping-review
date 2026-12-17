@@ -41,6 +41,11 @@ export function validateSnapshot(input,code=CODE,attemptId){
  const l=authoredLesson(code),ids=l?.questionIds;
  const schema=l?snapshotSchema.extend({answers:z.record(z.string(),answer).refine(a=>Object.keys(a).every(n=>ids.includes(n))),flags:z.array(z.number().int().refine(n=>ids.includes(String(n)))).max(ids.length),activeQuestion:z.number().int().refine(n=>ids.includes(String(n))),tab:z.enum([...new Set(l.groups.map(g=>g.kind))]),highlighted:z.array(z.enum(l.paragraphs)).max(l.paragraphs.length),audioPosition:z.number().min(0).max(l.audioMs/1000)}):snapshotSchema;
  const parsed=schema.safeParse(input);
+ if(parsed.success && l?.readAheadMs && parsed.data.audioPosition*1000 < l.readAheadMs){
+  const p=l.parts[0],d=parsed.data;
+  if(d.activeQuestion>p.end || d.flags.some(n=>n>p.end) || Object.entries(d.answers).some(([n,v])=>+n>p.end&&v))
+   fail('INVALID_DRAFT','Trong thời gian đọc trước, chỉ làm việc với Part 3.',400);
+ }
  if(!parsed.success){
   const fields=[...new Set(parsed.error.issues.map(({path:[field]})=>Object.hasOwn(snapshotSchema.shape,field)?field:'snapshot'))];
   const annotationCount=Array.isArray(input?.annotations)?input.annotations.length:undefined;
@@ -128,7 +133,9 @@ export function checkpoint(a,input,lease,clock,{recovery=false}={}){
  if(draft.audioPosition+0.3<(a.draft.audioPosition||0))fail('AUDIO_REWIND_DENIED','Không tua lại trong lượt đang làm.',400);
  if(a.phase!=='review'&&draft.phase==='review'){
   if(used<timing.audioMs-1000||draft.audioPosition<timing.audioMs/1000-0.3)fail('AUDIO_NOT_FINISHED','Audio chưa kết thúc.',400);
-  a.phase='review';a.usedMs=Math.min(timing.totalMs,Math.max(timing.audioMs,used));
+  // Không tính phần chờ phát vào hai phút rà khi vừa nhận sự kiện kết thúc.
+  const elapsed=a.route?.clock==='audio-v1'?Math.min(used,a.lease.baselineMs+draft.activeMs):used;
+  a.phase='review';a.usedMs=Math.min(timing.totalMs,Math.max(timing.audioMs,elapsed));
  }else{
   if(a.phase==='review'&&draft.phase!=='review')fail('AUDIO_REPLAY_DENIED','Lượt này đã chuyển sang rà bài.',400);
   a.usedMs=Math.min(a.phase==='review'?timing.totalMs:timing.audioMs-1,used);
@@ -136,6 +143,17 @@ export function checkpoint(a,input,lease,clock,{recovery=false}={}){
  draft.audioPosition=Math.min(timing.audioMs/1000,draft.audioPosition);
  if(a.phase==='review')draft.audioPosition=timing.audioMs/1000;
  if(increase>0)a.lease.awaitingPlayback=false;
+ if((a.route?.clock==='audio-v1'||timing.readAheadMs) && a.phase==='listening'){
+  // Hai lộ trình mới của Buổi 15 không trừ thời gian chờ tải, chờ phát hoặc khi bị khựng.
+  const previous=Math.round((a.draft.audioPosition||0)*1000);
+  const position=Math.max(previous,Math.round(draft.audioPosition*1000));
+  const limit=a.lease.baselineMs+Math.max(0,clock-a.lease.startedAt)+1000;
+  if(position>limit || position>previous&&!a.lease.activated)fail('AUDIO_POSITION_INVALID','Thời gian phát không hợp lệ.',400);
+  if(previous<timing.readAheadMs && position>=timing.readAheadMs)
+   console.info(JSON.stringify({event:'listening_read_ahead_complete',attemptId:a.id,position}));
+  draft.audioPosition=position/1000;
+  a.usedMs=Math.min(timing.audioMs-1,position);
+ }
  a.lease.acceptedActiveMs=a.usedMs-a.lease.baselineMs;
  a.lease.lastSeen=clock;a.draft=draft;
  delete a.progressRecovery;

@@ -1,3 +1,4 @@
+import {loadListeningPreparation} from './listening-preparation.js';
 import {readFile} from 'node:fs/promises';
 import {hash} from './domain.js';
 import crypto from 'node:crypto';
@@ -32,7 +33,8 @@ else{auth=new OAuth2Client(c.LISTENING_DOCS_CLIENT_ID,c.LISTENING_DOCS_CLIENT_SE
 const docs=createDocsAdapter(auth);
 const verifyBinding=createOwnerVerifier({url:c.LISTENING_OWNER_SOURCE_URL,key:c.LISTENING_OWNER_SOURCE_KEY,auth,docs});
 const verifyClassroomEntry=classroomPracticeSource();
-const service=createListeningService({pool,context,pageBase:c.LISTENING_PAGE_BASE,resolveCurrentOwner:input=>readOwnerSource({url:c.LISTENING_OWNER_SOURCE_URL,key:c.LISTENING_OWNER_SOURCE_KEY},input),verifyBinding,verifyClassroomEntry,journal:journalRuntime?.metadata});
+const preHomework=await loadListeningPreparation({context,Pool:pg.Pool});
+const service=createListeningService({pool,context,preHomework,pageBase:c.LISTENING_PAGE_BASE,resolveCurrentOwner:input=>readOwnerSource({url:c.LISTENING_OWNER_SOURCE_URL,key:c.LISTENING_OWNER_SOURCE_KEY},input),verifyBinding,verifyClassroomEntry,journal:journalRuntime?.metadata});
 const registerCta=createCtaRegistrar({pool,service,context,docs,entryKey:c.LISTENING_ADMIN_KEY,
  resolveOwner:createOwnerResolver({url:c.LISTENING_OWNER_SOURCE_URL,key:c.LISTENING_OWNER_SOURCE_KEY}),
  pageBase:c.LISTENING_PAGE_BASE,verifyClassroomCopy:verifyClassroomCopy(auth),
@@ -42,6 +44,7 @@ const verifier=new OAuth2Client(c.LISTENING_GOOGLE_CLIENT_ID);
 const audioHash=crypto.createHash('sha256').update(await readFile(c.LISTENING_AUDIO_FILE)).digest('hex');
 const review=await loadReview(c.LISTENING_REVIEW_FILE,audioHash);
 const mediaCatalog=await loadMediaCatalog(c.LISTENING_MEDIA_CATALOG);
+if(preHomework)Object.assign(mediaCatalog,await loadMediaCatalog(process.env.LISTENING_PRE_HOMEWORK_DIR+'/media.json'));
 const app=createApp({pool,service,registerCta,review,mediaCatalog,audioFile:c.LISTENING_AUDIO_FILE,audioHash,origins:c.origins,googleClientId:c.LISTENING_GOOGLE_CLIENT_ID,adminKey:c.LISTENING_ADMIN_KEY,journal:journalRuntime?.intake,
  verifyGoogle:async credential=>(await verifier.verifyIdToken({idToken:credential,audience:c.LISTENING_GOOGLE_CLIENT_ID})).getPayload()});
 const resolveSharedHomework=createSharedHomeworkResolver({url:c.LISTENING_OWNER_SOURCE_URL,key:c.LISTENING_OWNER_SOURCE_KEY,auth,docs});

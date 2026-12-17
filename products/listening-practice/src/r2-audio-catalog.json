@@ -2242,5 +2242,180 @@
         "sha256": "11fb21aa1ae94689a7ecd4d15b80f20743c3f94731f15dc64ed8411703a6910a"
       }
     ]
+  },
+  "182d415359c2d0ca67ba8d694d75c2d2f10270f1439a733d6c41258ea5159999": {
+    "id": "listening-15-parts34",
+    "sha256": "182d415359c2d0ca67ba8d694d75c2d2f10270f1439a733d6c41258ea5159999",
+    "byteLength": 14082342,
+    "url": "https://tranhoangduc90.github.io/izone-ai-team-pages/listening-practice/audio-assets/c21-t1-parts34-182d415359c2d0ca.mp3",
+    "chunks": [
+      {
+        "byteLength": 524288,
+        "sha256": "62d58e48fd64df2d6a33abebcf4447e963a5d933d2715f3d4f375f7279592c21"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "70c7e8b3522bbb880a52decd4a60de364b830b6d0ff0f11957672f29b6c6b7c8"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "4175bf3a6a270ab4ad8bbfe9ed48693dde61a7b60f8617f559fa7b8e1bb1c963"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "221cd02c684ee677bb8c90a3469a561ec418db30db4eb09800f92bdc76f673d6"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "416e65e3813375b1439e551dc350034f46a50b9b18f49c36bc8c35d1ee6a7300"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "756fed077a238b511a785ef87490e82a1fd30e2aeb63b73f835c9ced66f7a2e6"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "664690d4a43d759e4f409f552f544b8a14e99ed9b4099bb27a7f9e1e92e1ceed"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "4fdf97706fc195b90c1c5e74fefdcef6b745ab9f8cb50d227cb3fab24c16a6f3"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "0764aa9aee2dc561d370da247bd726092b2308b0df642593c3ec644260018c41"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "a104446a7d3f1807dddf5dbb9abba72fbf28221dcd34f5585246d6181bd981c4"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "879adf07b854d884e561fa1862a113b80f33cee14250bf31f835533256b0de05"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "fb2c40448d33ade7c7ca6ecfb97ec366e13052ce41324e6d9a19bb6490adbaf5"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "a701ca41a3fc4d396983afbcf45612b19a2103603cbad77e58889209d0170d9f"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "19fe55d39e129f209ec39cb2ae49d1cad6a785a72b6d3b252f796816384ec977"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "651bdc0f0dd10a0c6526fbe7906f10f9748f22f6c70be1f36659d7089498ba0a"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "0da73db1ed6f6cb547b2ecad7b7d888d680476f11baf8f0f4bea61628355b307"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "d17b61a678e3b172a08995e76449e647259bed6402db9080c6ae6bae5d9dc450"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "42aca54f6aea0197f61caf6a035da0a2ed491bb6237d31817cb9f0b8707a64e9"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "43d115604e464103e3df2aecd386782e1ec1dc6f58505ccd93e7d91e5d56b70a"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "446b41f668b188e5961280f2a891f7aca5ebdbdb1f3d331696b1d81b1e8600d1"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "22424360f67d712310ef91e8e624a54d404dc2f38b12e1f74a7b7aeb867e6d89"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "beaccf6f9bd0269be48dfa71b106a0088b5185b90d44f9173bb0625d014f8ee7"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "49f555d73b1d85a6f061ce36826d454a95b877a7aaf0a38cac59cc40e7313c13"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "c4d214be5cc334ff557ab1de0b98da54fa29d093fb95128a6607045c167dda21"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "ba97427aa5c9aa6db6ee1d3d56eb9e8798af43242908e31af19b570ff2de1a1e"
+      },
+      {
+        "byteLength": 524288,
+        "sha256": "02d0d695d7aec6e8e8fb96ec0440dedabd0275bc79ae15835ca42285a89f4204"
+      },
+      {
+        "byteLength": 450854,
+        "sha256": "d9b4124f5ff23968809310c56a7c404a691e2063686ef4a2eb8960a153beb0fa"
+      }
+    ],
+    "key": "public-audio/182d415359c2d0ca67ba8d694d75c2d2f10270f1439a733d6c41258ea5159999.mp3",
+    "pagesChunks": [
+      {
+        "byteLength": 1048576,
+        "sha256": "215c2f19e06723c6c1cad450ccf1615b583c22077c82f98d34c1a5a27c010caa"
+      },
+      {
+        "byteLength": 1048576,
+        "sha256": "d4ee34c3342d2c9f6a5b85fb62d054aa7193aa94b9cdeb1cf424e71ef4daf841"
+      },
+      {
+        "byteLength": 1048576,
+        "sha256": "a7fc22a53dd93a021682f1de343fba0d83d1e4880bfd41b97efe1f6a6b77d1f4"
+      },
+      {
+        "byteLength": 1048576,
+        "sha256": "224d9d77d45823cb991ccf18ef9eeb3ef76638722850bb1e3ad042ae3416aa21"
+      },
+      {
+        "byteLength": 1048576,
+        "sha256": "2644c8f066750c0288451fce73220e8f7416aa2dc4c8acb1e8215a81829deb80"
+      },
+      {
+        "byteLength": 1048576,
+        "sha256": "34a0875aa66e2e9cb47c7707053501ad7c3f8c59c78a5160c1afca18f8ab1ee9"
+      },
+      {
+        "byteLength": 1048576,
+        "sha256": "8c4d7e88bcfa48520ce6885529357dac492b5d354fa78cec9e130b00ee861400"
+      },
+      {
+        "byteLength": 1048576,
+        "sha256": "905e70c0e67137703d02d75b9b10f2ffa4c7be10830c23ecb7245acd36534c38"
+      },
+      {
+        "byteLength": 1048576,
+        "sha256": "69399de3767a1d0a61c2d71df650a1b3da41836fd2d18878b046ef0a78a4b447"
+      },
+      {
+        "byteLength": 1048576,
+        "sha256": "87d82899face7284789b938141b70f4bd74ce3b83035a0992c174bd681a5fa7f"
+      },
+      {
+        "byteLength": 1048576,
+        "sha256": "4aa47f0e7f222392f215b38b5404801ac4ee654af2716fbc7e67ec958cbb492c"
+      },
+      {
+        "byteLength": 1048576,
+        "sha256": "49f7c0ac299ce94cbb244acb4298bd377b268351dbd927f4bd069a06a2039732"
+      },
+      {
+        "byteLength": 1048576,
+        "sha256": "6fd2098f8b6f9a4fcd10f8303fff8a7c64b350069cca090e888fc0cb8dec5cf3"
+      },
+      {
+        "byteLength": 450854,
+        "sha256": "d9b4124f5ff23968809310c56a7c404a691e2063686ef4a2eb8960a153beb0fa"
+      }
+    ]
   }
 }

@@ -1,3 +1,4 @@
+import {scopedDefinition} from './listening-routes.js';
 import { CODE, fail, hash } from './domain.js';
 
 // Đọc bản học viên đã lưu, độc lập với đường mở bài/đồng hồ/nộp bài.
@@ -40,7 +41,7 @@ export function createTeacherProgress({ pool, context }) {
     }
     return { code, class: { classId, classCode: rows[0]?.class_code || classId }, students: [...people.values()] };
   }
-  async function detail({ id }, identity) {
+  async function detail({ id, attemptId }, identity) {
     const row = (await pool.query(`SELECT b.id,b.student_ref,b.document_id,b.tab_id,
       a.class_id,a.class_code,a.id AS assignment_id,c.code,c.version,c.definition,
       ARRAY(SELECT jsonb_object_keys(c.answer_key)) AS question_ids,w.state,w.updated_at
@@ -49,10 +50,11 @@ export function createTeacherProgress({ pool, context }) {
     if (!row) fail('RESULT_NOT_FOUND', 'Không tìm thấy bài được giao.', 404);
     await authorize(row.class_id, identity);
     const member = await context.student(row.class_id, row.student_ref);
-    const definition = structuredClone(row.definition);
+    const selected = (row.state?.attempts || []).find(a=>a.id===attemptId) || row.state?.attempts?.at(-1);
+    const definition = structuredClone(scopedDefinition(row.definition,selected));
     // Trang giảng viên chỉ nhận câu hỏi; không tạo đường tải âm thanh khi xem nháp.
     delete definition.audio;
-    const attempts = (row.state?.attempts || []).map(attempt => ({ id: attempt.id, no: attempt.no,
+    const attempts = (row.state?.attempts || []).map(attempt => ({ id: attempt.id, no: attempt.no, ...(attempt.route?{route:attempt.route}:{}),
       status: attempt.status, startedAt: attempt.startedAt, completedAt: attempt.completedAt || null,
       submissionId: attempt.submissionId || null, usedMs: attempt.usedMs, phase: attempt.phase,
       answers: structuredClone(attempt.draft?.answers || {}), notes: attempt.draft?.notes || '',
@@ -60,7 +62,7 @@ export function createTeacherProgress({ pool, context }) {
       ...(attempt.status === 'submitted' ? { finalScore: attempt.finalScore, result: attempt.result } : {}) }));
     return { id: row.id, code: row.code, version: row.version, assignmentId: row.assignment_id,
       student: { studentRef: row.student_ref, name: member?.name || 'Học viên không còn trong danh sách đang học', classCode: row.class_code },
-      savedAt: row.updated_at, definition, questionIds: row.question_ids, attempts,
+      savedAt: row.updated_at, definition, questionIds: definition.lesson?.variant ? definition.lesson.questionIds : row.question_ids, attempts,
       documentUrl: row.document_id ? `https://docs.google.com/document/d/${row.document_id}/edit?tab=${encodeURIComponent(row.tab_id)}` : null };
   }
   async function entry({ entryToken, documentId, code }, identity) {
@@ -87,7 +89,7 @@ export function mountTeacherProgress(app, { service, teacherSessions, z, wrap })
   for (const [method, path, schema, action] of routes) app[method](path, wrap(async (req, res) => {
     const identity = await teacherSessions.read(req);
     const input = schema.parse(action === 'detail' ? req.params : method === 'get' ? req.query : req.body);
-    const result = await service[action](input, identity);
+    const result = await service[action](action==='detail'&&req.query.attemptId?{...input,attemptId:z.uuid().parse(req.query.attemptId)}:input, identity);
     await teacherSessions.refresh(req, res, identity);
     res.set('Cache-Control', 'private, no-store');res.json(result);
   }));

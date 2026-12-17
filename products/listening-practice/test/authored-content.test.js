@@ -49,7 +49,18 @@ test('bài mới qua API/SQL: đủ câu ngoài range mẫu, phục hồi, chấ
   await f.pool.query('DELETE FROM listening_practice.doc_job WHERE binding_id<>$1',[login.identity.bindingId]);
   const beforeDocs=(await f.pool.query('SELECT state,updated_at FROM listening_practice.work WHERE binding_id=$1',[login.identity.bindingId])).rows;
   const homework=homeworkDocsFixture({code:bundle.code,documentId,tabId:f.registration.tabId,cta:CTA,entryUrl:reg.entryUrl,prefix:'Listening thực chiến (tự động): ',heading:STATUS_HEADING});
-  const worker=createDocsWorker({pool:f.pool,docs:homework.docs});
+  // Listening dùng đúng cặp nút mở bài và mã ngay dưới nút. Giữ ô nhập tay của mẫu Docs dùng chung.
+  const read=async id=>{
+    const doc=await homework.docs.read(id);
+    const items=doc.tabs[0].documentTab.body.content;
+    const [code,button]=items;
+    const run=code.paragraph.elements[0];
+    run.startIndex=button.paragraph.elements[0].endIndex;
+    run.endIndex=run.startIndex+run.textRun.content.length;
+    [items[0],items[1]]=[button,code];
+    return doc;
+  };
+  const worker=createDocsWorker({pool:f.pool,docs:{...homework.docs,read}});
   for(let i=0;i<4&&await worker.once();i++);
   const docJobs=(await f.pool.query('SELECT status,payload FROM listening_practice.doc_job WHERE binding_id=$1 ORDER BY sequence',[login.identity.bindingId])).rows;
   assert.equal(docJobs.length,3);assert.ok(docJobs.every(j=>j.status==='verified'));
