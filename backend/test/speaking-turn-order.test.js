@@ -109,3 +109,18 @@ test('a preview of semi-free practice is not its first assignment',()=>{
   assert.deepEqual(rows[2].positions,[9,10,12,13]);
   assert.deepEqual(rows[3].positions,[13,14,14,15]);
 });
+
+test('a tutor correction can be repeated only after a personal answer and explicit confirmation',async()=>{
+  const feedback=tutor('Add the detail about July.\n'+repeat.text+'\nQuestion 2\nWhat do you buy at the market?');
+  const receipt=tutor('Bạn đã sử dụng phiên bản nâng cấp của câu trả lời trước.');
+  const messages=[q,a,feedback,repeat,receipt];
+  const {confirmedRevisions}=await import('../src/speaking-practice-worker.js');
+  assert.equal(confirmedRevisions(messages).length,1);
+  const r=await analyzePracticeConversation(messages,'verbs',async()=>verdict([yes]));
+  assert.deepEqual(r.completedTurns,[[1,2,3,4]]);
+  for(const bad of [messages.slice(0,-1),[q,a,feedback,repeat,g],[q,repeat,feedback,repeat,receipt],
+    [tutor(q.text+'\n'+a.text),a,feedback,repeat,receipt],[q,a,f,repeat,receipt],
+    [q,a,tutor(f.text+'\n'+repeat.text),repeat,receipt]]){
+    assert.equal(confirmedRevisions(bad).length,0);
+  }
+});
