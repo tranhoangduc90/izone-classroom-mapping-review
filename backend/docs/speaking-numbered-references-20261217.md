@@ -12,3 +12,9 @@
 Gom speaking_check_decision theo jobId, part, status và basis. Tách accepted theo standard và chatbot_completion. Đối chiếu speaking_evidence_validation_failed theo jobId, jobAttempt và responseAttempt rồi so với speaking_ai_worker_metrics cho thời gian và số cuộc gọi. Giữ sự kiện cũ kể cả khi chưa có referenceMode. Với dữ liệu cũ dùng trạng thái link mới nhất và acceptanceBasis, không suy kết quả cuối từ last_error. Nếu không có sự kiện kết thúc thì kiểm trạng thái job thay vì coi là đạt. Không ghi nội dung hội thoại vào log.
 
 Kiểm hồi quy trong test/speaking-ai-verification, story-outcome, story-checker, story-detail, how-to, object, object-lesson14, practice-choices, check-worker, teacher-progress và progress-docs. Khi quay lui, khôi phục đúng container và cấu hình trước phát của từng dịch vụ, đối chiếu health và mã nguồn. Giữ nguyên dữ liệu học viên.
+
+## Máy chủ xác định thứ tự luyện tập
+
+- Cả hai dịch vụ dùng practiceTurns trong speaking-practice-worker.js cho Bước 3 có cấu trúc. Máy chủ xác định câu hỏi, lượt trả lời, góp ý và lượt nói lại. Phản hồi có thể giao ngay câu kế tiếp. Quay lại câu trước cần bằng chứng riêng. AI chỉ xét nội dung từng bộ đã ghép. Bài rút gọn câu còn ở Bước 2 có dấu hiệu rõ thì báo thiếu bước áp dụng.
+- Speaking độc lập dùng orderedOutcome trong speaking-story-outcome-checker.js cho tám bước Kết cục và ý nghĩa. Kiểm vai, thứ tự và trùng lặp trước khi xét nội dung. Bài Kết cục và bài Chi tiết có lịch sử gộp trong một tin theo copiedStoryContext sẽ yêu cầu hội thoại gốc nếu không có xác nhận hoàn thành hợp lệ.
+- Nếu cấu trúc không rõ, giữ bộ kiểm dẫn chứng hiện có. Không suy đủ bài từ số lượt. Tra orderSource trong speaking_check_decision và evidence để tách luồng server khỏi luồng cũ. Tách riêng acceptanceBasis để biết có dùng xác nhận cuối của chatbot hay không. Sự kiện cũ có thể thiếu orderSource. Kiểm bằng test/speaking-turn-order.test.js.
