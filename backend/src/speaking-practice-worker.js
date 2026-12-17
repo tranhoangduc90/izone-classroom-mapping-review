@@ -35,7 +35,7 @@ export async function analyzePracticeConversation(messages, exerciseTitle, call 
     'Để đạt, phải thấy học viên thực hiện bài tập, sau đó áp dụng vào một câu hỏi IELTS Speaking thực tế: có câu hỏi, câu trả lời, ChatGPT góp ý, rồi học viên nói/viết lại TRỌN câu trả lời cho CHÍNH câu hỏi đó. Không lấy bài dịch câu/nhận diện/sửa lỗi ngắn làm câu hỏi IELTS. Chỉ sửa một từ như “Help.” hoặc “is” chưa phải nói lại trọn câu trả lời. Không đếm lời hứa sẽ nói lại.',
     'Trả JSON object gồm confidence (số), matched và completed (boolean). questionText, answerQuote và repeatQuote nhận id đoạn dạng số nguyên từ danh mục. feedbackQuote nhận id đoạn góp ý của chatbot. Không đánh giá cách nhập bằng giọng nói hay bàn phím.',
     'Rà toàn bộ hội thoại và chọn một chu trình đầy đủ bắt đầu bằng câu hỏi IELTS Speaking bằng tiếng Anh, gồm chỉ dẫn đề IELTS như Tell me about hoặc Describe. Có thể chọn chu trình ở trước nếu chu trình cuối không đáp ứng tiêu chí.',
-    'Nếu đúng bài và đã đọc đủ nhưng thiếu một bước, trả completed=false, matched=true và review: {status:"missing",next:"question|answer|feedback|repeat"}. Chọn đúng một giá trị next. Nếu đã thấy câu hỏi, giữ questionText. Nếu đã thấy học viên trả lời, giữ thêm answerQuote. Nếu đã thấy góp ý thuộc chính câu đó, giữ thêm feedbackQuote. Chỉ trả các trường đứng trước bước còn thiếu.',
+    'Nếu đúng bài và đã đọc đủ nhưng thiếu một bước, trả completed=false, matched=true và review: {status:"missing",next:"question|answer|feedback|repeat"}. Chọn đúng một giá trị next. Nếu đã thấy câu hỏi, giữ questionText. Nếu đã thấy học viên trả lời, giữ thêm answerQuote. Nếu đã thấy góp ý thuộc chính câu đó, giữ thêm feedbackQuote. Khi tin góp ý giao luôn câu hỏi tiếp theo, chọn đoạn nhận xét trước câu mới. Chỉ trả các trường đứng trước bước còn thiếu.',
     'Ví dụ đã có câu hỏi, học viên trả lời, nhận góp ý nhưng chưa nói lại trọn câu: next=repeat và trả dẫn chứng cho ba bước đã thấy. Nếu có câu IELTS khác ở giữa, chỉ chọn lượt sau làm lượt nói lại khi chatbot đã quay lại góp ý câu trả lời gốc và học viên sửa chính câu đó.',
     'Nếu hội thoại bị cắt hoặc bắt đầu giữa chu trình nên chưa thể xác định điều còn thiếu, giữ completed=false và trả review: {status:"insufficient_context"}. Trường hợp đã đọc đủ và xác định là bài khác, trả matched=false và completed=false. Không thêm mã dẫn chứng giả.',
     transcript
@@ -65,13 +65,19 @@ function questionText(text) {
   return plain.match(questionPattern)?.[0] ?? (speakingInstruction.test(plain) ? plain : null);
 }
 
-function distinctNumberedQuestion(messages,answer,repeat,original) {
+function distinctNumberedQuestion(messages,answer,repeat,original,feedbackQuote) {
   const clean=text=>text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu,'');
   const originalKey=clean(original);
   let boundary=null;
   for (const [offset,message] of messages.slice(answer,repeat-1).entries()) {
     if (message.role!=='assistant') continue;
-    const headings=message.text.matchAll(/(?:^|\n)[\t #*_]*(?:question|câu hỏi)\s+(?:số\s+)?\d+\b([^\n]*)(?:\n[\t ]*\n?)?([^\n]*)/giu);
+    // Only for an incomplete turn: feedback may precede the next prompt in this same message.
+    // A completed turn must still be checked against every new question before the repeat.
+    const quote=typeof feedbackQuote==='string'?feedbackQuote.trim():'';
+    const end=offset+answer+1===repeat-1 && quote.length>=5 && message.text.indexOf(quote)===message.text.lastIndexOf(quote)
+      ? message.text.indexOf(quote) : -1;
+    const text=end<0 ? message.text : message.text.slice(0,end+quote.length);
+    const headings=text.matchAll(/(?:^|\n)[\t #*_]*(?:question|câu hỏi)\s+(?:số\s+)?\d+\b([^\n]*)(?:\n[\t ]*\n?)?([^\n]*)/giu);
     for (const [,heading,next] of headings) {
       const candidate=questionText(heading) || questionText(next);
       if (candidate && clean(candidate)!==originalKey) boundary=answer+offset+1;
@@ -135,7 +141,7 @@ function validatePracticeProgress(messages,result) {
   const question = required > 0 ? questionText(result.questionText) : null;
   if (required > 0 && !question) throw new Error('PRACTICE_PROGRESS_INVALID');
   if (required === 3) {
-    const boundary=distinctNumberedQuestion(messages,result.answerMessage,result.feedbackMessage+1,question);
+    const boundary=distinctNumberedQuestion(messages,result.answerMessage,result.feedbackMessage+1,question,result.feedbackQuote);
     if(boundary&&!explicitlyReturnsToAnswer(messages,result,boundary,{hasRepeat:false})) {
       throw new Error('PRACTICE_PROGRESS_INVALID');
     }

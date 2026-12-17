@@ -95,3 +95,13 @@ test('Lời học viên tự nói xong không cấp quyền công nhận',async(
     analyzeCompletion:async()=>({completed:true,matched:true,confidence:0.99,scope:'whole_practice',message:messages.length,quote:messages.at(-1).text})
   });assert.notEqual(r.kind,'pass');
 });
+
+test('grammar-only link cannot pass by completing a different exercise, mixed chat still goes to checker',async()=>{
+  const grammar=[{role:'user',text:'Mục tiêu là luyện hòa hợp chủ ngữ - động từ.'},
+    {role:'assistant',text:'Hôm nay học Subject–Verb Agreement nhé.'}];
+  const result=await run('story_sequence',grammar,[],{analyzeCompletion:async()=>{throw Error('unrelated completion');}});
+  assert.equal(result.kind,'blocked');
+  assert.match(result.message,/Mở đầu → Trước → Trong → Sau/);
+  const mixed=await run('story_sequence',[...grammar,...sequenceMessages],[]);
+  assert.equal(mixed.wrongExercise,undefined);
+});
