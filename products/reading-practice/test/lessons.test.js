@@ -62,7 +62,7 @@ test('Cùng học viên có hai bài: mã CTA, nháp và kết quả không tr�
 });
 test('Docs chọn đúng mã buổi 9; tab chỉ có mã bài cũ bị chặn',()=>{
  const b={document_id:'fixture',tab_id:'t.0',code:ROBOTS_CODE};
- const document=code=>({documentId:'fixture',revisionId:'r1',tabs:[{tabProperties:{tabId:'t.0'},documentTab:{body:{content:[{paragraph:{elements:[{startIndex:1,endIndex:code.length+1,textRun:{content:code}}]}},{paragraph:{elements:[{startIndex:100,endIndex:100+CTA.length,textRun:{content:CTA}}]}}]}}}]});
+ const document=code=>({documentId:'fixture',revisionId:'r1',tabs:[{tabProperties:{tabId:'t.0'},documentTab:{body:{content:[{paragraph:{elements:[{startIndex:1,endIndex:1+CTA.length,textRun:{content:CTA}}]}},{paragraph:{elements:[{startIndex:100,endIndex:100+code.length,textRun:{content:code}}]}}]}}}]});
  const job={kind:'cta',payload:{url:'https://example.test/reading'}};
  assert.equal(planDocWrite(document(ROBOTS_CODE),b,job).requests.length,1);
  assert.throws(()=>planDocWrite(document(CODE),b,job),e=>e.code==='DOC_CODE_MISMATCH');

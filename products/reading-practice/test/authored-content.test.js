@@ -4,7 +4,7 @@ import {fixture} from './helpers.js';
 import {registerAuthoredLesson} from '../src/authored-content.js';
 import {validateContent,uuid,secret} from '../src/domain.js';
 import {queueSharedHomeworkBackfill} from '../src/shared-homework-backfill.js';
-import {createDocsWorker,CTA,READING_STATUS_HEADING} from '../src/docs.js';
+import {createDocsWorker,planDocWrite,CTA,READING_STATUS_HEADING} from '../src/docs.js';
 import {homeworkDocsFixture} from '../../test-support/homework-docs.js';
 
 // Đề mới tự soạn, khác cả phạm vi/số câu/dạng của bài Cambridge mẫu.
@@ -52,7 +52,20 @@ test('bài mới qua API/SQL: đủ câu ngoài range mẫu, phục hồi, chấ
   await f.pool.query('DELETE FROM reading_practice.doc_job WHERE binding_id<>$1',[login.identity.bindingId]);
   const beforeDocs=(await f.pool.query('SELECT state,updated_at FROM reading_practice.work WHERE binding_id=$1',[login.identity.bindingId])).rows;
   const homework=homeworkDocsFixture({code:bundle.code,documentId,tabId:f.registration.tabId,cta:CTA,entryUrl:reg.entryUrl,prefix:'Reading thực chiến (tự động): ',heading:READING_STATUS_HEADING,codeInTable:true});
-  const worker=createDocsWorker({pool:f.pool,docs:homework.docs});
+  // Mẫu Reading đặt nút và mã bài liền nhau trong cùng một ô. Mẫu dùng chung
+  // có nút ở ngoài bảng nên vẫn phải bị chặn trước khi ghi.
+  const binding={code:bundle.code,document_id:documentId,tab_id:f.registration.tabId};
+  const job={kind:'cta',payload:{url:reg.entryUrl}};
+  const detached=await homework.docs.read(documentId);
+  assert.throws(()=>planDocWrite(detached,binding,job),{code:'DOC_CODE_MISMATCH'});
+  const docs={...homework.docs,async read(id){
+   const doc=await homework.docs.read(id);
+   const body=doc.tabs[0].documentTab.body.content;
+   const button=body.shift();
+   body[0].table.tableRows[0].tableCells[0].content.unshift(button);
+   return doc;
+  }};
+  const worker=createDocsWorker({pool:f.pool,docs});
   for(let i=0;i<4&&await worker.once();i++);
   const docJobs=(await f.pool.query('SELECT status,payload FROM reading_practice.doc_job WHERE binding_id=$1 ORDER BY sequence',[login.identity.bindingId])).rows;
   assert.equal(docJobs.length,3);assert.ok(docJobs.every(j=>j.status==='verified'));

@@ -2,6 +2,7 @@ import pg from 'pg';
 import {readFile} from 'node:fs/promises';
 import {readFileSync} from 'node:fs';
 import {buildPreHomework} from './pre-homework.js';
+import {frozenFoodConfig} from './frozen-food.js';
 import {createClassroomMappingAuthority} from './classroom-mapping-authority.js';
 import {OAuth2Client,GoogleAuth} from 'google-auth-library';
 import {readConfig} from './config.js';
@@ -42,20 +43,25 @@ function enabledPreClasses(){
 }
 enabledPreClasses();
 const classes={has:classCode=>enabledPreClasses().includes(classCode)};
+const frozenFood=frozenFoodConfig({
+ scopePath:process.env.READING_FROZEN_FOOD_SCOPE_PATH,
+ packPath:process.env.READING_FROZEN_FOOD_PACK_PATH
+});
 let preHomework,supportPool,mappingPool;
-if(scopePath||fixedClasses.length) {
+if(scopePath||fixedClasses.length||frozenFood) {
  if(!process.env.READING_PRE_HOMEWORK_SUPPORT_DATABASE_URL||!process.env.READING_PRE_HOMEWORK_MAPPING_DATABASE_URL)
   throw new Error('Reading Pre-homework requires scoped database readers');
  supportPool=new pg.Pool({connectionString:process.env.READING_PRE_HOMEWORK_SUPPORT_DATABASE_URL,max:2,connectionTimeoutMillis:2500,statement_timeout:2500,allowExitOnIdle:true});
  mappingPool=new pg.Pool({connectionString:process.env.READING_PRE_HOMEWORK_MAPPING_DATABASE_URL,max:2,connectionTimeoutMillis:2500,statement_timeout:2500,allowExitOnIdle:true});
- const pack=JSON.parse(await readFile(process.env.READING_PRE_HOMEWORK_PACK_PATH,'utf8'));
- if(!pack.version||!pack.contentVersion||typeof pack.document!=='string'||pack.vocabulary?.length!==6||pack.practice?.length!==4)
+ const pack=scopePath||fixedClasses.length?JSON.parse(await readFile(process.env.READING_PRE_HOMEWORK_PACK_PATH,'utf8')):null;
+ if(pack&&(!pack.version||!pack.contentVersion||typeof pack.document!=='string'||pack.vocabulary?.length!==6||pack.practice?.length!==4))
   throw new Error('Reading Pre-homework deployment configuration is invalid');
  await supportPool.query('SELECT erp_course_class_id,erp_student_contact_id,decision FROM assessment_support.k67_effective_classification LIMIT 0');
  const mappingAuthority=createClassroomMappingAuthority({pool:mappingPool});
  await mappingAuthority.ready();
  await pool.query('SELECT marks FROM reading_practice.pre_homework_progress LIMIT 0');
- preHomework=buildPreHomework({pool,supportPool,mappingAuthority,context,pack,activeClasses:classes});
+ preHomework=buildPreHomework({pool,supportPool,mappingAuthority,context,pack,activeClasses:classes,frozenFood,mappingPool,
+  report:entry=>console.info(JSON.stringify(entry))});
 }
 const service=createReadingService({pool,context,preHomework,pageBase:c.READING_PAGE_BASE,resolveCurrentOwner:input=>readOwnerSource({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY},input),verifyBinding,verifyClassroomEntry,journal:journalRuntime?.metadata});
 const registerCta=createCtaRegistrar({pool,service,context,docs,entryKey:c.READING_ADMIN_KEY,resolveOwner:createOwnerResolver({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY}),contentVersion:'legacy-unused',
