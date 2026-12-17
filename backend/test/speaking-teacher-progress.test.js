@@ -18,7 +18,7 @@ async function fixture() {
       submitted_at timestamptz,document_id text,tab_id text,context_key text,created_at timestamptz DEFAULT now(),revoked_at timestamptz,token_hash text);
     CREATE TABLE speaking_independent.receipt(id uuid,work_unit_id uuid);
     CREATE TABLE speaking_independent.link(id uuid DEFAULT gen_random_uuid(),work_unit_id uuid,kind text,part text,slot integer,exercise_title text,
-      share_url text,status text,question_count integer,check_code text,checked_at timestamptz,created_at timestamptz DEFAULT now(),revision integer);
+      share_url text,status text,question_count integer,check_code text,checked_at timestamptz,created_at timestamptz DEFAULT now(),revision integer,review_captured_at timestamptz);
     CREATE TABLE speaking_independent.job(work_unit_id uuid,kind text,status text,link_id uuid,created_at timestamptz DEFAULT now(),id uuid);
     CREATE TABLE speaking_independent.document_binding(document_id text,assignment_code text,work_unit_id uuid);
     CREATE TABLE speaking_independent.source_assignment(course_id text,course_work_id text,class_id bigint,class_code text,state text);

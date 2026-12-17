@@ -63,12 +63,22 @@ test('an invalid repeat before feedback can be corrected to incomplete without g
  });
  assert.equal(calls,2);assert.equal(result.completed,false);
 });
-test('a code from an older snapshot cannot select a same-numbered message in the current snapshot',async t=>{
- const wrong=structuredClone(completed);wrong[0].questionText='@m1.s1.k0000000000000000';
+test('a numeric choice from an older snapshot at the same position is rejected',async t=>{
+ let foreign;
+ await fetchSpeakingEvidence('https://fixture.invalid',{body:JSON.stringify({prompt:'fixture'})},{
+   messages:[{role:'assistant',text:'A different question.'},...messages.slice(1)],
+   requireReferences:true,numberedReferences:true,derivePositions:true,
+   call:async(_,opts)=>{
+     foreign=bindFixtureReferences({questionText:'@m1.s1'},JSON.parse(opts.body).prompt).questionText;
+     return Response.json({text:JSON.stringify({questionText:foreign})});
+   }
+ });
+ assert.ok(Number.isSafeInteger(foreign));
+ const wrong=structuredClone(completed);wrong[0].questionText=foreign;
  const f=await fixture(t,[{confidence:0.95,completed:wrong},{confidence:0.95,completed:wrong}]);
  const result=await f.run();
- assert.equal(result.kind,'error');assert.equal(result.errorCode,'AI_EVIDENCE_SOURCE_MISMATCH');
- assert.match(f.calls[1].prompt,/AI_EVIDENCE_SOURCE_MISMATCH/);
+ assert.equal(result.kind,'error');assert.equal(result.errorCode,'AI_EVIDENCE_REFERENCE_UNKNOWN');
+ assert.match(f.calls[1].prompt,/AI_EVIDENCE_REFERENCE_UNKNOWN/);
 });
 test('completion output missing confidence is repaired, without inventing a confidence or completion',async()=>{
  const chat=[{role:'assistant',text:'Bạn đã hoàn thành bước 1; tiếp theo còn phần luyện tự do.'}];
@@ -162,20 +172,20 @@ test('supplemental verdicts still require valid flags and evidence before accept
 });
 
 
-test('external whitespace around a complete snapshot-scoped citation does not force another check', async t => {
+test('stringified numeric choice requires correction to a JSON number', async t => {
   const original=globalThis.fetch;
   let calls=0;
   globalThis.fetch=async (_url,options)=>{
     calls++;
     const {prompt}=JSON.parse(options.body);
     const bound=bindFixtureReferences({confidence:0.95,completed},prompt);
-    bound.completed[0].questionText='  '+bound.completed[0].questionText+'\n';
+    if(calls===1) bound.completed[0].questionText='  '+bound.completed[0].questionText+'\n';
     return Response.json({text:JSON.stringify(bound)});
   };
   t.after(()=>{globalThis.fetch=original;});
   const result=await checkSubmission({section:'story_sequence',url,minimum:1},{readShare:async()=>({source:'fixture',messages})});
   assert.equal(result.kind,'pass');
-  assert.equal(calls,1);
+  assert.equal(calls,2);
 });
 
 test('a rejected practice question guides the existing repair to a different complete turn and logs its position', async t => {

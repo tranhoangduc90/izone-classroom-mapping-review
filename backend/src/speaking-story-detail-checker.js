@@ -24,10 +24,10 @@ async function analyzeStoryDetail(messages) {
       'Chọn chi tiết thật sự xuất hiện trong lời học viên cho chính cảnh hoặc diễn biến được hỏi. Không mượn một chi tiết nổi bật từ đoạn mẫu chatbot viết, cảnh khác hay câu chuyện khác.',
       'Ví dụ chatbot gợi ý tả âm thanh và học viên trả lời “để em thêm” chưa chứng minh đã dùng chi tiết. Nếu học viên kể cụ thể theo kỹ thuật dù câu còn lỗi, chọn đúng đoạn học viên kể.',
     'Thêm context là sufficient khi hội thoại đọc được tới đúng điểm học viên dừng. Chỉ dùng insufficient khi bắt đầu giữa phần chữa bài hoặc có dấu cắt khiến không thể biết nguyên nhân thiếu bước. Hội thoại đầy đủ nhưng dừng trước một bước và hội thoại đọc được về bài khác đều là sufficient. Chỉ trả bước có bằng chứng thật.',
-      'Chỉ trả JSON {"confidence":0.9,"completed":[{"stage":"slow_down","questionMessage":3,"questionText":"@m3.s1","answerMessage":4,"answerQuote":"@m4.s1","feedbackMessage":5}]}. Chỉ số tin từ 1. Một bộ tối đa tám bước. Các bước chưa có bằng chứng bỏ khỏi mảng. Không bịa dẫn chứng.',
+      'Chỉ trả JSON {"confidence":0.9,"completed":[{"stage":"slow_down","questionText":31,"answerQuote":41,"feedbackQuote":51}]}.  Một bộ tối đa tám bước. Các bước chưa có bằng chứng bỏ khỏi mảng. Không bịa dẫn chứng.',
       transcript
     ].join('\n\n'), anh_minh_hoa: '' }), signal: AbortSignal.timeout(45_000)
-  }, {messages,requireReferences:true,validate:analysis=>{
+  }, {messages,requireReferences:true, numberedReferences:true, learnerFields:['answerQuote'], derivePositions:true,validate:analysis=>{
     if(!Array.isArray(analysis?.completed)||!Number.isFinite(analysis.confidence)||analysis.confidence<0.65||analysis.confidence>1)throw new Error('STORY_DETAIL_UNCERTAIN');
     validateEvidence(messages,analysis.completed);
   }});
