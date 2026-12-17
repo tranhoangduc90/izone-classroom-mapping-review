@@ -54,3 +54,53 @@ test('Kết cục: giữ hội thoại trên 80.000 ký tự trong snapshot chun
   const shifted=completed.map(x=>Object.fromEntries(Object.entries(x).map(([k,v])=>[k,k.endsWith('Message')?v+1:v])));
   const r=await run(shifted,chat);assert.equal(r.kind,'pass');assert.ok(r.snapshot.messages[0].text.length>80000);
 });
+
+import { bindFixtureReferences } from '../test-support/speaking-reference-fixture.js';
+
+for (const mode of ['ok','repair','wrongRole','changed','unknown','old','missing']) {
+  test('Lesson 12 numbered evidence: '+mode,async t=>{
+    const prompts=[];
+    t.mock.method(globalThis,'fetch',async (_,options)=>{
+      const {prompt}=JSON.parse(options.body);
+      prompts.push(prompt);
+      const rows=completed.map(({stage,questionMessage:q,reasonMessage:r,answerMessage:a,feedbackMessage})=>({
+        stage,questionText:'@m'+q+'.s1',...(r?{reasonQuote:'@m'+r+'.s1'}:{}),
+        answerQuote:'@m'+a+'.s1',feedbackQuote:'@m'+feedbackMessage+'.s1'
+      }));
+      const items=bindFixtureReferences(rows,prompt);
+      if(mode==='repair'&&prompts.length===1) items[0].questionText='@m1.s1';
+      if(mode==='wrongRole') items[0].reasonQuote=items[0].questionText;
+      if(mode==='unknown') items[0].questionText=99999;
+      if(mode==='old') items[0].questionText='@m1.s1';
+      if(mode==='missing') items.pop();
+      if(mode==='changed'){
+        if(prompts.length===1) items[1].answerQuote=-1;
+        else items[0].questionText=items[1].questionText;
+      }
+      return Response.json({text:JSON.stringify({confidence:.98,completed:items})});
+    });
+    const result=await run([],messages,{analyzeStoryOutcome:undefined});
+    assert.doesNotMatch(prompts[0],/@m\d+\.s|\.k[a-f0-9]{16}/);
+    assert.match(prompts[0],/reasonQuote, answerQuote/);
+    assert.equal(result.kind,mode==='missing'?'blocked':['ok','repair'].includes(mode)?'pass':'error');
+    if(mode==='changed')assert.equal(result.errorCode,'AI_EVIDENCE_REPAIR_CHANGED_VALID_REFERENCE');
+    if(mode==='repair')assert.match(prompts[1],/Sửa questionText/);
+    if(result.kind==='pass')assert.equal(result.completedTurns.length,8);
+    assert.equal(prompts.length,['ok','missing'].includes(mode)?1:2);
+  });
+}
+test('Repeated duplicate reason goes to review without claiming missing work or a pass',async t=>{
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async (_,options)=>{
+    calls++;
+    const {prompt}=JSON.parse(options.body);
+    if(calls===2)assert.match(prompt,/tin học viên 2 có id/);
+    const item={stage:'guided_1',questionText:'@m1.s1',reasonQuote:'@m2.s1',answerQuote:'@m2.s1',feedbackQuote:'@m4.s1'};
+    return Response.json({text:JSON.stringify(bindFixtureReferences({confidence:.98,completed:[item]},prompt))});
+  });
+  const result=await run([],messages,{analyzeStoryOutcome:undefined});
+  assert.equal(calls,2);
+  assert.equal(result.checkCode,'CHECK_REVIEW_REQUIRED');
+  assert.equal(result.kind,'blocked');
+  assert.equal(result.countVerified,false);
+});

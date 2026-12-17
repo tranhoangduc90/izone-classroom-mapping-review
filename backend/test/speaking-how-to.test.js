@@ -132,13 +132,13 @@ test('worker logs the field, item, reason and response attempt even when AI repa
   assert.equal(requests.length, 2);
   assert.match(requests[1], /AI_EVIDENCE_MESSAGE_MISMATCH/);
   assert.deepEqual(warn.mock.calls.map(call => JSON.parse(call.arguments[0])), [{
-    event: 'speaking_evidence_validation_failed', version: 1, jobId: 'fixture-job', linkId: 'fixture-link',
+    event: 'speaking_evidence_validation_failed', version: 1, referenceMode: 'numbered', jobId: 'fixture-job', linkId: 'fixture-link',
     part: 'how_to_do', jobAttempt: 3, field: 'stageEvidenceMessage', reason: 'message_role_mismatch',
     entryIndex: 1, code: 'AI_EVIDENCE_MESSAGE_MISMATCH', responseAttempt: 1,
   }]);
 });
 
-test('outer whitespace around a valid catalog reference needs no repair', async t => {
+test('number encoded as text must be repaired', async t => {
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (_url, options) => {
     calls++;
@@ -147,9 +147,21 @@ test('outer whitespace around a valid catalog reference needs no repair', async 
       ...item, questionText: '@m' + item.questionMessage + '.s' + ([1, 5].includes(item.questionMessage) ? 3 : 1),
     }));
     const result = bindFixtureReferences({ confidence: 0.9, completed: references }, prompt);
-    result.completed[0].questionText = ' \t' + result.completed[0].questionText + '\n';
+    if(calls===1) result.completed[0].questionText = ' \t' + result.completed[0].questionText + '\n';
     return Response.json({ text: JSON.stringify(result) });
   });
   assert.deepEqual((await analyzeHowTo(messages)).completed, completed);
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
+});
+
+test('derive phase, question and learner positions entirely from numeric choices',async t=>{
+  t.mock.method(globalThis,'fetch',async(_,options)=>{
+    const {prompt}=JSON.parse(options.body);
+    const rows=completed.map(({stage,stageEvidenceMessage:e,questionMessage:q,answerMessage:a})=>({
+      stage,stageQuote:'@m'+e+'.s1',questionText:'@m'+q+'.s'+([1,5].includes(q)?3:1),answerQuote:'@m'+a+'.s1'
+    }));
+    return Response.json({text:JSON.stringify(bindFixtureReferences({completed:rows,confidence:.95},prompt))});
+  });
+  const result=await analyzeHowTo(messages);
+  assert.deepEqual(result.completed.map(({stageQuote,answerQuote,...row})=>row),completed);
 });

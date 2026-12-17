@@ -31,7 +31,7 @@ for (const [exercise, question, answer, repeat] of exercises) {
   test(`numbered evidence identifies the complete turn for ${exercise}`, async () => {
     const result = await analyzePracticeConversation(makeChat(question, answer, repeat), exercise, async (_url, options) => {
       const { prompt } = JSON.parse(options.body);
-      assert.match(prompt, /\[1\] assistant \(questionText\)/);
+      assert.match(prompt, /\[1\] assistant \(questionText, feedbackQuote\)/);
       assert.match(prompt, /\[2\] user \(answerQuote, repeatQuote\)/);
       assert.match(prompt, /\{"id":1,"text":/);
       assert.doesNotMatch(prompt, /@m\d+\.s\d+\.k[0-9a-f]+/);
@@ -58,4 +58,14 @@ test('only a numeric choice from the current catalog may bind a reference', asyn
     async () => reply({ ...complete, questionText: '@m1.s1' })), { code: 'AI_EVIDENCE_REFERENCE_INVALID' });
   await assert.rejects(analyzePracticeConversation(chat, exercises[0][0],
     async () => reply({ ...complete, questionText: 999 })), { code: 'AI_EVIDENCE_REFERENCE_UNKNOWN' });
+});
+
+test('feedback selection is a segment, even when its id differs from message position', async () => {
+  const [exercise, question, answer, repeat] = exercises[0];
+  const chat = makeChat(question, answer, repeat);
+  chat[0].text='Practice today.\n'+question;
+  const result=await analyzePracticeConversation(chat,exercise,async()=>reply({
+    confidence:.97,matched:true,completed:true,questionText:2,answerQuote:3,feedbackQuote:4,repeatQuote:5
+  }));
+  assert.deepEqual(result.completedTurns,[[1,2,3,4]]);
 });

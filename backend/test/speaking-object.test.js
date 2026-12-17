@@ -67,7 +67,7 @@ test('tả vật yêu cầu mã đoạn và sửa một lần khi AI tự chép 
   assert.equal(outcome.count,1);
   assert.deepEqual(outcome.snapshot.messages,f.messages);
   assert.equal(prompts.length,2);
-  assert.match(prompts[0],/@m1\.s1/);
+  assert.match(prompts[0],/"id":\d+,"text":/);
   assert.match(prompts[1],/AI_EVIDENCE_REFERENCE_INVALID/);
 });
 test('bài tự luyện được gộp các ý trong một câu trả lời đầy đủ',()=>{

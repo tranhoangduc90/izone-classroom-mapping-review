@@ -68,6 +68,10 @@ async function checkSpeakingJob(service, job, check) {
       typingWarning,
       evidence, snapshot: result.snapshot, reviewSnapshot
     });
+    try {
+      console.info(JSON.stringify({event:'speaking_check_decision',version:1,jobId:job.job_id,
+        part:job.part,status:response.status,basis:evidence.acceptanceBasis,verified:evidence.countVerified}));
+    } catch { /* Telemetry cannot change the stored decision. */ }
     return response.status;
   } catch (error) {
     console.error(`Kiểm Speaking lỗi: ${String(error?.code || 'CHECK_WORKER_ERROR').slice(0, 80)}.`);
