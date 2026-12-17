@@ -34,13 +34,19 @@ function collectDoctorMatches(part, proposed, available, resolveEvidence) {
   return matches;
 }
 
-function doctorEvidenceTranscript(messages, excerpts) {
+function doctorEvidenceTranscript(messages, excerpts, learners) {
   const scope=createHash('sha256').update(JSON.stringify(messages.map(({role,text})=>[role,text]))).digest('hex').slice(0,16);
   let hasLearnerTurn = false;
   return messages.map((message, index) => {
     if (message.role === 'user') {
       hasLearnerTurn = true;
-      return 'HỌC VIÊN [tin ' + (index + 1) + ']: ' + message.text;
+      const lines=message.text.match(/[^\r\n]{1,80}/gu)||[];
+      return 'HỌC VIÊN [tin ' + (index + 1) + ']: '+lines.map(line=>{
+        if(!line.trim()||!isDoctorText(line))return line;
+        const ref=`L${scope}.${learners.size+1}`;
+        learners.set(ref,{position:index+1,quote:line});
+        return '['+ref+'] '+line;
+      }).join('\n');
     }
     if (!hasLearnerTurn) return 'CHATGPT [trước lượt học viên]: ' + message.text;
     // Up to 80 Unicode code points, so every original excerpt fits the 160-unit storage limit.
@@ -63,8 +69,8 @@ export async function analyzeDoctorConversation(part, conversation, catalog,
     ['user', 'assistant'].includes(message?.role) && typeof message?.text === 'string' && message.text.trim());
   if (!messages?.length) throw new Error('DOCTOR_SHARE_EMPTY');
   if (messages.reduce((length, message) => length + message.text.length, 0) > MAX_SPEAKING_CONVERSATION_CHARS) throw new Error('DOCTOR_SHARE_TOO_LONG');
-  const excerpts = new Map();
-  const transcript = doctorEvidenceTranscript(messages, excerpts);
+  const excerpts = new Map(), learners = new Map();
+  const transcript = doctorEvidenceTranscript(messages, excerpts, learners);
   if (!excerpts.size) return [];
   const available = new Map(catalog.exercises.map((exercise, index) => [index + 1, exercise]));
   const instructions = [
@@ -76,7 +82,7 @@ export async function analyzeDoctorConversation(part, conversation, catalog,
     JSON.stringify(catalog.exercises.map((exercise, index) => ({ number: index + 1, title: exercise.title }))),
   ];
   async function propose(attempt) {
-    const format='Chỉ trả JSON object dạng {"confidence":0.9,"matches":[{"exerciseNumber":12,"evidenceRef":"E0123456789abcdef.1","learnerMessage":2,"learnerQuote":"cụm nguyên văn của học viên","reason":"lý do ngắn bằng tiếng Việt"}]}. evidenceRef là mã đầy đủ trong ngoặc vuông ngay trước lời CHATGPT trực tiếp chỉ ra lỗi hoặc điểm cần cải thiện. Dùng mã thuộc hội thoại dưới đây. learnerMessage là số tin HỌC VIÊN trước góp ý. Sao chép learnerQuote từ đúng tin đó, gồm những từ khiến chatbot góp ý. Chỉ chọn khi câu của học viên và góp ý cùng một vấn đề. Nếu không chắc, bỏ đề xuất.';
+    const format='Chỉ trả JSON object {"confidence":0.9,"matches":[{"exerciseNumber":12,"evidenceRef":"E0123456789abcdef.1","learnerRef":"L0123456789abcdef.1","reason":"lý do ngắn bằng tiếng Việt"}]}. Chọn đúng mã L ngay trước đoạn học viên tự viết có lỗi và mã E ngay trước lời chatbot sau đó góp ý trực tiếp về chính lỗi ấy. Sao chép đủ hai mã từ hội thoại, không chép lại câu. Không dùng đề bài, câu mẫu hoặc hội thoại được dán lại. Không chắc thì bỏ đề xuất.';
     const correction=attempt===2?'Phản hồi trước có DOCTOR_AI_EVIDENCE_INVALID. Kiểm lại mã nguồn và giữ tiêu chí.':'';
     const prompt = [...instructions, format, correction, 'HỘI THOẠI:', transcript].join('\n\n');
     const response = await speakingProviderCall('doctor_ai', call, {
@@ -92,7 +98,15 @@ export async function analyzeDoctorConversation(part, conversation, catalog,
 
   const resolve = match => {
     if (Object.hasOwn(match,'evidenceQuote') || Object.hasOwn(match,'evidenceMessage')) return null;
-    const evidence = excerpts.get(match.evidenceRef);
+    const clean=value=>typeof value==='string'?value.trim().replace(/^\[([^\]]+)\]$/,'$1'):null;
+    const evidence = excerpts.get(clean(match.evidenceRef));
+    if(Object.hasOwn(match,'learnerRef')){
+      const learner=learners.get(clean(match.learnerRef));
+      if(!learner || !evidence || learner.position>=evidence.evidenceMessage ||
+         (match.learnerMessage!==undefined && match.learnerMessage!==learner.position) ||
+         (match.learnerQuote!==undefined && (!match.learnerQuote || !learner.quote.includes(match.learnerQuote)))) return null;
+      return evidence;
+    }
     const position = match.learnerMessage;
     const learner = messages[position - 1];
     const quote = typeof match.learnerQuote === 'string' ? match.learnerQuote.trim() : '';
@@ -109,6 +123,7 @@ export async function analyzeDoctorConversation(part, conversation, catalog,
     const recovered = collectDoctorMatches(part, corrected, available, resolve);
     if (recovered.length) return recovered;
   }
+  console.warn(JSON.stringify({event:'speaking_doctor_invalid_pair',part,proposed:proposed.length}));
   throw new Error('DOCTOR_AI_EVIDENCE_INVALID');
 }
 
