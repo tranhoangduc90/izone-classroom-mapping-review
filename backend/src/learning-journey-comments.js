@@ -1,3 +1,4 @@
+import {speakingText} from './learning-speaking-results.js';
 import crypto from 'node:crypto';
 import {withTransaction} from './db.js';
 import {authorizeLearningJourneyPlanClassSql} from './learning-sql.js';
@@ -9,12 +10,26 @@ export function commentView(row) {
   if (!row) return null;
   return {studentRef:row.student_ref,sessionNumber:Number(row.session_number),
     noteText:row.note_text,visibility:row.visibility,revision:Number(row.revision),
+    ...publicSpeaking(row),
     authorDisplayName:row.author_display_name,updatedAt:row.updated_at || row.occurred_at};
+}
+// All journey, dashboard and student responses use the public allowlist.
+// Only authorized editor, write receipt and revision endpoints include review.
+function publicSpeaking(row){
+  const data=row?.speaking_feedback;
+  return data?{speaking:{strengths:data.strengths,improvements:data.improvements}}:{};
+}
+function privateReview(row){
+  const review=row?.speaking_feedback?.review;
+  return review?{review}:{};
+}
+function teacherCommentView(row){
+  return row?{...commentView(row),...privateReview(row)}:null;
 }
 function draftView(row) {
   return row ? {studentRef:row.student_ref,sessionNumber:Number(row.session_number),
     noteText:row.note_text,revision:Number(row.revision),baseCommentRevision:Number(row.base_comment_revision),
-    updatedAt:row.updated_at} : null;
+    ...publicSpeaking(row),...privateReview(row),updatedAt:row.updated_at} : null;
 }
 
 // Mã hóa link để GV lấy lại đúng link trên máy khác; khóa chỉ có trong cấu hình server.
@@ -45,7 +60,7 @@ export function createProgressLinkCipher({keys={},activeVersion='v1'}={}) {
 }
 
 export function createJourneyCommentService({pool,ErrorType,cipher,
-  commentPortalSessionForClass=()=>false,validatePortalSession}) {
+  commentPortalSessionForClass=()=>false,validatePortalSession,resultsForClass=()=>({}),results,logger}) {
   const fail=(code,message,status=409)=>{throw new ErrorType(code,message,status);};
   async function authorize(database,input) {
     const result=await database.query(authorizeLearningJourneyPlanClassSql,
@@ -92,6 +107,11 @@ export function createJourneyCommentService({pool,ErrorType,cipher,
     if(input.expectedDraftRevision!==undefined)fields.push(input.expectedDraftRevision);
     if(input.assignmentId!==undefined||input.portalSessionId!==undefined)
       fields.push([input.assignmentId??null,input.portalSessionId??null]);
+    if(input.speaking){
+      const {strengths,improvements,review}=input.speaking;
+      fields.push(['speaking-v1',strengths,improvements,review
+        ?[review.sessionNumber,review.revision,review.digest,review.fixed]:null]);
+    }
     return hash(JSON.stringify(fields));
   }
   const draftKey=input=>[String(input.reviewer.email).trim().toLowerCase(),input.classId,input.studentRef,input.sessionNumber];
@@ -109,14 +129,56 @@ export function createJourneyCommentService({pool,ErrorType,cipher,
       fail('INVALID_SESSION_COMMENT','Nhận xét cần từ 1 đến 1.000 ký tự.',400);
     return text;
   }
+  function ensureCompatible(input,published,draft){
+    if(!input.speaking&&(published?.speaking_feedback||draft?.speaking_feedback))
+      fail('COMMENT_RELOAD_REQUIRED','Nhận xét đã có hai phần. Hãy giữ nội dung đang gõ và tải lại trang để sửa.');
+  }
+  async function prepareSpeaking(db,input){
+    if(!input.speaking)return null;
+    if(!(await resultsForClass(String(input.classId))).speaking)
+      fail('SPEAKING_DISABLED','Lớp tạm dừng lưu nhận xét hai phần. Nội dung đang gõ vẫn được giữ.',503);
+    const {strengths,improvements,review}=input.speaking;
+    if(typeof strengths!=='string'||typeof improvements!=='string'||strengths!==strengths.trim()||
+        improvements!==improvements.trim()||input.noteText!==speakingText({strengths,improvements}))
+      fail('INVALID_SESSION_COMMENT','Hai phần nhận xét chưa khớp với nội dung công bố.',400);
+    if(!review)return {strengths,improvements};
+    let previous;
+    try{[previous]=await results.previous(db,input);}
+    catch{fail('COMMENT_REVIEW_UNAVAILABLE','Chưa xác minh được góp ý cũ. Hãy tải lại phần đối chiếu.',503);}
+    if(!previous?.quote||previous.sessionNumber!==review.sessionNumber||previous.revision!==review.revision||
+      previous.digest!==review.digest)
+      fail('COMMENT_REVIEW_STALE','Góp ý cũ đã thay đổi hoặc bị ẩn. Hãy xem lại trước khi xác nhận.');
+    return {strengths,improvements,review:{sessionNumber:previous.sessionNumber,
+      displaySessionNumber:previous.displaySessionNumber,revision:previous.revision,digest:previous.digest,
+      source:previous.source,quote:previous.quote,fixed:review.fixed}};
+  }
+  function logWrite(input,action,replayed,revision){
+    try{logger?.info?.(JSON.stringify({type:'progress_log_operation',operation:'session_comment_receipt',
+      classId:input.classId,sessionNumber:input.sessionNumber,action,revision,replayed,
+      serverOccurredAt:new Date().toISOString()}));}catch{/* The receipt is authoritative. */}
+  }
+  async function getPreviousSessionComments(input){
+    await authorize(pool,input);
+    await validateSession(pool,input);
+    if(!(await resultsForClass(String(input.classId))).speaking)
+      fail('SPEAKING_DISABLED','Lớp đang tạm dừng xem đối chiếu.',503);
+    try{return await results.previous(pool,input,100);}
+    catch{fail('COMMENT_REVIEW_UNAVAILABLE','Chưa tải được góp ý các buổi trước.',503);}
+  }
   async function getSessionCommentEditor(input) {
-    return withTransaction(pool,async db=>{
+    const editor=await withTransaction(pool,async db=>{
       await authorize(db,input);
+      await lock(db,`speaking:${input.classId}:${input.studentRef}`);
       await lock(db,`comment:${input.classId}:${input.studentRef}:${input.sessionNumber}`);
       await validateSession(db,input);
       return {classId:String(input.classId),studentRef:input.studentRef,sessionNumber:input.sessionNumber,
-        comment:commentView(await readPublished(db,input)),draft:draftView(await readDraft(db,input))};
+        comment:teacherCommentView(await readPublished(db,input)),draft:draftView(await readDraft(db,input))};
     });
+    if(!(await resultsForClass(String(input.classId))).speaking)return editor;
+    try{
+      const matches=await results.previous(pool,input,2);
+      return {...editor,speakingEnabled:true,previous:matches[0]||null,hasMore:matches.length>1};
+    }catch{return {...editor,speakingEnabled:true,previousUnavailable:true};}
   }
   // A read-only check, under the same locks as the writer. A newer revision or
   // coincidentally identical text is never proof that this operation ran.
@@ -125,6 +187,7 @@ export function createJourneyCommentService({pool,ErrorType,cipher,
     const fingerprint=requestHash({...input,noteText:action==='hide'?null:commentText(input.noteText)},action);
     return withTransaction(pool,async db=>{
       await authorize(db,input);
+      await lock(db,`speaking:${input.classId}:${input.studentRef}`);
       await lock(db,`comment:${input.classId}:${input.studentRef}:${input.sessionNumber}`);
       await lock(db,`comment-operation:${input.operationId}`);
       await validateSession(db,input,{historical:true});
@@ -140,7 +203,7 @@ export function createJourneyCommentService({pool,ErrorType,cipher,
         classId:String(input.classId),studentRef:input.studentRef,sessionNumber:input.sessionNumber,
         assignmentId:input.assignmentId,portalSessionId:input.portalSessionId,operationId:input.operationId,
         operationStatus:row?'accepted':'not_recorded',operationRevision:row?Number(row.revision):null,
-        comment:commentView(await readPublished(db,input)),draft:draftView(await readDraft(db,input))
+        comment:teacherCommentView(await readPublished(db,input)),draft:draftView(await readDraft(db,input))
       };
     });
   }
@@ -149,11 +212,13 @@ export function createJourneyCommentService({pool,ErrorType,cipher,
     const fingerprint=requestHash(input,'draft');
     return withTransaction(pool,async db=>{
       await authorize(db,input);
+      await lock(db,`speaking:${input.classId}:${input.studentRef}`);
       await lock(db,`comment:${input.classId}:${input.studentRef}:${input.sessionNumber}`);
       await lock(db,`comment-operation:${input.operationId}`);
       const replay=(await db.query('SELECT * FROM learning.teacher_session_comment_draft_operation WHERE operation_id=$1::uuid',[input.operationId])).rows[0];
       if(replay){
         if(replay.request_hash!==fingerprint)fail('COMMENT_OPERATION_CONFLICT','Mã thao tác đã được dùng cho nội dung khác.');
+        logWrite(input,'draft',true,replay.revision);
         return {...draftView(replay),replayed:true};
       }
       await validateSession(db,input,{fresh:true,reserve:true});
@@ -162,19 +227,23 @@ export function createJourneyCommentService({pool,ErrorType,cipher,
         fail('COMMENT_DRAFT_STALE','Nháp đã được cập nhật trên thiết bị khác. Giữ bản đang gõ và tải bản hiện hành trước khi lưu.');
       if(Number(published?.revision||0)!==input.expectedRevision)
         fail('COMMENT_STALE','Nhận xét đã gửi đã thay đổi. Giữ bản đang gõ và tải bản hiện hành trước khi lưu.');
+      ensureCompatible(input,published,prior);
+      const data=await prepareSpeaking(db,input);
       const key=draftKey(input);
       const row=(await db.query(`INSERT INTO learning.teacher_session_comment_draft
-        (teacher_email,erp_course_class_id,student_ref,session_number,note_text,revision,base_comment_revision)
-        VALUES($1,$2::bigint,$3::uuid,$4,$5,$6,$7)
+        (teacher_email,erp_course_class_id,student_ref,session_number,note_text,revision,base_comment_revision${data?',speaking_feedback':''})
+        VALUES($1,$2::bigint,$3::uuid,$4,$5,$6,$7${data?',$8::jsonb':''})
         ON CONFLICT(teacher_email,erp_course_class_id,student_ref,session_number) DO UPDATE
-        SET note_text=EXCLUDED.note_text,revision=EXCLUDED.revision,base_comment_revision=EXCLUDED.base_comment_revision,updated_at=now()
-        RETURNING *`,[...key,input.noteText,Number(prior?.revision||0)+1,input.expectedRevision])).rows[0];
+        SET note_text=EXCLUDED.note_text,revision=EXCLUDED.revision,base_comment_revision=EXCLUDED.base_comment_revision,
+          ${data?'speaking_feedback=EXCLUDED.speaking_feedback,':''}updated_at=now()
+        RETURNING *`,[...key,input.noteText,Number(prior?.revision||0)+1,input.expectedRevision,...(data?[data]:[])])).rows[0];
       const result=(await db.query(`INSERT INTO learning.teacher_session_comment_draft_operation
-        (operation_id,teacher_email,erp_course_class_id,student_ref,session_number,note_text,revision,base_comment_revision,request_hash)
-        VALUES($1::uuid,$2,$3::bigint,$4::uuid,$5,$6,$7,$8,$9) RETURNING *`,
-        [input.operationId,...key,row.note_text,row.revision,row.base_comment_revision,fingerprint])).rows[0];
+        (operation_id,teacher_email,erp_course_class_id,student_ref,session_number,note_text,revision,base_comment_revision,request_hash${data?',speaking_feedback':''})
+        VALUES($1::uuid,$2,$3::bigint,$4::uuid,$5,$6,$7,$8,$9${data?',$10::jsonb':''}) RETURNING *`,
+        [input.operationId,...key,row.note_text,row.revision,row.base_comment_revision,fingerprint,...(data?[row.speaking_feedback]:[])])).rows[0];
       if(!result || result.request_hash!==fingerprint || Number(result.revision)!==Number(row.revision))
         fail('COMMENT_READBACK_FAILED','Chưa xác nhận được nháp vừa lưu.',500);
+      logWrite(input,'draft',false,result.revision);
       return {...draftView(result),replayed:false};
     });
   }
@@ -190,12 +259,14 @@ export function createJourneyCommentService({pool,ErrorType,cipher,
     const fingerprint=requestHash(input,hide?'hide':'save');
     return withTransaction(pool,async db=>{
       await authorize(db,input);
+      await lock(db,`speaking:${input.classId}:${input.studentRef}`);
       await lock(db,`comment:${input.classId}:${input.studentRef}:${input.sessionNumber}`);
       await lock(db,`comment-operation:${input.operationId}`);
       const replay=await db.query('SELECT * FROM learning.student_session_comment_revision WHERE operation_id=$1::uuid',[input.operationId]);
       if(replay.rowCount) {
         if(replay.rows[0].request_hash!==fingerprint) fail('COMMENT_OPERATION_CONFLICT','Mã thao tác đã được dùng cho nội dung khác.');
-        return {...commentView(replay.rows[0]),replayed:true,...(input.expectedDraftRevision!==undefined?
+        logWrite(input,hide?'hide':'save',true,replay.rows[0].revision);
+        return {...teacherCommentView(replay.rows[0]),replayed:true,...(input.expectedDraftRevision!==undefined?
           {draftRevision:input.expectedDraftRevision?input.expectedDraftRevision+1:0}:{})};
       }
       await validateSession(db,input,hide?{historical:true}:{fresh:true,reserve:true});
@@ -212,29 +283,33 @@ export function createJourneyCommentService({pool,ErrorType,cipher,
         if(Number(draft?.revision||0)!==input.expectedDraftRevision)
           fail('COMMENT_DRAFT_STALE','Nháp đã được cập nhật trên thiết bị khác. Giữ nội dung đang gõ và tải bản hiện hành trước khi gửi.');
       }
+      if(!hide)ensureCompatible(input,prior,draft);
+      const data=hide?prior.speaking_feedback:await prepareSpeaking(db,input);
       const name=String(input.reviewer.displayName||'Giáo viên').trim();
       const displayName=name.includes('@')?'Giáo viên':name.slice(0,200);
       const row=(await db.query(`INSERT INTO learning.student_session_comment
-        (erp_course_class_id,student_ref,session_number,note_text,visibility,revision,author_display_name,updated_by_email)
-        VALUES ($1::bigint,$2::uuid,$3,$4,$5,$6,$7,$8)
+        (erp_course_class_id,student_ref,session_number,note_text,visibility,revision,author_display_name,updated_by_email${data?',speaking_feedback':''})
+        VALUES ($1::bigint,$2::uuid,$3,$4,$5,$6,$7,$8${data?',$9::jsonb':''})
         ON CONFLICT (erp_course_class_id,student_ref,session_number) DO UPDATE SET note_text=EXCLUDED.note_text,
           visibility=EXCLUDED.visibility,revision=EXCLUDED.revision,author_display_name=EXCLUDED.author_display_name,
+          ${data?'speaking_feedback=EXCLUDED.speaking_feedback,':''}
           updated_by_email=EXCLUDED.updated_by_email,updated_at=now() RETURNING *`,
-        [...key,hide?prior.note_text:text,hide?'hidden':'visible',Number(prior?.revision||0)+1,displayName,input.reviewer.email])).rows[0];
+        [...key,hide?prior.note_text:text,hide?'hidden':'visible',Number(prior?.revision||0)+1,displayName,input.reviewer.email,...(data?[data]:[])])).rows[0];
       await db.query(`INSERT INTO learning.student_session_comment_revision
         (operation_id,erp_course_class_id,student_ref,session_number,revision,action,note_text,visibility,
-          author_display_name,actor_email,request_hash)
-        VALUES ($1::uuid,$2::bigint,$3::uuid,$4,$5,$6,$7,$8,$9,$10,$11)`,
+          author_display_name,actor_email,request_hash${data?',speaking_feedback':''})
+        VALUES ($1::uuid,$2::bigint,$3::uuid,$4,$5,$6,$7,$8,$9,$10,$11${data?',$12::jsonb':''})`,
         [input.operationId,...key,row.revision,hide?'hide':prior?'edit':'publish',row.note_text,row.visibility,
-          row.author_display_name,input.reviewer.email,fingerprint]);
+          row.author_display_name,input.reviewer.email,fingerprint,...(data?[row.speaking_feedback]:[])]);
       const readback=(await db.query('SELECT * FROM learning.student_session_comment_revision WHERE operation_id=$1::uuid',[input.operationId])).rows[0];
       if(!readback || readback.request_hash!==fingerprint || Number(readback.revision)!==Number(row.revision))
         fail('COMMENT_READBACK_FAILED','Chưa xác nhận được nhận xét vừa lưu.',500);
       if(draft)await db.query(`UPDATE learning.teacher_session_comment_draft
-        SET note_text=NULL,revision=revision+1,base_comment_revision=$5,updated_at=now()
+        SET note_text=NULL,${data?'speaking_feedback=NULL,':''}revision=revision+1,base_comment_revision=$5,updated_at=now()
         WHERE teacher_email=$1 AND erp_course_class_id=$2::bigint AND student_ref=$3::uuid AND session_number=$4`,
         [...draftKey(input),row.revision]);
-      return {...commentView(readback),replayed:false,...(input.expectedDraftRevision!==undefined?
+      logWrite(input,hide?'hide':'save',false,row.revision);
+      return {...teacherCommentView(readback),replayed:false,...(input.expectedDraftRevision!==undefined?
         {draftRevision:draft?Number(draft.revision)+1:0}:{})};
     });
   }
@@ -288,7 +363,7 @@ export function createJourneyCommentService({pool,ErrorType,cipher,
   }
   return {
     readComments,
-    getSessionCommentEditor,
+    getSessionCommentEditor,getPreviousSessionComments,
     checkSessionCommentOperation,
     saveSessionCommentDraft,
     saveSessionComment:input=>writeComment(input),
@@ -303,7 +378,7 @@ export function createJourneyCommentService({pool,ErrorType,cipher,
       await validateSession(pool,input,{historical:true});
       const rows=await pool.query(`SELECT * FROM learning.student_session_comment_revision WHERE erp_course_class_id=$1::bigint
         AND student_ref=$2::uuid AND session_number=$3 ORDER BY revision DESC`,[input.classId,input.studentRef,input.sessionNumber]);
-      return rows.rows.map(row=>({...commentView(row),action:row.action}));
+      return rows.rows.map(row=>({...teacherCommentView(row),action:row.action}));
     },
     async studentCommentIdentity(input) {
       let result;

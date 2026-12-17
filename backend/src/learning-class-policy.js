@@ -165,6 +165,10 @@ export function createLearningClassPolicy({
     return catalog?.get(String(classId))?.course_id||null;
   }
 
-  return {reviewer,courseClass,classRead,assignmentRead,options,deliveryCheck,sourceCourseId,close,
+  async function runningCourseId(classId){
+    const entry=readPortalClass(classId)?await readClass(classId):(await load())?.get(String(classId));
+    return isRunning(entry,localDate.format(now()))?entry.course_id:null;
+  }
+  return {reviewer,courseClass,classRead,assignmentRead,options,deliveryCheck,sourceCourseId,runningCourseId,close,
     ...(warming?{warmDirectory}:{})};
 }

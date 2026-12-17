@@ -2,6 +2,7 @@ import {lockPortalRosterClass} from './learning-portal-roster-provision.js';
 import crypto from 'node:crypto';
 import {effectiveItemKind} from './learning-item-kinds.js';
 import { readCheckpointAttendance, recordCheckpointAttendance } from './learning-checkpoint-attendance.js';
+import {createSpeakingResults} from './learning-speaking-results.js';
 import {createJourneyCommentService} from './learning-journey-comments.js';
 import {createPinnedCommentSessionValidator,includeStoredCommentSessions,previewUnassignedCommentSessions,readPortalCommentBindings}
   from './learning-comment-portal-session.js';
@@ -283,10 +284,12 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
   testResultReader = null, portalTestReader = null, portalAssignmentReader = null, journeyCommentsEnabled = false, progressLinkCipher = null,
   portalFirstForClass=()=>false,portalWindowForClass=()=>false,refreshClassRoster=null,journeyJitOff = true, publicDefinitionCacheBytes = 16 * 1024 * 1024,
   checkpointAnalyticsClassIds = [], draftAnalyticsClassIds = [], logger = null,
-  publicWindowSnapshot = false, commentPortalSessionForClass = () => false }) {
+  resultsForClass=()=>({}), publicWindowSnapshot = false, commentPortalSessionForClass = () => false }) {
   if (!pool) throw new Error('Learning service cần database pool riêng.');
+  const results=createSpeakingResults({logger,readCalendar:(classId,database,includeUnassigned)=>
+    readPortalCalendar(classId,undefined,{database,includeUnassigned})});
   const comments=journeyCommentsEnabled?createJourneyCommentService({
-    pool,ErrorType:LearningError,cipher:progressLinkCipher,commentPortalSessionForClass,
+    pool,ErrorType:LearningError,cipher:progressLinkCipher,commentPortalSessionForClass,resultsForClass,results,logger,
     validatePortalSession:createPinnedCommentSessionValidator({ErrorType:LearningError,portalAssignmentReader,logger})
   }):null;
   const pendingPublicAssignments=new Map();
@@ -367,7 +370,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     if(!comments) return view;
     view={...view,journeyCommentsEnabled:true};
     const [notes,drafts]=await Promise.all([
-      comments.readComments(classId,studentRef,{visibleOnly:!!studentRef}),
+      comments.readComments(classId,studentRef),
       !studentRef&&reviewer?.email&&view.portalSchedule
         ?pool.query(`SELECT student_ref::text,session_number FROM learning.teacher_session_comment_draft
             WHERE teacher_email=$1 AND erp_course_class_id=$2::bigint AND note_text IS NOT NULL`,
@@ -377,9 +380,11 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     const ownDrafts=new Set((drafts?.rows||[]).map(row=>row.student_ref+':'+row.session_number));
     const commentStorageConflicts=new Set(view.commentStorageConflicts);
     delete view.commentStorageConflicts;
-    const byKey=new Map(notes.filter(note=>!commentStorageConflicts.has(note.sessionNumber))
+    const superseded=new Set(notes.map(note=>note.sessionNumber));
+    const byKey=new Map(notes.filter(note=>(!studentRef||note.visibility==='visible')&&!commentStorageConflicts.has(note.sessionNumber))
       .map(note=>[note.studentRef+':'+note.sessionNumber,note]));
     if(view.sessions && studentRef) return {...view,sessions:view.sessions.map(session=>({...session,
+      ...(superseded.has(session.sessionNumber)?{teacherSessionFeedback:null}:{}),
       sessionComment:byKey.get(studentRef+':'+session.sessionNumber)||null}))};
     return {...view,students:view.students.map(student=>({...student,
       ...(student.cells?{cells:student.cells.map(cell=>({...cell,
@@ -526,14 +531,14 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     ];
   }
 
-  async function readPortalCalendar(classId,timing,{includeUnassigned=false}={}) {
+  async function readPortalCalendar(classId,timing,{includeUnassigned=false,database=pool}={}) {
     if(!await portalFirstForClass(classId))return null;
     try {
       const [schedule, plan, booked, bindings]=await Promise.all([readPortalSchedule(classId,timing),
-        pool.query(fetchLearningJourneyPlanSql,[classId]),pool.query(occupiedPortalTargetsSql,[classId]),
-        comments?readPortalCommentBindings(pool,classId):[]]);
+        database.query(fetchLearningJourneyPlanSql,[classId]),database.query(occupiedPortalTargetsSql,[classId]),
+        comments?readPortalCommentBindings(database,classId):[]]);
       const preview=includeUnassigned&&comments&&await commentPortalSessionForClass(classId)
-        ?previewUnassignedCommentSessions(schedule,(await pool.query(reservedPortalStorageNumbersSql,[classId])).rows,bindings)
+        ?previewUnassignedCommentSessions(schedule,(await database.query(reservedPortalStorageNumbersSql,[classId])).rows,bindings)
         :[];
       const rows=historyTargets(booked.rows,bindings,preview);
       return portalCalendar(schedule,normalizeJourneySessionDates(plan.rows[0]?.session_dates),rows);
@@ -704,7 +709,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
     readUsing(database){
       const reader=createLearningService({pool:database,erpScheduleReader,testSourceReader,testResultReader,portalTestReader,
         journeyCommentsEnabled,progressLinkCipher,checkpointAnalyticsClassIds,draftAnalyticsClassIds,logger,
-        portalAssignmentReader,portalFirstForClass,portalWindowForClass});
+        portalAssignmentReader,portalFirstForClass,portalWindowForClass,commentPortalSessionForClass,resultsForClass});
       return {getTeacherDashboard:reader.getTeacherDashboard,getTeacherLiveDrafts:reader.getTeacherLiveDrafts,getQuestionAnalytics:reader.getQuestionAnalytics};
     },
     async getPublicAssignment(publicToken,timing,{verifyPortalSchedule=false,statusOnly=false,studentRef}={}) {
@@ -1901,6 +1906,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         definition:row?parseFormDefinition(asObject(row.public_definition)):null,
         submissionId:row?.submission_id||null,responses:asObject(row?.responses),
         gradingItems:asArray(row?.grading_items),teacherSessionFeedback:row?.teacher_session_feedback||null,
+        ...(comments?{results:await resultsForClass(String(classId))}:{}),
         sessionComment:cell.sessionComment||null};
     },
 
@@ -1909,8 +1915,9 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         [assignmentId,reviewer.email,reviewer.canAccessAllClasses]);
       assertSingleRow(access,'ASSIGNMENT_ACCESS_DENIED','Không tìm thấy phiếu trong phạm vi được cấp quyền.',404);
       const classId = String(access.rows[0].class_id);
+      const answerTree=(await resultsForClass(classId)).tree===true;
       const includeDrafts = draftAnalytics && draftAnalyticsClassIds.includes(classId);
-      const includeCheckpoints = includeDrafts || submittedParts && checkpointAnalyticsClassIds.includes(classId);
+      const includeCheckpoints = includeDrafts || submittedParts && (answerTree||checkpointAnalyticsClassIds.includes(classId));
       const definition = await pool.query(`SELECT assignment.session_number,version.public_definition,grading.private_definition FROM learning.form_assignment AS assignment
         JOIN learning.form_version AS version ON version.id = assignment.form_version_id
         LEFT JOIN learning.form_grading_key grading ON grading.form_version_id=version.id WHERE assignment.id = $1::uuid;`,[assignmentId]);
@@ -1928,7 +1935,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         : await pool.query(summarySql, [assignmentId]);
       const checkpointGradingErrors = new Set();
       const analytics = buildQuestionAnalytics({assignmentId, definition:version,
-        gradingKey:asObject(definition.rows[0].private_definition), students:students.rows, summaryOnly, itemVersionId, includeCheckpoints, includeDrafts,
+        gradingKey:asObject(definition.rows[0].private_definition), students:students.rows, summaryOnly, itemVersionId, answerTree, includeCheckpoints, includeDrafts,
         onCheckpointGradingError:code=>checkpointGradingErrors.add(code)});
       if(checkpointGradingErrors.size) {
         logger?.warn?.(JSON.stringify({type:'progress_log_checkpoint_grading',assignmentId,
@@ -1968,6 +1975,14 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         &&binding.portal_session_id!==portalSessionId);
       const noteMap=new Map(notes.filter(note=>!conflict&&note.sessionNumber===Number(row.session_number))
         .map(note=>[note.studentRef,note]));
+      const features=comments?await resultsForClass(commentClassId):{};
+      let stats=null;
+      if(features.speaking){
+        try{
+          stats=await results.summary(pool,{classId:commentClassId,sessionNumber:Number(row.session_number),
+            assignmentId,portalSessionId},asArray(row.students).map(student=>student.studentRef));
+        }catch{ /* Preserve the worksheet and show a separate, retryable history error. */ }
+      }
       const scoresByStudent = new Map();
       for (const scoreRow of scoreRows.rows) {
         const definition = studentFeedbackDefinition(scoreRow.public_definition, scoreRow.answer_release_override);
@@ -1978,6 +1993,8 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         if (!graded) continue;
         const current = scoresByStudent.get(scoreRow.student_ref) || [];
         current.push({ blockId: block.blockId, checkpoint: block.checkpoint,
+          ...(features.speaking&&graded.summary?.maxScore>0?
+            {scoreEarned:graded.summary.scoreEarned,maxScore:graded.summary.maxScore}:{}),
           correct: graded.items.filter(item => item.verdict === 'correct').length,
           total: graded.items.filter(item => item.maxScore > 0).length });
         scoresByStudent.set(scoreRow.student_ref, current);
@@ -1994,6 +2011,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         title: row.title,
         sessionNumber: Number(row.session_number),
         classId:commentClassId||null,
+        ...(features.tree||features.speaking?{results:features}:{}),
         ...(portalSessionId&&(await commentPortalSessionForClass(commentClassId)
           ||bindings.some(binding=>Number(binding.session_number)===Number(row.session_number)
             &&binding.portal_session_id===portalSessionId))?{portalSessionId}:{}),
@@ -2008,6 +2026,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         classInsights: asArray(row.class_insights),
         students: asArray(row.students).map(student => ({
           ...student,
+          ...(features.speaking?{speakingStats:stats?.get(student.studentRef)||{unavailable:true}}:{}),
           sessionComment:noteMap.get(student.studentRef)||null,
           checkpointScores: scoresByStudent.get(student.studentRef) || []
         }))
@@ -2047,6 +2066,9 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         assertSingleRow(target, 'SESSION_FEEDBACK_ACCESS_DENIED',
           'Không tìm thấy học viên trong phiếu bạn được phân công.', 403);
 
+        if(comments)await client.query(`SELECT pg_advisory_xact_lock(hashtextextended(
+          'speaking:'||erp_course_class_id::text||':'||$2::uuid::text,0)) FROM learning.form_assignment WHERE id=$1::uuid`,
+          [assignmentId,studentRef]);
         const prior = await client.query(findLearningSessionFeedbackByOperationSql, [operationId]);
         if (prior.rowCount) {
           const row = prior.rows[0];

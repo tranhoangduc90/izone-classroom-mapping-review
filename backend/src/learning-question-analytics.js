@@ -4,7 +4,7 @@ import {gradeLearningSubmission, isAnswered, isConditionallyVisible} from './lea
 // Nhận một bài hiện hành mỗi học viên và lần chấm hoàn tất mới nhất, trả thống kê xác định.
 // Câu mở/tự khai/điều kiện ẩn không biến thành câu sai; không gọi AI hoặc thay dữ liệu gốc.
 export function buildQuestionAnalytics({ assignmentId, definition, gradingKey = null, students, summaryOnly = false,
-  itemVersionId = null, includeCheckpoints = false, includeDrafts = false, onCheckpointGradingError = () => {}, capturedAt = new Date().toISOString() }) {
+  itemVersionId = null, answerTree = false, includeCheckpoints = false, includeDrafts = false, onCheckpointGradingError = () => {}, capturedAt = new Date().toISOString() }) {
   if (new Set(students.map(s=>s.studentRef)).size !== students.length) throw new Error('ANALYTICS_DUPLICATE_STUDENT');
   const items = definition.blocks.flatMap(block => block.items.map(item => ({blockId:block.blockId,item})))
     .filter(({item}) => !itemVersionId || item.itemVersionId === itemVersionId);
@@ -50,6 +50,7 @@ export function buildQuestionAnalytics({ assignmentId, definition, gradingKey = 
     const counts = { roster: students.length, submitted:0, visible:0, hidden:0,
       unanswered:0, answered:0, graded:0, correct:0, incorrect:0, pending:0, manual:0, ungraded:0,
       ...(includeDrafts ? {draftAnswered:0} : {}) };
+    const answeredOnly={correct:0,incorrect:0,partial:0,pending:0};
     const choices = new Map((item.options || []).map(option => [option.id,{optionId:option.id,label:option.label,count:0,incorrect:0,...(includeDrafts ? {draftCount:0} : {})}]));
     const studentResults = [];
     const snapshot = summaryOnly || itemVersionId ? createHash('sha256') : null;
@@ -79,6 +80,11 @@ export function buildQuestionAnalytics({ assignmentId, definition, gradingKey = 
         : textSlots && grading?.verdict === 'partial' ? 'incorrect'
         : ['correct','incorrect'].includes(grading?.verdict) ? grading.verdict
         : ['manual_review','failed'].includes(student.gradingStatus) || grading?.verdict === 'manual_review' ? 'manual_review' : 'pending';
+      if(answerTree&&answered&&objective){
+        if(grading?.verdict==='partial')answeredOnly.partial++;
+        else if(verdict==='correct'||verdict==='incorrect')answeredOnly[verdict]++;
+        else answeredOnly.pending++;
+      }
       if (['correct','incorrect'].includes(verdict)) { counts.graded += 1; counts[verdict] += 1; }
       else counts[verdict === 'manual_review' ? 'manual' : verdict] += 1;
       const value = student.responses?.[item.itemVersionId];
@@ -106,6 +112,7 @@ export function buildQuestionAnalytics({ assignmentId, definition, gradingKey = 
       referenceAnswer:gradingKey?.referenceAnswersBySlot?.[item.itemVersionId]||gradingKey?.referenceAnswers?.[item.itemVersionId]||null,
       explanation:gradingKey?.explanations?.[item.itemVersionId]||'',
       interactionType:item.interactionType,objective,...(textSlots?{gradingUnit:'text_slots'}:{}),counts,
+      ...(answerTree?{answeredOnly}:{}),
       errorRate:counts.graded ? counts.incorrect/counts.graded : null,
       choices:[...choices.values()].sort((a,b)=>b.incorrect-a.incorrect || b.count-a.count),
       ...(snapshot ? {responseVersion: snapshot.digest('base64url')} : {}),
@@ -115,7 +122,7 @@ export function buildQuestionAnalytics({ assignmentId, definition, gradingKey = 
   const parts = includeCheckpoints ? definition.blocks.map(block => ({blockId:block.blockId,
     submittedCount:participants.filter(student => student.submissionId || student.checkpoints instanceof Map && student.checkpoints.has(block.blockId)).length,
     ...(includeDrafts ? {draftCount:draftCountsByPart.get(block.blockId)} : {})})) : null;
-  return {assignmentId,formVersionId:definition.formVersionId,capturedAt,rosterCount:students.length,
+  return {assignmentId,formVersionId:definition.formVersionId,capturedAt,...(answerTree?{answerTree:true}:{}),rosterCount:students.length,
     submittedCount,...(parts ? {parts} : {}),...(includeDrafts ? {draftAnalytics:true} : {}),items:summaries};
 }
 
