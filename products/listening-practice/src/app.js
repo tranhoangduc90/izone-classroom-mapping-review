@@ -66,9 +66,10 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
  const operation=z.object({operationId:z.uuid(),owner:z.string().min(1).max(100)});
  const schemas={
   open:entry,login:entry.extend({studentRef:z.uuid(),classCode:z.string().min(1).max(80)}),
-  begin:operation.strict(),resume:operation.extend({attemptId:z.uuid(),recovery:z.object({snapshot:z.unknown(),lease}).strict().optional()}).strict(),
+  begin:operation.extend({variant:z.enum(['full','parts34']).optional()}).strict(),
+  resume:operation.extend({variant:z.enum(['full','parts34']).optional(),attemptId:z.uuid(),recovery:z.object({snapshot:z.unknown(),lease}).strict().optional()}).strict(),
   activate:session.extend({lease}).strict(),pulse:session.extend({snapshot:z.unknown(),lease}).strict(),pause:session.extend({snapshot:z.unknown(),lease}).strict(),
-  reset:operation.extend({attemptId:z.uuid(),lease:lease.optional(),snapshot:z.unknown().optional()}).strict(),
+  reset:operation.extend({variant:z.enum(['full','parts34']).optional(),attemptId:z.uuid(),lease:lease.optional(),snapshot:z.unknown().optional()}).strict(),
   submit:z.object({operationId:z.uuid(),attemptId:z.uuid(),lease,snapshot:z.unknown(),method:z.enum(['manual','timeout'])}).strict()
  };
  app.get('/api/health',wrap(async(req,res)=>{await pool.query('SELECT 1');res.json({product:'PRODUCT-LISTENING-PRACTICE-K67',ready:true});}));
@@ -89,9 +90,26 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   res.set('Cache-Control','no-store');res.json(await service.entryContext({...input,code:input.code===CODE?CODE:lessonFor(input.code).code}));
  }));
  app.use('/api',(req,res,next)=>{
-  if(!req.headers['x-izone-document']||!/^\/(?:open|login|state|result(?:\/|$)|begin|resume|activate|pulse|pause|reset|submit|journal-context|audio(?:\/|$))/.test(req.path))return next();
+  if(!req.headers['x-izone-document']||!/^\/(?:open|login|state|result(?:\/|$)|pre-homework|begin|resume|activate|pulse|pause|reset|submit|journal-context|audio(?:\/|$))/.test(req.path))return next();
   Promise.resolve().then(()=>service.guardEntry({...documentContext(req),token:token(req),entryToken:req.body?.entryToken})).then(()=>next(),next);
  });
+ const studyScope={attemptId:z.uuid().optional(),lease:lease.optional()};
+ const studyInput=z.object({...studyScope,
+  action:z.enum(['inspect','start','heard','draft','compare','meaning','pick','next','mini','check','summary','finish','mark']),
+  revision:z.number().int().nonnegative().optional(),choice:z.number().int().min(0).max(2).optional(),text:z.string().max(140).optional(),
+  answers:z.array(z.string().regex(/^[A-F]?$/)).length(4).optional(),seek:z.number().min(0).max(45).optional(),
+  marks:z.array(z.number().int().min(0).max(3)).max(2).optional()
+ }).strict();
+ app.post('/api/pre-homework',wrap(async(req,res)=>{
+  const data=await service.study({...studyInput.parse(req.body),token:token(req)});
+  res.set('Cache-Control','private, no-store').json(data);
+ }));
+ app.post('/api/pre-homework/audio',wrap(async(req,res)=>{
+  const data=z.object({...studyScope,id:z.enum(['0','1','2','3','cycling']),backup:z.boolean().optional()}).strict().parse(req.body);
+  const clip=await service.study({...data,token:token(req)},true);
+  res.set('Cache-Control','private, no-store').type('audio/wav');
+  if(clip.bytes)res.send(clip.bytes);else res.sendFile(clip.file);
+ }));
  app.get('/api/audio/:attemptId',wrap(async(req,res)=>{
   const access=await service.audioAccess({token:token(req),attemptId:z.uuid().parse(req.params.attemptId)});
   const file=mediaFor(access.sha256)?.audioFile;
