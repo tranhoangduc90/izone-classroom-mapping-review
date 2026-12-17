@@ -208,7 +208,7 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
         const job=old.status==='accepted'?null:(await db.query('SELECT status,attempts FROM speaking_independent.job WHERE link_id=$1 AND kind=$2',[old.id,kind==='main'?'check_main':'check_practice'])).rows[0];
         if(!canRetrySpeakingCheck(old,job))return {id:old.id,status:old.status};
       }
-      if (all.some(l=>l.part!==part && (l.share_id===share.shareId || (kind==='practice'&&l.kind==='practice'&&l.slot<=2&&slot<=2&&l.exercise_id===exerciseId))))
+      if (all.some(l=>l.part!==part && (l.share_id.split(",").some(id=>share.shareId.split(",").includes(id)) || (kind==='practice'&&l.kind==='practice'&&l.slot<=2&&slot<=2&&l.exercise_id===exerciseId))))
         fail('SAME_CONVERSATION','Mỗi phần cần một hội thoại riêng và hai bài bổ trợ khác nhau.');
       const linkOnly=kind==='main'&&min===0;
       const {rows:[l]}=await db.query(`INSERT INTO speaking_independent.link
@@ -439,6 +439,18 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
       let code=valid?null:(result.checkCode || (j.kind==='check_practice' && result.matchedExerciseId!==job.exercise_id
         ? 'EXERCISE_MISMATCH' : 'PRACTICE_INCOMPLETE'));
       const all=await links(j.work_unit_id,db);
+      if(valid && result.evidence?.continuation){
+        const chain=result.evidence.continuation;
+        const prior=(await db.query(`SELECT share_id,fingerprint,evidence FROM speaking_independent.link
+          WHERE work_unit_id=$1 AND part=$2 AND kind=$3 AND revision<$4 AND exercise_id IS NOT DISTINCT FROM $5
+            AND starts_with($6,share_id||',') AND fingerprint IS NOT NULL ORDER BY revision DESC LIMIT 1`,
+          [j.work_unit_id,current.part,current.kind,current.revision,current.exercise_id,current.share_id])).rows[0];
+        const saved=prior?.evidence?.continuation || (prior?[prior]:[]);
+        if(saved.some((piece,i)=>piece.fingerprint!==chain[i]?.fingerprint)) code='SHARE_CONTINUATION_INVALID';
+        const keys=new Set(chain.map(piece=>piece.fingerprint));
+        if(all.some(l=>l.id!==j.link_id && (keys.has(l.fingerprint)||l.evidence?.continuation?.some(piece=>keys.has(piece.fingerprint)))))
+          code='REUSED_CONVERSATION';
+      }
       if (valid && all.some(l=>l.id!==j.link_id&&l.fingerprint===result.fingerprint)) code='REUSED_CONVERSATION';
       let status=valid&&!code?'accepted':'rejected';
       await db.query(`UPDATE speaking_independent.link SET status=$2,check_code=$3,fingerprint=$4,
@@ -518,7 +530,7 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
       getDoctorCatalog:()=>catalog(job.u),getPracticeDoctorCatalog:()=>catalog(job.u),
       recordDoctorEvent:r=>mutateJob(job,db=>recordEvent(db,job.u,r)),
       completeDoctorJob:completeAnalysis,completePracticeAnalysisJob:completeAnalysis,
-      getReviewConversation:()=>job.review_captured_at?readSpeakingReviewSnapshot(pool,job.link_id,job.fingerprint):null,
+      getReviewConversation:()=>job.review_captured_at && !job.share_url?.includes(' ')?readSpeakingReviewSnapshot(pool,job.link_id,job.fingerprint):null,
       getAcceptedConversation:({kind,linkId,fingerprint})=>readConversationSnapshot(pool,'speaking_independent',kind,linkId,fingerprint)};
   }
   async function teacherReceipt(receiptId,headers) {

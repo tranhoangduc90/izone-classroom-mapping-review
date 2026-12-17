@@ -1206,3 +1206,25 @@ for(const matched of [true,false]) test('server recheck receipt with matching ow
   assert.equal(receipts.length,matched?1:0);
   if(matched) assert.equal((await f.service.finish(f.identity)).id,receipts[0].id);
 });
+
+test('linked shares reserve individual links and fingerprints with the receipt',async t=>{
+  const f=await fixture({templates:[{...template,parts:[template.parts[1]],requiredPracticeCount:0}]});
+  t.after(()=>f.db.close());
+  const migration=await readFile(new URL('../ops/migrations/202612170901_speaking_share_components.sql',import.meta.url),'utf8');
+  await f.db.exec('BEGIN;'+migration+'COMMIT;');
+  const rawUrl=url(42)+' '+url(43);
+  await f.service.requestCheck({...f.identity,part:'reason_action',rawUrl});
+  const j=await f.service.claimJob();
+  assert.equal(j.share_url,rawUrl);
+  const continuation=[{fingerprint:fingerprint(1)},{fingerprint:fingerprint(2)}];
+  await f.service.workerService(j).completeCheck({fingerprint:fingerprint(3),questionCount:2,qualityPassed:true,evidence:{continuation}});
+  const r=await f.service.finish(f.identity);
+  assert.equal((await f.service.finish(f.identity)).id,r.id);
+  const keys=(await f.pool.query("select component from speaking_independent.share_component where namespace='course'")).rows.map(r=>r.component);
+  assert.equal(keys.length,5);
+  assert.ok(keys.includes('s:'+url(43).split('/').pop()));
+  assert.ok(keys.includes('f:'+fingerprint(1)));
+  for(const [key,hash] of [[url(43).split('/').pop(),fingerprint(5)],['another',fingerprint(1)]]){
+    await assert.rejects(f.pool.query("insert into speaking_homework.conversation_claim(course_id,share_id,fingerprint,source_kind,source_id,independent_unit_id) select course_id,$1,$2,source_kind,gen_random_uuid(),independent_unit_id from speaking_homework.conversation_claim limit 1",[key,hash]),e=>e.code==='23505');
+  }
+});
