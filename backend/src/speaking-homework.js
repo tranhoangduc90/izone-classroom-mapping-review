@@ -26,6 +26,15 @@ const cryptoToken = (secret, value) => createHmac('sha256', secret).update(value
 // Việc chính: chỉ nhận HTTPS và đúng một ID share, bỏ query/hash để đối chiếu trùng.
 // Kết quả: URL chuẩn và share ID; sai định dạng trả lỗi cho học viên ngay.
 export function parseSpeakingShareUrl(raw) {
+  const entries=String(raw||'').trim().split(/\s+/);
+  if(entries.length===1)return parseOneShare(entries[0]);
+  if(entries.length>3)throw new SpeakingHomeworkError('INVALID_SHARE_URL','Mỗi phần nhận tối đa ba link theo thứ tự luyện.',400);
+  const links=entries.map(parseOneShare);
+  if(new Set(links.map(l=>l.shareId)).size!==entries.length)
+    throw new SpeakingHomeworkError('SAME_CONVERSATION','Mỗi lần nối cần một hội thoại khác.',400);
+  return {url:links.map(l=>l.url).join(' '),shareId:links.map(l=>l.shareId).join(',')};
+}
+function parseOneShare(raw) {
   let url;
   try { url = new URL(String(raw || '').trim()); } catch {
     throw new SpeakingHomeworkError('INVALID_SHARE_URL', 'Hãy dán link ChatGPT Share hợp lệ.', 400);
@@ -332,7 +341,7 @@ export function createSpeakingHomeworkService({ pool, accessSecret = '', nativeD
           `Hội thoại này đã nộp cho bài ${duplicate.rows[0].title}. Hãy luyện bằng hội thoại mới.`);
       }
       const others = (await latestLinks(submission.id, client)).filter(link => link.part !== part);
-      if (others.some(link => link.share_id === share.shareId)) {
+      if (others.some(link => link.share_id.split(',').some(id=>share.shareId.split(',').includes(id)))) {
         throw new SpeakingHomeworkError('SAME_CONVERSATION', 'Hai phần cần hai hội thoại riêng.');
       }
       const inserted = await client.query(`
@@ -476,7 +485,7 @@ export function createSpeakingHomeworkService({ pool, accessSecret = '', nativeD
   // Việc chính: chốt lỗi vĩnh viễn vào đúng link để học viên sửa và xác nhận lại.
   // Kết quả: job kết thúc, phần bài vẫn chưa đạt; lỗi dịch vụ tạm thời dùng failCheckJob.
   async function rejectCheckJob({ checkJobId, checkCode }) {
-    if (!['SHARE_UNAVAILABLE', 'SHARE_CONTENT_INVALID', SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN].includes(checkCode)) {
+    if (!['SHARE_CONTINUATION_INVALID', 'SHARE_UNAVAILABLE', 'SHARE_CONTENT_INVALID', SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN].includes(checkCode)) {
       throw new SpeakingHomeworkError('INVALID_CHECK_CODE', 'Mã lỗi kiểm link chưa hợp lệ.', 400);
     }
     return withTransaction(pool, async client => {
@@ -743,7 +752,7 @@ export function createSpeakingHomeworkService({ pool, accessSecret = '', nativeD
         throw new SpeakingHomeworkError('SAME_CONVERSATION', 'Mỗi phần cần một hội thoại riêng.');
       }
       for (const link of links) {
-        const claim = await client.query(`
+        const claim = await insertShareClaim(client,`
           INSERT INTO speaking_homework.conversation_claim
             (course_id, share_id, fingerprint, source_kind, source_id, assignment_id)
           VALUES ($1, $2, $3, 'homework', $4, $5)
@@ -891,7 +900,7 @@ export function createSpeakingHomeworkService({ pool, accessSecret = '', nativeD
         throw new SpeakingHomeworkError('HOMEWORK_ALREADY_SUBMITTED',
           'Homework đã nộp. Hãy dùng ô Luyện thêm để ghi lượt mới.');
       }
-      if (latest.rows.some(row => row.slot !== slot && row.share_id === share.shareId)) {
+      if (latest.rows.some(row => row.slot !== slot && row.share_id.split(',').some(id=>share.shareId.split(',').includes(id)))) {
         throw new SpeakingHomeworkError('SAME_CONVERSATION', 'Mỗi bài luyện cần một hội thoại riêng.');
       }
       if (slot <= Number(grant.required_practice_count)
@@ -964,7 +973,8 @@ export function createSpeakingHomeworkService({ pool, accessSecret = '', nativeD
       // Nội dung đạt được nhận ngay; không yêu cầu xác nhận cách nhập.
       let status = code ? 'rejected' : 'accepted';
       if (status === 'accepted') {
-        const claim = await client.query(`INSERT INTO speaking_homework.conversation_claim
+        if(row.share_id.includes(','))await client.query('UPDATE speaking_homework.practice_link SET evidence=$2::jsonb WHERE id=$1',[row.link_id,JSON.stringify(evidence)]);
+        const claim = await insertShareClaim(client,`INSERT INTO speaking_homework.conversation_claim
           (course_id, share_id, fingerprint, source_kind, source_id, assignment_id)
           VALUES ($1, $2, $3, 'practice', $4, $5) ON CONFLICT DO NOTHING RETURNING id`,
         [row.course_id, row.share_id, fingerprint, row.link_id, row.assignment_id]);
@@ -1246,4 +1256,18 @@ export function createSpeakingHomeworkService({ pool, accessSecret = '', nativeD
     claimPracticeAnalysisJob, getPracticeDoctorCatalog, completePracticeAnalysisJob,
     failPracticeAnalysisJob, getTeacherReceipt, resolveGrant,
     getAcceptedConversation: ({ kind, linkId, fingerprint }) => readConversationSnapshot(pool, 'speaking_homework', kind, linkId, fingerprint) };
+}
+
+// A collision with one member of a chain is equivalent to an existing single claim.
+async function insertShareClaim(client,sql,values){
+  await client.query('SAVEPOINT speaking_components');
+  try{
+    return await client.query(sql,values);
+  }catch(error){
+    await client.query('ROLLBACK TO SAVEPOINT speaking_components');
+    if(error.code==='23505' && error.constraint==='share_component_pkey')return {rows:[]};
+    throw error;
+  }finally{
+    await client.query('RELEASE SAVEPOINT speaking_components');
+  }
 }

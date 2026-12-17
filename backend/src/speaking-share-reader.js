@@ -1,3 +1,4 @@
+import { conversationSnapshot,assertSpeakingConversationLength } from './speaking-conversation-snapshot.js';
 import https from 'node:https';
 import {beginSpeakingProviderRequest,speakingProviderCall} from './speaking-provider-journal.js';
 import { createGunzip, createBrotliDecompress, createInflate } from 'node:zlib';
@@ -428,6 +429,13 @@ function parseConversationHtml(html, source, splitImages) {
 // Việc chính: đọc hội thoại trực tiếp; nếu trang Share tạm lỗi thì thử webhook đọc hiện hành.
 // Kết quả: các lượt user/assistant theo đúng thứ tự; lỗi được ném cho hàng việc thử lại.
 export async function readSpeakingShare(shareUrl, n8nOnly = false, splitImages = false) {
+  const urls=String(shareUrl).trim().split(/\s+/);
+  if(urls.length>1){
+    if(urls.length>3||new Set(urls).size!==urls.length||
+       urls.some(url=>!/^https:\/\/chatgpt\.com\/share\/[0-9a-z-]{16,120}$/.test(url)))
+      throw shareReadError('SHARE_CONTINUATION_INVALID','SHARE_CONTINUATION_INVALID');
+    return joinSpeakingShares(await Promise.all(urls.map(url=>readSpeakingShare(url,n8nOnly,true))));
+  }
   validateShareUrl(shareUrl);
   // Đọc tối đa 70 giây; cùng AI chuẩn/sửa và hoàn tất vẫn dưới lease bốn phút.
   const readDeadline=Date.now()+70_000;
@@ -486,4 +494,53 @@ export async function checkSpeakingSegments(conversation, evaluate, passed, acti
   }
   if(!failure && partial)return partial;
   throw failure||shareReadError(SHARE_NON_TEXT_TURN,'SHARE_NON_TEXT_TURN');
+}
+
+// Only complete, role-preserving shares can extend a chain. The first message
+// on the next link carries context and is never an answer.
+function normalizedWords(text) {
+  return text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
+}
+export function joinSpeakingShares(parts) {
+  const invalid=()=>{throw shareReadError('SHARE_CONTINUATION_INVALID','SHARE_CONTINUATION_INVALID');};
+  if(parts.length<2 || parts.length>3) invalid();
+  if(parts.some(p=>p.segments)){
+    // No joining across an image, even when the image is at the edge.
+    return {segments:parts.flatMap(p=>p.segments||[p]),source:'separate_shares'};
+  }
+  const messages=[],continuation=[];
+  if(/context window full|continue here with more context/iu.test(parts[0]?.messages?.[0]?.text||'')) invalid();
+  for(const [index,part] of parts.entries()){
+    const rows=part.messages;
+    if(!rows?.length || rows.some(m=>!['user','assistant'].includes(m.role)||!m.text?.trim())) invalid();
+    const fingerprint=conversationSnapshot(part).fingerprint;
+    if(continuation.some(p=>p.fingerprint===fingerprint))invalid();
+    let start=0;
+    if(index){
+      const prior=messages.at(-1);
+      if(prior?.role!=='assistant'||rows[0].role!=='user'||rows[1]?.role!=='assistant')invalid();
+      const anchor=normalizedWords(prior.text).slice(-24);
+      const context=' '+normalizedWords(rows[0].text).join(' ')+' ';
+      if(anchor.length<10||new Set(anchor).size<7||!context.includes(' '+anchor.join(' ')+' '))invalid();
+      const end=Number(prior.create_time),begin=Number(rows[0].create_time);
+      if(end>0&&begin>0&&begin<end)invalid();
+      start=1;
+      const answers=rows.slice(2).filter((m,i)=>m.role==='user'&&rows[i+3]?.role==='assistant');
+      if(!answers.length)invalid();
+      // A reply consisting only of the newly generated example is not a new attempt.
+      const example=' '+normalizedWords(rows[1].text).join(' ')+' ';
+      const first=normalizedWords(answers[0].text.replace(/^(?:sửa lại|viết lại)\s*:\s*/iu,''));
+      if(first.length>=8){
+        const words=new Set(example.trim().split(' '));
+        if(example.includes(' '+first.join(' ')+' ')||
+          (first.length>=20 && first.filter(word=>words.has(word)).length/first.length>=0.95)) invalid();
+      }
+    }
+    const begin=messages.length+1;
+    for(const message of rows.slice(start))messages.push(message);
+    continuation.push({fingerprint,begin,end:messages.length});
+  }
+  assertSpeakingConversationLength(messages);
+  console.info(JSON.stringify({event:'speaking_continuation_verified',links:parts.length,turns:messages.length}));
+  return {messages,continuation,source:'linked_shares',messages_count:messages.length};
 }

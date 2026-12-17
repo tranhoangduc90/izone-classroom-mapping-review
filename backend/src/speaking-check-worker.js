@@ -17,7 +17,7 @@ export async function runSpeakingCheckJob(service, job, check = checkSubmission)
 
 async function checkSpeakingJob(service, job, check) {
   service=service.workerService?.(job)||service;
-  let reviewSnapshot;
+  let reviewSnapshot,continuation;
   const input={section:job.part,url:job.share_url,minimum:Number(job.min_questions)};
   async function verify(){
     if(check!==checkSubmission||job.part==='benefit_harm')
@@ -25,9 +25,11 @@ async function checkSpeakingJob(service, job, check) {
     let share;
     try{share=await service.getReviewConversation?.()||await readSpeakingShare(job.share_url,false,true);}
     catch(error){
+      if(error.code==='SHARE_CONTINUATION_INVALID')return {kind:'blocked',errorCode:error.code};
       if(error.code==='SHARE_UNAVAILABLE')return {kind:'blocked',title:'Chưa mở được hội thoại'};
       return check(input,{readShare:async()=>{throw error;}});
     }
+    continuation=share.continuation;
     if(!share.segments && service.getReviewConversation){
       try { reviewSnapshot=conversationSnapshot(share); } catch { /* Checker reports invalid content. */ }
     }
@@ -48,7 +50,11 @@ async function checkSpeakingJob(service, job, check) {
       })),
       verify,
     );
-    if ([SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN].includes(result.errorCode)) {
+    if(continuation && result.acceptanceBasis==='chatbot_completion'){
+      await service.rejectCheckJob({checkJobId:job.job_id,checkCode:'SHARE_CONTINUATION_INVALID'});
+      return 'rejected';
+    }
+    if (['SHARE_CONTINUATION_INVALID', SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN].includes(result.errorCode)) {
       await service.rejectCheckJob({ checkJobId: job.job_id, checkCode: result.errorCode });
       return 'rejected';
     }
@@ -68,7 +74,7 @@ async function checkSpeakingJob(service, job, check) {
     const typingWarning = result.kind === 'warning'
       ? { summary: result.message.slice(0, 500), evidence: (result.typingEvidence || []).slice(0, 5) }
       : null;
-    const evidence = { ...(result.verifiedSegment?{verifiedSegment:result.verifiedSegment}:{}),source: result.source || 'chatgpt_share',
+    const evidence = { ...(continuation?{continuation}:{}), ...(result.verifiedSegment?{verifiedSegment:result.verifiedSegment}:{}),source: result.source || 'chatgpt_share',
       ...(result.orderSource ? {orderSource: result.orderSource} : {}),
       policyVersion: COMPLETION_POLICY, acceptanceBasis: result.acceptanceBasis || 'standard',
       completionEvidence: result.completionEvidence || null, countVerified: result.countVerified !== false,

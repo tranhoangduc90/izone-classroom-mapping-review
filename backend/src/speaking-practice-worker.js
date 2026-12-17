@@ -245,7 +245,7 @@ async function checkPracticeJob(service, job, {
       }
       let decision = { kind: result.completed ? 'pass' : 'blocked', count: result.completed ? 1 : 0,
         countVerified: !standardError, acceptanceBasis: 'standard' };
-      if (!result.completed) decision = await completionFallback(messages, job.exercise_title, decision, analyzeCompletion);
+      if (!result.completed && !share.continuation) decision = await completionFallback(messages, job.exercise_title, decision, analyzeCompletion);
       if (standardError && decision.kind !== 'pass') throw standardError;
       return {conversation,messages,result,decision};
     },candidate=>candidate.decision.kind==='pass',
@@ -254,7 +254,7 @@ async function checkPracticeJob(service, job, {
       checkJobId: job.job_id, fingerprint: fingerprintOf(messages),
       questionCount: decision.count, qualityPassed: decision.kind === 'pass',
       matchedExerciseId: decision.acceptanceBasis === 'chatbot_completion' || result.matched !== false ? job.exercise_id : null,
-      evidence: { ...(verifiedSegment?{verifiedSegment}:{}),...(partialSegment?{partialSegment}:{}),policyVersion: COMPLETION_POLICY, acceptanceBasis: decision.acceptanceBasis,
+      evidence: { ...(share.continuation?{continuation:share.continuation}:{}),...(verifiedSegment?{verifiedSegment}:{}),...(partialSegment?{partialSegment}:{}),policyVersion: COMPLETION_POLICY, acceptanceBasis: decision.acceptanceBasis,
         completionEvidence: decision.completionEvidence || null, countVerified: decision.countVerified,
         ...(result.orderSource?{orderSource:result.orderSource}:{}),
         completedTurns: result.completedTurns || [],
@@ -268,7 +268,7 @@ async function checkPracticeJob(service, job, {
     } catch { /* A telemetry failure must not repeat the write. */ }
     return saved;
   } catch (error) {
-    if ([SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN].includes(error?.code)) {
+    if (['SHARE_CONTINUATION_INVALID', SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN].includes(error?.code)) {
       return service.rejectPracticeCheckJob({ checkJobId: job.job_id, checkCode: error.code });
     }
     if (/HTTP 40[134]|HTTP 404|NOT_FOUND/i.test(String(error?.message || ''))) {
