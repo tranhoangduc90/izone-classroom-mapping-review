@@ -122,6 +122,17 @@ test('Portal-first only offers ordinals before an unknown status that could chan
 });
 
 
+test('A deleted row at the same time as a cancelled lesson does not move the next teaching slot',()=>{
+  const sessions=[1,4,5,2,0].map((statusCode,i)=>{
+    const date='2026-11-'+[20,24,27,27,30][i];
+    return {erpSessionId:String(201+i),date,statusCode,startsAt:date+' 18:30:00',endsAt:date+' 21:00:00'};
+  });
+  const schedule=assignmentPortalSchedule('1001',{classId:'1001',sessions},{portalFirst:true});
+  assert.equal(schedule.ambiguous,false);
+  assert.deepEqual(portalAssignmentTargets(schedule).map(row=>[row.erpSessionId,row.erpSessionNumber]),[['201',1],['205',2]]);
+  assert.equal(JSON.parse(schedule.attendanceFingerprint)[1][2][3],5);
+});
+
 test('Portal holiday has no ordinal and keeps the next teaching session writable', () => {
   const slot = (id, date, statusCode) => ({ erpSessionId: id, date, statusCode,
     startsAt: date + ' 18:30:00', endsAt: date + ' 21:00:00' });

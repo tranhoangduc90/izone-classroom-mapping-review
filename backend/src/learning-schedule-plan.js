@@ -13,9 +13,9 @@ export function isScheduleStart(value) {
   return Number.isFinite(timestamp)&&new Date(timestamp).toISOString().slice(0,19)===utc;
 }
 
-// Portal labels 4 as HOLIDAY. Keep it in the source fingerprint, without a lesson ordinal.
+// Portal labels 4 as HOLIDAY and 5 as DELETED. Keep both in the source fingerprint, without a lesson ordinal.
 export function isNonTeachingScheduleStatus(status) {
-  return status === 2 || status === 4;
+  return status === 2 || status === 4 || status === 5;
 }
 
 export function isKnownScheduleStatus(status) {

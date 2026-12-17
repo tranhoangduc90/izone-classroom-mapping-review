@@ -132,3 +132,33 @@ test('Nháp đổi lựa chọn, điều kiện hiển thị và bản nộp tr�
   assert.equal(detail.items[0].students[0].answer,'B');
   assert.equal(active.items[0].responseVersion,detail.items[0].responseVersion);
 });
+
+test('Cây câu hỏi phân biệt đáp án sai, bỏ trống, đúng một phần và đang chờ chấm',()=>{
+  const rows=[student('s1','A','correct'),student('s2','B','incorrect'),student('s3','B','partial'),
+    {...student('s4','','incorrect'),responseItems:[{itemVersionId:'q1',answerState:'blank'}]},
+    {...student('s5','A','pending'),gradingItems:[]}];
+  const options={assignmentId:'a',definition,students:rows,summaryOnly:true};
+  const old=buildQuestionAnalytics(options).items[0];
+  const item=buildQuestionAnalytics({...options,answerTree:true}).items[0];
+  assert.deepEqual(item.answeredOnly,{correct:1,incorrect:1,partial:1,pending:1});
+  assert.deepEqual(item.counts,old.counts);
+  assert.equal(item.students,undefined);
+  assert.equal(old.answeredOnly,undefined);
+});
+
+test('Mẫu kiểm Tổng quan • giữ mẫu số từng buổi và số trả lời thực sự',()=>{
+  for(const [size,width,correct] of [[15,24,223],[12,9,89]]){
+    const items=Array.from({length:width},(_,i)=>({...objective,position:i+1,itemVersionId:'q'+i}));
+    const students=Array.from({length:size},(_,i)=>({
+      studentRef:'s'+i,submissionId:'a'+i,gradingStatus:'complete',responses:{},
+      responseItems:items.map(item=>({itemVersionId:item.itemVersionId,answerState:'answered'})),
+      gradingItems:items.map((item,k)=>({itemVersionId:item.itemVersionId,
+        verdict:(width===9?(k===2?i===11:k===3||k===4&&i<6):i*width+k>=correct)?'incorrect':'correct'}))
+    }));
+    const data=buildQuestionAnalytics({assignmentId:'a',definition:{formVersionId:'v',blocks:[{items}]},
+      students,summaryOnly:true,answerTree:true});
+    assert.equal(data.items.reduce((sum,item)=>sum+item.answeredOnly.correct,0),correct);
+    assert.equal(data.items.reduce((sum,item)=>sum+item.counts.answered,0),size*width);
+    if(width===9)assert.deepEqual(data.items[2].answeredOnly,{correct:11,incorrect:1,pending:0,partial:0});
+  }
+});

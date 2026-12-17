@@ -8,6 +8,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import express from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
+import {createResultsRollout} from './learning-speaking-results.js';
 import { LearningError, createLearningService } from './learning-service.js';
 import { createScheduleMonitor } from './learning-schedule-reconciliation.js';
 import { watchUpcomingAssignments } from './learning-read-warmup.js';
@@ -203,7 +204,14 @@ const commentWriteSchema=z.object({...commentTarget,noteText:z.string().trim().m
   .refine(value=>[...value].length<=1000),expectedRevision:z.number().int().min(0),operationId:uuidSchema}).strict();
 const commentHideSchema=z.object({...commentTarget,expectedRevision:z.number().int().min(0),operationId:uuidSchema}).strict();
 const commentHistorySchema=z.object(commentTarget).strict();
-const commentDraftSchema=commentWriteSchema.extend({expectedDraftRevision:z.number().int().min(0)});
+const speakingSchema=z.object({
+  strengths:z.string().max(2000),improvements:z.string().max(2000),
+  review:z.object({sessionNumber:z.number().int().min(1).max(100),revision:z.number().int().positive(),
+    digest:z.string().regex(/^[a-f0-9]{64}$/u),fixed:z.boolean().nullable()}).strict().optional()
+}).strict();
+const commentDraftSchema=commentWriteSchema.extend({
+  expectedDraftRevision:z.number().int().min(0),speaking:speakingSchema.optional()
+});
 const commentCheckSchema=z.union([
   commentDraftSchema.extend({action:z.enum(['draft','send'])}),
   commentHideSchema.extend({action:z.literal('delete')})
@@ -302,8 +310,10 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   const portalClassIds=configuredIds(portalFirstClasses),portalCourseIds=configuredIds(portalFirstCourses);
   const portalFirstForClass=async (classId,timing)=>portalClassIds.has(String(classId))
     ||Boolean(portalCourseIds.size&&portalCourseIds.has(await classPolicy?.sourceCourseId?.(classId,timing)));
+  const resultsForClass=createResultsRollout(classPolicy);
   const commentSessionIds=configuredIds(commentPortalSessionClassIds);
-  const commentPortalSessionForClass=async classId=>commentSessionIds.has(String(classId))&&await portalFirstForClass(classId);
+  const commentPortalSessionForClass=async classId=>(commentSessionIds.has(String(classId))||
+    (await resultsForClass(classId)).speaking===true)&&await portalFirstForClass(classId);
   const portalWindowIds=configuredIds(process.env.LEARNING_PORTAL_WINDOW_CLASS_IDS||'');
   const portalWindowCourses=configuredIds(process.env.LEARNING_PORTAL_WINDOW_COURSES||'');
   const portalWindowForClass=async (classId,timing)=>{
@@ -392,7 +402,8 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     const rule=classPolicy?.deliveryCheck({fresh:true});
     return async id=>{await rule?.(id);await refreshClassRoster(id,{fresh:true});};
   };
-  const service = createLearningService({ pool,refreshClassRoster, erpScheduleReader: monitoredReader, portalAssignmentReader, portalFirstForClass, portalWindowForClass, testSourceReader, testResultReader,
+  const service = createLearningService({ resultsForClass,
+    pool,refreshClassRoster, erpScheduleReader: monitoredReader, portalAssignmentReader, portalFirstForClass, portalWindowForClass, testSourceReader, testResultReader,
     checkpointAnalyticsClassIds, draftAnalyticsClassIds, logger,
     portalTestReader:portalTestReader||createLearningPortalTestReader({pool}),
     journeyJitOff:process.env.LEARNING_JOURNEY_JIT_OFF!=='false',
@@ -831,6 +842,11 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   router.post('/teacher/session-comments/hide',authenticate,featureReady,asyncRoute(async(req,res)=>{
     const input=parseOrReply(commentHideSchema,req.body,res,'INVALID_SESSION_COMMENT');if(!input)return;
     return res.json({ok:true,comment:await service.hideSessionComment({...input,reviewer:req.reviewer})});
+  }));
+  router.get('/teacher/session-comments/previous',authenticate,featureReady,asyncRoute(async(req,res)=>{
+    const input=parseOrReply(commentHistorySchema,req.query,res,'INVALID_COMMENT_TARGET');if(!input)return;
+    res.set('Cache-Control','no-store');
+    return res.json({ok:true,previous:await service.getPreviousSessionComments({...input,reviewer:req.reviewer})});
   }));
   router.get('/teacher/session-comments/history',authenticate,featureReady,asyncRoute(async(req,res)=>{
     const input=parseOrReply(commentHistorySchema,req.query,res,'INVALID_COMMENT_TARGET');if(!input)return;
