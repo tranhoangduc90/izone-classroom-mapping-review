@@ -27,6 +27,10 @@ export function canRetrySpeakingCheck(link, job) {
 
 export function speakingCheckView(link, job, statusKey = 'status') {
   const retryable = canRetrySpeakingCheck(link, job);
+  if(retryable && link.check_code==='SHARE_UNAVAILABLE'){
+    const checkMessage='Chưa mở được link Share. Hãy mở hội thoại gốc, kiểm tra quyền xem và gửi lại link Share đang hoạt động. Bạn chưa cần làm lại bài.';
+    return {...link,[statusKey]:'rejected',retryable,evidence:{...link.evidence,checkMessage}};
+  }
   if (retryable && link.check_code === SHARE_NON_TEXT_TURN) {
     const checkMessage = 'Cần link Share có chữ. Hãy bổ sung lời luyện hoặc nội dung ảnh/tệp dưới dạng chữ trong hội thoại rồi cập nhật link để kiểm lại.';
     return { ...link, [statusKey]: 'rejected', retryable, evidence: { ...link.evidence, checkMessage } };

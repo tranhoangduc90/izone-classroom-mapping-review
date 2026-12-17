@@ -200,3 +200,54 @@ test('fails closed for unknown audio fields, source payload, streaming and dupli
       err=>err.code===item[2] || err.message===item[2]);
   }
 });
+
+test('empty, completed assistant frame is not evidence and creates no feedback',async t=>{
+  const html=octaneFixture({id:'middle',role:'assistant',isStreaming:false},
+    {status:'complete',markdown:'',dil:null,references:[]});
+  await fixture(t,(_req,res)=>res.end(html));
+  const {messages}=await readSpeakingShare('https://chatgpt.com/share/fixture-gap');
+  assert.deepEqual(messages.map(m=>m.id),['intro','answer','feedback']);
+});
+
+test('image breaks are explicit and two partial segments cannot be merged',async t=>{
+  const {checkSpeakingSegments}=await import('../src/speaking-share-reader.js');
+  const html=octaneFixture({...emptyUserFrame,text:'',fileAttachments:[{kind:'image'}]});
+  await fixture(t,(_req,res)=>res.end(html));
+  const share=await readSpeakingShare('https://chatgpt.com/share/fixture-break',false,true);
+  assert.equal(share.messages,undefined);
+  assert.deepEqual(share.segments.map(s=>s.messages.map(m=>m.id)),[['intro'],['answer','feedback']]);
+  const both={segments:[{messages:[{role:'assistant',text:'Q'},{role:'user',text:'A'}]},share.segments[1]]};
+  const check=s=>({ok:s.messages.length>=4});
+  await assert.rejects(checkSpeakingSegments(both,check,r=>r.ok),{code:'SHARE_NON_TEXT_TURN'});
+  const accepted=await checkSpeakingSegments(both,s=>({ok:s.messages[0].id==='answer',messages:s.messages}),r=>r.ok);
+  assert.equal(accepted.verifiedSegment,2);
+  assert.equal(accepted.messages.length,2);
+});
+
+test('two direct 404s plus a failing gateway require a working link',async t=>{
+  const calls=await fixture(t,(_req,res)=>{res.writeHead(404);res.end();});
+  await assert.rejects(readSpeakingShare('https://chatgpt.com/share/fixture-missing'),{code:'SHARE_UNAVAILABLE'});
+  assert.equal(calls.direct,2);
+  assert.ok(calls.fallback);
+});
+
+test('a practice segment can supply a missing step but never override a later complete segment',async()=>{
+  const {runPracticeCheckJob}=await import('../src/speaking-practice-worker.js');
+  const segment=text=>({source:'direct',messages:[{role:'assistant',text:'What do you like?'},{role:'user',text},
+    {role:'assistant',text:'Add more details.'}]});
+  const before=segment('I like summer.'),after=segment('I like snow.');
+  const service={completePracticeCheck:async r=>r};
+  const run=()=>runPracticeCheckJob(service,{part:'practice_1'},{
+    readShare:async()=>({segments:[before,after]}),
+    analyze:async messages=>messages.length===4?{completed:true,matched:true,completedTurns:[[1,2,3,4]]}
+      :{completed:false,matched:true,missingStep:'repeat'},
+    analyzeCompletion:async()=>({completed:false,confidence:.99})});
+  const partial=await run();
+  assert.equal(partial.qualityPassed,false);
+  assert.equal(partial.evidence.partialSegment,1);
+  after.messages.push({role:'user',text:'I like snow in January.'});
+  const passed=await run();
+  assert.equal(passed.qualityPassed,true);
+  assert.equal(passed.evidence.verifiedSegment,2);
+  assert.deepEqual(passed.snapshot.messages,after.messages);
+});

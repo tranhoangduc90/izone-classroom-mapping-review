@@ -43,7 +43,10 @@ test('Opening file is rejected once, with the right action for each Speaking che
     assert.ok(link.evidence.checkMessage.includes(action));
     assert.match(link.evidence.checkMessage, /ảnh chụp màn hình/);
   }
-  assert.equal(speakingCheckView({ status: 'rejected', check_code: 'SHARE_UNAVAILABLE' }).evidence, undefined);
+  const missing=speakingCheckView({ status:'rejected', check_code:'SHARE_UNAVAILABLE' });
+  assert.equal(missing.retryable,true);
+  assert.match(missing.evidence.checkMessage,/kiểm tra quyền xem/);
+  assert.doesNotMatch(missing.evidence.checkMessage,/khởi đầu bằng một tệp/);
 
   rows = [{ frame: { ...opening.frame, text: 'Lời nhắn.' } }, reply];
   assert.equal((await readSpeakingShare(url)).messages.length, 2);

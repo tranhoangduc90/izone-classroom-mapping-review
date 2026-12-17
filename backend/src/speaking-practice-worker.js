@@ -2,7 +2,7 @@ import { withSpeakingWorkerProviderMetrics } from './speaking-provider-journal.j
 import { createHash } from 'node:crypto';
 import { conversationSnapshot, assertSpeakingConversationLength } from './speaking-conversation-snapshot.js';
 import { createSpeakingHomeworkService } from './speaking-homework.js';
-import { readSpeakingShare, SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN } from './speaking-share-reader.js';
+import { checkSpeakingSegments, readSpeakingShare, SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN } from './speaking-share-reader.js';
 import { analyzeDoctorConversation } from './speaking-doctor-worker.js';
 import { doctorDiagnostic } from './speaking-doctor-text.js';
 import { completionFallback, COMPLETION_POLICY } from './speaking-completion-policy.js';
@@ -220,37 +220,41 @@ async function checkPracticeJob(service, job, {
   service=service.workerService?.(job)||service;
   let reviewSnapshot;
   try {
-    const conversation = await service.getReviewConversation?.() || await readShare(job.share_url);
-    const messages = messagesOf(conversation);
-    if (!messages.length) throw new Error('PRACTICE_SHARE_EMPTY');
-    if(service.getReviewConversation) reviewSnapshot=conversationSnapshot(conversation);
-    let result;
-    let standardError;
-    try {
-      result = await withSpeakingEvidenceDiagnostics(
-        diagnostic => console.warn(JSON.stringify({
-          event: 'speaking_evidence_validation_failed', version: 2,
-          jobId: job.job_id, linkId: job.link_id, part: job.part, jobAttempt: job.attempts,
-          ...diagnostic,
-        })),
-        () => analyze(messages, job.exercise_title),
-      );
-      if (result.needsReview) standardError=new Error('PRACTICE_CONTEXT_INSUFFICIENT');
-    }
-    catch (error) {
-      if (error?.message === 'PRACTICE_SHARE_TOO_LONG') throw error;
-      standardError = error;
-      result = { completed: false };
-    }
-    let decision = { kind: result.completed ? 'pass' : 'blocked', count: result.completed ? 1 : 0,
-      countVerified: !standardError, acceptanceBasis: 'standard' };
-    if (!result.completed) decision = await completionFallback(messages, job.exercise_title, decision, analyzeCompletion);
-    if (standardError && decision.kind !== 'pass') throw standardError;
+    const share = await service.getReviewConversation?.() || await readShare(job.share_url,false,true);
+    const {conversation,messages,result,decision,verifiedSegment,partialSegment}=await checkSpeakingSegments(share,async conversation=>{
+      const messages = messagesOf(conversation);
+      if (!messages.length) throw new Error('PRACTICE_SHARE_EMPTY');
+      if(!share.segments && service.getReviewConversation) reviewSnapshot=conversationSnapshot(conversation);
+      let result;
+      let standardError;
+      try {
+        result = await withSpeakingEvidenceDiagnostics(
+          diagnostic => console.warn(JSON.stringify({
+            event: 'speaking_evidence_validation_failed', version: 2,
+            jobId: job.job_id, linkId: job.link_id, part: job.part, jobAttempt: job.attempts,
+            ...diagnostic,
+          })),
+          () => analyze(messages, job.exercise_title),
+        );
+        if (result.needsReview) standardError=new Error('PRACTICE_CONTEXT_INSUFFICIENT');
+      }
+      catch (error) {
+        if (error?.message === 'PRACTICE_SHARE_TOO_LONG') throw error;
+        standardError = error;
+        result = { completed: false };
+      }
+      let decision = { kind: result.completed ? 'pass' : 'blocked', count: result.completed ? 1 : 0,
+        countVerified: !standardError, acceptanceBasis: 'standard' };
+      if (!result.completed) decision = await completionFallback(messages, job.exercise_title, decision, analyzeCompletion);
+      if (standardError && decision.kind !== 'pass') throw standardError;
+      return {conversation,messages,result,decision};
+    },candidate=>candidate.decision.kind==='pass',
+      candidate=>candidate.result.matched && candidate.result.missingStep==='repeat' && !candidate.result.completed);
     const saved = await service.completePracticeCheck({
       checkJobId: job.job_id, fingerprint: fingerprintOf(messages),
       questionCount: decision.count, qualityPassed: decision.kind === 'pass',
       matchedExerciseId: decision.acceptanceBasis === 'chatbot_completion' || result.matched !== false ? job.exercise_id : null,
-      evidence: { policyVersion: COMPLETION_POLICY, acceptanceBasis: decision.acceptanceBasis,
+      evidence: { ...(verifiedSegment?{verifiedSegment}:{}),...(partialSegment?{partialSegment}:{}),policyVersion: COMPLETION_POLICY, acceptanceBasis: decision.acceptanceBasis,
         completionEvidence: decision.completionEvidence || null, countVerified: decision.countVerified,
         ...(result.orderSource?{orderSource:result.orderSource}:{}),
         completedTurns: result.completedTurns || [],

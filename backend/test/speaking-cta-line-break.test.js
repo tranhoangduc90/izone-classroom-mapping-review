@@ -69,7 +69,11 @@ function httpFixture(document) {
       return { rows: [] };
     },
     async connect() {
-      return { async query(sql) {
+      return { async query(sql,params) {
+        if(sql.includes('JOIN speaking_independent.source_assignment a USING')){
+          assert.deepEqual(params,[input.documentId,input.assignmentCode]);
+          return {rows:[{student_ref:studentRef,conflict:false}]};
+        }
         if (/^(BEGIN|COMMIT|ROLLBACK|SELECT pg_advisory_xact_lock)/.test(sql)) return { rows: [] };
         assert.match(sql, /FROM speaking_independent\.document_binding/);
         return { rows: [unit] };

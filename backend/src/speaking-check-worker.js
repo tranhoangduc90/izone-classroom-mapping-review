@@ -1,7 +1,7 @@
 import { checkSubmission, readConversation } from './speaking-checker.js';
 import { createSpeakingHomeworkService } from './speaking-homework.js';
 import { COMPLETION_POLICY, hasChatbotCompletion } from './speaking-completion-policy.js';
-import { SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN } from './speaking-share-reader.js';
+import { readSpeakingShare, checkSpeakingSegments, SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN } from './speaking-share-reader.js';
 import { withSpeakingEvidenceDiagnostics } from './speaking-ai-verification.js';
 import { conversationSnapshot } from './speaking-conversation-snapshot.js';
 import { withSpeakingWorkerProviderMetrics } from './speaking-provider-journal.js';
@@ -18,11 +18,26 @@ export async function runSpeakingCheckJob(service, job, check = checkSubmission)
 async function checkSpeakingJob(service, job, check) {
   service=service.workerService?.(job)||service;
   let reviewSnapshot;
-  const readShare=async url=>{
-    const conversation=await service.getReviewConversation()||await readConversation(url);
-    try { reviewSnapshot=conversationSnapshot(conversation); } catch { /* Checker reports invalid content. */ }
-    return conversation;
-  };
+  const input={section:job.part,url:job.share_url,minimum:Number(job.min_questions)};
+  async function verify(){
+    if(check!==checkSubmission||job.part==='benefit_harm')
+      return check(input,service.getReviewConversation?{readShare:async url=>await service.getReviewConversation()||await readConversation(url)}:undefined);
+    let share;
+    try{share=await service.getReviewConversation?.()||await readSpeakingShare(job.share_url,false,true);}
+    catch(error){
+      if(error.code==='SHARE_UNAVAILABLE')return {kind:'blocked',title:'Chưa mở được hội thoại'};
+      return check(input,{readShare:async()=>{throw error;}});
+    }
+    if(!share.segments && service.getReviewConversation){
+      try { reviewSnapshot=conversationSnapshot(share); } catch { /* Checker reports invalid content. */ }
+    }
+    try{
+      return await checkSpeakingSegments(share,segment=>check(input,{readShare:async()=>segment}),
+        result=>['pass','warning'].includes(result.kind));
+    }catch(error){
+      return {kind:'error',errorCode:error.code||error.message};
+    }
+  }
   try {
     const result = await withSpeakingEvidenceDiagnostics(
       diagnostic => console.warn(JSON.stringify({
@@ -31,7 +46,7 @@ async function checkSpeakingJob(service, job, check) {
         part: job.part, jobAttempt: job.attempts,
         ...diagnostic,
       })),
-      () => check({ section: job.part, url: job.share_url, minimum: Number(job.min_questions) }, service.getReviewConversation ? {readShare} : undefined),
+      verify,
     );
     if ([SHARE_OPENING_ATTACHMENT, SHARE_NON_TEXT_TURN].includes(result.errorCode)) {
       await service.rejectCheckJob({ checkJobId: job.job_id, checkCode: result.errorCode });
@@ -53,7 +68,7 @@ async function checkSpeakingJob(service, job, check) {
     const typingWarning = result.kind === 'warning'
       ? { summary: result.message.slice(0, 500), evidence: (result.typingEvidence || []).slice(0, 5) }
       : null;
-    const evidence = { source: result.source || 'chatgpt_share',
+    const evidence = { ...(result.verifiedSegment?{verifiedSegment:result.verifiedSegment}:{}),source: result.source || 'chatgpt_share',
       ...(result.orderSource ? {orderSource: result.orderSource} : {}),
       policyVersion: COMPLETION_POLICY, acceptanceBasis: result.acceptanceBasis || 'standard',
       completionEvidence: result.completionEvidence || null, countVerified: result.countVerified !== false,
