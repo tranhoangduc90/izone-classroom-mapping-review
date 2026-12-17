@@ -69,3 +69,13 @@ test('feedback selection is a segment, even when its id differs from message pos
   }));
   assert.deepEqual(result.completedTurns,[[1,2,3,4]]);
 });
+
+test('same message can finish feedback and open a new question, never certify its answer as a repeat',async()=>{
+  const chat=makeChat('Tell me about your hometown.','My town has many temples.','My mother is an English teacher.');
+  chat[2].text='Good use of the present tense.\n### Question 2\nWhat does your mother do?';
+  const partial={confidence:.96,completed:false,matched:true,review:{status:'missing',next:'repeat'},questionText:1,answerQuote:2,feedbackQuote:3};
+  const check=payload=>analyzePracticeConversation(chat,'S-V',async()=>reply(payload));
+  assert.equal((await check(partial)).missingStep,'repeat');
+  await assert.rejects(check({...partial,feedbackQuote:5}),{code:'PRACTICE_PROGRESS_INVALID'});
+  await assert.rejects(check({...complete,feedbackQuote:3,repeatQuote:6}),{code:'PRACTICE_QUESTION_CHANGED'});
+});

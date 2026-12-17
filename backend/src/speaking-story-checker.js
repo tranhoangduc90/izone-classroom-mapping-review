@@ -84,6 +84,16 @@ async function checkStandardStorySubmission(input, dependencies = {}) {
   try { conversation = await (dependencies.readShare || readSpeakingShare)(parsed.url); }
   catch (error) { return { kind: 'error', errorCode:speakingVerificationCode(error,'SHARE_READ_UNAVAILABLE'),title: 'Chưa đọc được hội thoại', message: 'Link chưa được nhận. Hãy thử lại sau.' }; }
   const messages = speakingMessages(conversation), fingerprint = speakingFingerprint(messages);
+  // Require both an explicit lesson objective and a matching tutor introduction.
+  // A mixed conversation with story work must still go through the regular checker.
+  if (input.section==='story_sequence' && messages[0]?.role==='user' && messages[1]?.role==='assistant'
+      && /mục tiêu.{0,160}hòa hợp chủ ngữ/iu.test(messages[0].text)
+      && /(?:subject|s)\s*[-–—]\s*(?:verb|v)\s+agreement/iu.test(messages[1].text)
+      && !messages.slice(1).some(m=>/\bopening\b|kể chuyện|\bbefore\b.{0,80}\bduring\b/isu.test(m.text))) {
+    return {kind:'blocked',wrongExercise:true,title:'Link thuộc bài khác',
+      message:'Đây là bài Hòa hợp chủ ngữ – động từ. Hãy dán link hội thoại đã luyện Mở đầu → Trước → Trong → Sau vào phần này.',
+      count:0,countVerified:true,fingerprint,completedTurns:[],source:conversation.source||'unknown'};
+  }
   try {
     const analysis = await (dependencies.analyzeStory || analyzeStory)(input.section, messages);
     if (!Array.isArray(analysis?.completed) || !Number.isFinite(analysis.confidence) || analysis.confidence < 0.65 || analysis.confidence > 1) throw new Error('STORY_UNCERTAIN');
@@ -109,7 +119,7 @@ export async function checkStorySubmission(input, dependencies = {}) {
   const read = dependencies.readShare || readSpeakingShare;
   const readShare = async url => (conversation ??= await read(url));
   const standard = await checkStandardStorySubmission(input, { ...dependencies, readShare });
-  if (!conversation || standard.errorCode === 'SHARE_TOO_LONG') return standard;
+  if (!conversation || standard.wrongExercise || standard.errorCode === 'SHARE_TOO_LONG') return standard;
   try {
     const title = input.section === 'story_context' ? 'Xây dựng bối cảnh 4+2: ba tình huống' : 'Kể chuyện Mở đầu – Trước – Trong – Sau, mỗi phần ba câu';
     const result = standard.kind === 'pass'
