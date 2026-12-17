@@ -5,6 +5,14 @@ export const DEEP_SEA_CODE = '67-practice-reading_c19_t4_p2_deep_sea_mining';
 const notReady = () => fail('PRE_HOMEWORK_STATUS_UNAVAILABLE','Chưa đối chiếu được trạng thái hỗ trợ của lớp. Hãy thử lại sau.',503);
 const progressSql = 'SELECT marks FROM reading_practice.pre_homework_progress WHERE subject_key=$1 AND content_id=$2 AND pre_version=$3';
 
+function evidenceHint(expected,selected) {
+  const matches=expected.filter(id=>selected.includes(id)).length;
+  if (!matches) return 'Hãy chọn lại câu dẫn chứng phù hợp với ý cần tìm.';
+  if (matches===expected.length) return 'Em đã tìm đủ dẫn chứng. Hãy bỏ bớt câu không cần thiết.';
+  if (matches===selected.length) return 'Giữ các câu đã chọn và tìm thêm dẫn chứng còn thiếu.';
+  return 'Có câu đã khớp. Hãy thay câu không liên quan bằng dẫn chứng còn thiếu.';
+}
+
 export function buildPreHomework({pool, supportPool, mappingAuthority, context, pack, activeClasses, frozenFood, mappingPool, report}) {
  function log(binding,action,details={}) {
   if(!report || binding.code!==FROZEN_FOOD_CODE || !frozenFood)return;
@@ -123,8 +131,14 @@ export function buildPreHomework({pool, supportPool, mappingAuthority, context, 
    evidence.length===item.evidence.length&&item.evidence.every(id=>evidence.includes(id));
   if(!equal||!evidenceCorrect) {
    log(binding,'retry',{item:input.item,...counts(view)});
-   return {...publicState(view),correct:false,
-   feedback:equal?'Đáp án đã khớp. Hãy đọc lại và chọn đủ câu chứa thông tin.':item.hint||'Hãy đọc lại rồi thử đáp án khác.'};
+   let feedback=item.hint||'Hãy đọc lại rồi thử đáp án khác.';
+   if(section==='p'){
+    const answerHint=item.hint||({info:'Hãy tìm lại đoạn chứa ý đề bài.',names:'Ai đã nêu ý này?',word:'Hãy tìm lại một từ trong bài phù hợp với chỗ trống.'}[item.kind]||'Hãy đọc lại đề.');
+    if(equal) feedback='Đáp án đúng. '+evidenceHint(item.evidence,evidence);
+    else if(evidenceCorrect) feedback='Dẫn chứng đã đúng. Hãy sửa đáp án. '+answerHint;
+    else feedback='Hãy xem lại đáp án và dẫn chứng. '+answerHint+' '+evidenceHint(item.evidence,evidence);
+   }
+   return {...publicState(view),correct:false,feedback};
   }
   const repeat=view.marks[input.item]===true;
   try {

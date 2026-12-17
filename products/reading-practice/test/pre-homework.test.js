@@ -53,3 +53,19 @@ test('only current effective support displays content and unresolved native iden
  await assert.rejects(service.gate(native,pool),{code:'PRE_HOMEWORK_STATUS_UNAVAILABLE'});
  await service.gate({...b,code:'another'},pool);
 });
+
+test('practice gives separate answer and evidence guidance without disclosing keys',async()=>{
+ const {service,b}=fixture();
+ const ask=async(answer,evidence)=>{
+  const r=await service.answer(b,{item:'p0',version:'p1',answer,evidence});
+  assert.equal(r.correct,false);
+  assert.doesNotMatch(r.feedback,/A1|A2|One/);
+  return r.feedback;
+ };
+ assert.match(await ask('one',['A1']),/đúng.*thêm/i);
+ assert.match(await ask('one',['A1','A2','A3']),/đúng.*bỏ bớt/i);
+ assert.match(await ask('one',['A1','A3']),/thay/i);
+ assert.match(await ask('other',['A1','A2']),/dẫn chứng.*đúng.*đáp án/i);
+ assert.match(await ask('other',['A3']),/đáp án.*chọn lại/i);
+ assert.equal((await service.open(b)).done,false);
+});
