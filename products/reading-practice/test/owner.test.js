@@ -9,8 +9,12 @@ test('binding từ Classroom: UUID đúng nhưng Doc hoặc Google user khác b�
  const payload={apiVersion:1,classId:'1124',studentRef,courseId:'course1',googleUserId:'google1'};
  let owner={...payload,capturedAt:new Date(now).toISOString(),sourceRevision:hash(JSON.stringify(payload))};
  let submission={id:'sub1',courseId:'course1',courseWorkId:'work1',userId:'google1',assignmentSubmission:{attachments:[{driveFile:{id:'doc1'}}]}};
- const text=CODE+'\n'+CTA+'\n',document={documentId:'doc1',revisionId:'rev',tabs:[{tabProperties:{tabId:'t.0'},documentTab:{body:{content:[{paragraph:{elements:[{startIndex:1,endIndex:1+text.length,textRun:{content:text}}]}}]}}}]};
+ const paragraph=(value,startIndex)=>({paragraph:{elements:[{startIndex,endIndex:startIndex+value.length+1,textRun:{content:value+'\n'}}]}});
+ const content=[paragraph(CODE,1),paragraph(CTA,CODE.length+2)];
+ const document={documentId:'doc1',revisionId:'rev',tabs:[{tabProperties:{tabId:'t.0'},documentTab:{body:{content}}}]};
  const verifier=createOwnerVerifier({url:'https://owner.test',key:'private-key',clock:()=>now,auth:{getAccessToken:async()=>({token:'private-access'})},docs:{read:async()=>document},fetcher:async url=>new Response(JSON.stringify(url.startsWith('https://owner.test')?owner:submission))});
+ await assert.rejects(verifier(input),{code:'DOC_CODE_MISMATCH'});
+ content.splice(0,2,paragraph(CTA,1),paragraph(CODE,CTA.length+2));
  assert.equal((await verifier(input)).googleUserId,'google1');
  submission.userId='google2';await assert.rejects(verifier(input),e=>e.code==='DOCUMENT_OWNER_MISMATCH');
  submission.userId='google1';submission.assignmentSubmission.attachments=[{driveFile:{id:'doc2'}}];await assert.rejects(verifier(input),e=>e.code==='DOCUMENT_OWNER_MISMATCH');
