@@ -1989,7 +1989,17 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         const block = definition.blocks.find(item => item.blockId === scoreRow.block_id);
         if (!block) continue;
         const gradingKey = parseFormGradingKey(asObject(scoreRow.private_definition));
-        const graded = gradeCheckpoint(definition, gradingKey, block, scoreRow.response_payload);
+        // The release policy gates learner feedback. The teacher already sees
+        // submitted items in analytics and also needs the aggregate for this block.
+        let graded = gradeCheckpoint(definition, gradingKey, block, scoreRow.response_payload);
+        if (!graded && features.speaking && definition.answerReleasePolicy !== 'immediate') {
+          const totals = gradeLearningSubmission({
+            definition: { ...definition, blocks: [block] },
+            gradingKey,
+            responses: asObject(scoreRow.response_payload)
+          });
+          if (totals.summary?.maxScore > 0) graded = totals;
+        }
         if (!graded) continue;
         const current = scoresByStudent.get(scoreRow.student_ref) || [];
         current.push({ blockId: block.blockId, checkpoint: block.checkpoint,

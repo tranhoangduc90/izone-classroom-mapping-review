@@ -4,6 +4,90 @@ import {randomUUID as id} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {postgresFixture,publishedFixture} from './learning-postgres-fixture.js';
 import {createLearningService} from '../src/learning-service.js';
+import { sha256, stableStringify } from '../src/learning-domain.js';
+import {
+  buildIc2304Session2ScoredDefinition, buildIc2304Session2ScoredGradingKey, IC2304_SESSION2_SCORED
+} from '../src/learning-templates/ic2304-session2-scored.js';
+
+test('Phiếu giấu đáp án • chỉ giáo viên thấy tổng điểm của phần đã nộp', {timeout:60000}, async t => {
+  const fixture = await postgresFixture({asApplication:true, studentCount:1});
+  t.after(() => fixture.close());
+  const {pool, clockPool} = fixture;
+  for (const file of ['202610070001_student_journey_comments', '202611020001_teacher_comment_drafts',
+    '202610230001_teacher_live_updates', '202612170001_speaking_feedback']) {
+    await pool.query(await readFile(new URL('../ops/learning-migrations/' + file + '.sql', import.meta.url), 'utf8'));
+  }
+  let enabled = true;
+  const service = createLearningService({ pool:clockPool, journeyCommentsEnabled:true,
+    resultsForClass:async () => ({tree:true, speaking:enabled}) });
+  const definition = { ...buildIc2304Session2ScoredDefinition(), answerReleasePolicy: 'hidden' };
+  const sampleAnswers = ['B', 'B', 'B', 'B', 'B'];
+  const gradingKey = buildIc2304Session2ScoredGradingKey(sampleAnswers);
+  const assignmentId = '23040002-0000-4000-8000-000000000005';
+  const publicToken = '23040002-0000-4000-8000-000000000006';
+  const studentRef = '60000000-0000-4000-8000-000000000001';
+  await pool.query(`INSERT INTO mapping.reviewer_account (email) VALUES ('reviewer@example.test');`);
+  await pool.query(`INSERT INTO mapping.reviewer_class_access VALUES ('reviewer@example.test', 2139);`);
+  await pool.query(`INSERT INTO learning.form_template
+    (id, title, kind, created_by_email) VALUES ($1::uuid, $2, 'mixed', 'teacher@example.test');`, [
+    IC2304_SESSION2_SCORED.templateId, definition.title
+  ]);
+  await pool.query(`INSERT INTO learning.form_version
+    (id, template_id, version, schema_version, public_definition, definition_hash,
+     status, created_by_email, approved_by_email, published_at)
+    VALUES ($1::uuid, $2::uuid, 2, 'FormDefinitionV1', $3::jsonb, $4,
+      'published', 'teacher@example.test', 'reviewer@example.test', now());`, [
+    definition.formVersionId, IC2304_SESSION2_SCORED.templateId,
+    JSON.stringify(definition), sha256(stableStringify(definition))
+  ]);
+  await pool.query(`INSERT INTO learning.form_grading_key
+    (form_version_id, schema_version, grader_version, private_definition, content_hash)
+    VALUES ($1::uuid, 'FormGradingKeyV1', 1, $2::jsonb, $3);`, [
+    definition.formVersionId, JSON.stringify(gradingKey), sha256(stableStringify(gradingKey))
+  ]);
+  await pool.query(`INSERT INTO learning.form_assignment
+    (id, public_token, form_version_id, course_code, erp_course_class_id,
+     class_name_snapshot, session_number, title, status, created_by_email)
+    VALUES ($1::uuid, $2::uuid, $3::uuid, '67', 2139,
+      'IC2139', 2, $4, 'published', 'teacher@example.test');`, [
+    assignmentId, publicToken, definition.formVersionId, definition.title
+  ]);
+  await pool.query(`INSERT INTO learning.form_assignment_roster
+    (assignment_id, student_ref, erp_student_contact_id, student_name_snapshot)
+    VALUES ($1::uuid, $2::uuid, 9001, 'Học viên mẫu');`, [assignmentId, studentRef]);
+  for (const [index, block] of definition.blocks.entries()) {
+    await pool.query(`INSERT INTO learning.assignment_block_release
+      (assignment_id, block_id, checkpoint, status, release_version, updated_by_email)
+      VALUES ($1::uuid, $2::uuid, $3, $4, 1, 'teacher@example.test');`, [
+      assignmentId, block.blockId, block.checkpoint, index === 0 ? 'open' : 'locked'
+    ]);
+  }
+  const assignment = await service.getPublicAssignment(publicToken);
+  assert.equal(JSON.stringify(assignment).includes('expectedOptionId'), false);
+  const attempt = await service.startAttempt({ publicToken, studentRef,
+    clientIdempotencyKey: id(), identityConfirmed: true });
+  assert.equal(attempt.checkpointSubmissions.length, 0);
+  const [block] = definition.blocks;
+  const responses = Object.fromEntries(block.items.map((item, index) => [
+    item.itemVersionId, ['A', 'B', 'A', 'A', 'B'][index]
+  ]));
+  const reviewer = {email:'teacher@example.test', canAccessAllClasses:false};
+  const scores = async () => (await service.getTeacherDashboard({assignmentId, reviewer})).students[0].checkpointScores;
+  const {attemptToken, definitionHash} = attempt;
+  await service.saveDraft({attemptToken, definitionHash, revision:1, responses});
+  assert.deepEqual(await scores(), []);
+  const sent = await service.submitCheckpoint({attemptToken, definitionHash, checkpointSubmissionId:id(),
+    blockId:block.blockId, checkpoint:1, draftRevision:1, responses, idempotencyKey:'hidden:' + id()});
+  assert.equal(sent.result == null, true);
+  const restored = await service.startAttempt({publicToken, studentRef, clientIdempotencyKey:id(), identityConfirmed:true});
+  assert.equal(restored.checkpointSubmissions.length, 1);
+  assert.equal(restored.checkpointSubmissions[0].result == null, true);
+  assert.deepEqual(await scores(), [
+    {blockId:block.blockId, checkpoint:1, correct:2, total:5, scoreEarned:2, maxScore:5}
+  ]);
+  enabled = false;
+  assert.deepEqual(await scores(), []);
+});
 
 test('Speaking • lưu, xác nhận lại, Hành trình, chỉnh sửa và lịch sử đúng lớp, người, buổi', {timeout:60000},async t=>{
   const fixture=await postgresFixture({asApplication:true,studentCount:3});
