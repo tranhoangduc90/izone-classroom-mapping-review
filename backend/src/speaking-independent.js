@@ -251,6 +251,12 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
   async function finish(identity) {
     return withTransaction(pool,async db=>{
       const u=await grant(identity,db,true);
+      return finishLocked(db,u);
+    });
+  }
+
+  // Both entry points hold the work unit lock before checking the latest revisions.
+  async function finishLocked(db,u){
       if (u.status==='submitted') return (await db.query('SELECT id,created_at FROM speaking_independent.receipt WHERE work_unit_id=$1',[u.id])).rows[0];
       const all=await links(u.id,db);
       // Phần đã công nhận lại được tự nộp như các phần đạt khác.
@@ -271,8 +277,77 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
       if (u.document_id) await queue(db,u.id,'write_doc',`doc:${r.id}:${u.document_id}`);
       await enqueueSpeakingProgress(db,'speaking_independent',u.id);
       return r;
-    });
   }
+
+  async function finishRecheck(db,j) {
+    const {rows}=await db.query(`SELECT u.*,p.identity_ref,p.kind AS profile_kind,p.class_id,p.class_code,
+        p.student_ref,p.student_name,p.course_id,b.google_user_id
+      FROM speaking_independent.work_unit u
+      JOIN speaking_independent.profile p ON p.id=u.profile_id AND p.kind='document'
+      JOIN speaking_independent.source_binding b ON b.work_unit_id=u.id AND b.student_ref=p.student_ref
+        AND b.course_id=p.course_id AND b.document_id=u.document_id AND b.assignment_code=u.assignment_code
+      JOIN speaking_independent.source_assignment a ON a.course_id=b.course_id AND a.course_work_id=b.course_work_id
+        AND a.assignment_code=b.assignment_code AND a.class_id=p.class_id AND a.class_code=p.class_code
+      JOIN speaking_independent.document_binding d ON d.work_unit_id=u.id AND d.document_id=u.document_id
+        AND d.tab_id=u.tab_id AND d.assignment_code=u.assignment_code
+      WHERE u.id=$1 AND u.origin='document' AND u.context_key LIKE 'document:%'
+        AND u.status='draft' AND u.revoked_at IS NULL AND u.submitted_at IS NULL
+        AND b.status='linked' AND b.cta_verified_at IS NOT NULL AND a.state='PUBLISHED'
+      FOR UPDATE OF u FOR SHARE OF p,b,a,d`,[j.work_unit_id]);
+    if(rows.length!==1) return 'ineligible';
+    const [u]=rows;
+    const all=await links(u.id,db);
+    const required=[...u.template.parts.map(p=>all.find(l=>l.kind==='main'&&l.part===p.part_key)),
+      ...Array.from({length:u.template.requiredPracticeCount},(_,i)=>all.find(l=>l.kind==='practice'&&l.slot===i+1))];
+    if(!required.some(l=>l?.id===j.link_id)) return 'superseded';
+    if(required.some(l=>l?.status!=='accepted'||!l.share_id||!l.fingerprint)) return 'incomplete';
+    await requireSpeakingOwner(db,u.document_id,u.assignment_code,u.student_ref);
+    const {scope,member,template}=await unitContext(u);
+    if(!member?.google_user_id || member.google_user_id!==u.google_user_id || member.student_ref!==u.student_ref ||
+       scope?.class_code!==u.class_code || String(scope.class_id)!==String(u.class_id) ||
+       String(scope.course_id)!==String(u.course_id)) return 'owner_changed';
+    if(template?.assignmentCode!==u.assignment_code || (template.assignmentStatus??'open')!=='open' ||
+       template.requiredPracticeCount!==u.template.requiredPracticeCount ||
+       JSON.stringify(template.parts.map(p=>p.part_key))!==JSON.stringify(u.template.parts.map(p=>p.part_key)))
+      return 'assignment_changed';
+    await finishLocked(db,u);
+    return 'submitted';
+  }
+
+  // A durable marker survives a worker restart. Never undo a successful link check on submit failure.
+  async function runRecheck(id) {
+    try {
+      const outcome=await withTransaction(pool,async db=>{
+        const {rows:[j]}=await db.query(`SELECT * FROM speaking_independent.job WHERE id=$1
+          AND status='done' AND kind IN ('check_main','check_practice') AND result->>'status'='accepted'
+          AND result->>'autoFinish'='pending' AND available_at<=now() FOR UPDATE SKIP LOCKED`,[id]);
+        if(!j) return;
+        const result=await finishRecheck(db,j);
+        await db.query(`UPDATE speaking_independent.job SET result=result||$2::jsonb,updated_at=now() WHERE id=$1`,
+          [id,JSON.stringify({autoFinish:result})]);
+        return result;
+      });
+      if(outcome) console.info(JSON.stringify({event:'speaking_recheck_finish',jobId:id,outcome}));
+    } catch(e) {
+      const code=/^[A-Z0-9_]{2,80}$/.test(e.code||'')?e.code:'SUBMIT_ERROR';
+      console.warn(JSON.stringify({event:'speaking_recheck_finish_error',jobId:id,code}));
+      await pool.query(`UPDATE speaking_independent.job SET available_at=now()+interval '30 seconds',
+        result=result||jsonb_build_object('autoTries',coalesce((result->>'autoTries')::int,0)+1,
+          'autoFinish',CASE WHEN coalesce((result->>'autoTries')::int,0)>=2 THEN 'blocked' ELSE 'pending' END,
+          'autoError',$2::text),updated_at=now()
+        WHERE id=$1 AND status='done' AND result->>'autoFinish'='pending'`,[id,code]).catch(()=>{});
+    }
+  }
+
+  let nextScan=0;
+  async function resumeRechecks(){
+    if(Date.now()<nextScan) return;
+    nextScan=Date.now()+30000;
+    const {rows}=await pool.query(`SELECT id FROM speaking_independent.job WHERE status='done'
+      AND result->>'autoFinish'='pending' AND available_at<=now() ORDER BY available_at LIMIT 4`);
+    for(const j of rows) await runRecheck(j.id);
+  }
+
   async function catalog(u) {
     const c=u.currentContext || await unitContext(u);
     return {exercises:c.exercises,digest:hash(JSON.stringify(c.exercises))};
@@ -291,6 +366,7 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
       sharedCatalog:exercises.filter(e=>!personal.some(r=>r.exercise_id===e.id)).map(e=>({...e,exercise_id:e.id}))};
   }
   async function claimJob() {
+    await resumeRechecks().catch(()=>console.warn('speaking_recheck_scan_error'));
     return withTransaction(pool,async db=>{
       const managed=progressDocsEnabled||(await db.query("SELECT to_regclass('speaking_independent.doc_progress') IS NOT NULL AS present")).rows[0]?.present===true;
       // Giữ job bốn phút, dài hơn ngân sách đọc/AI tối đa 165 giây; quá năm lượt chuyển kiểm lại.
@@ -385,7 +461,15 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
       } else if(code==='CHECK_REVIEW_REQUIRED') {
         await saveSpeakingReviewSnapshot(db,j.link_id,result.reviewSnapshot||result.snapshot);
       }
-      await db.query("UPDATE speaking_independent.job SET status='done',result=$2,lease_until=NULL,updated_at=now() WHERE id=$1",[j.id,JSON.stringify({status})]);
+      const retry=status==='accepted' && job.u?.origin==='document' && (j.attempts>1 ||
+        (await db.query(`SELECT 1 FROM speaking_independent.link l
+          JOIN speaking_independent.link prior ON prior.work_unit_id=l.work_unit_id AND prior.kind=l.kind
+            AND prior.part=l.part AND prior.share_id=l.share_id AND prior.revision<l.revision
+            AND prior.exercise_id IS NOT DISTINCT FROM l.exercise_id
+          JOIN speaking_independent.job old ON old.link_id=prior.id AND old.work_unit_id=prior.work_unit_id
+          WHERE l.id=$1 AND old.kind=$2 AND (old.status IN ('review','failed') OR prior.status='rejected') LIMIT 1`,
+        [j.link_id,j.kind])).rows.length>0);
+      await db.query("UPDATE speaking_independent.job SET status='done',result=$2,lease_until=NULL,updated_at=now() WHERE id=$1",[j.id,JSON.stringify(retry?{status,autoFinish:'pending'}:{status})]);
       await enqueueSpeakingProgress(db,'speaking_independent',j.work_unit_id);
       return {status};
     });
@@ -409,7 +493,11 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
     }
   }
   function workerService(job) {
-    const complete=r=>checkComplete(job,r);
+    const complete=async r=>{
+      const result=await checkComplete(job,r);
+      if(result?.status==='accepted' && job.u?.origin==='document') await runRecheck(job.job_id);
+      return result;
+    };
     const failWorker=r=>failJob(job,r.errorCode,r.reviewSnapshot);
     const completeAnalysis=async r=>{
       const c=await catalog(job.u);

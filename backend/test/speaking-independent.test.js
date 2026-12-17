@@ -1177,3 +1177,32 @@ test('Chèn điểm giữa đi qua lưu link, kiểm lại, báo đúng bước 
     await f.db.close();
   }
 });
+
+for(const matched of [true,false]) test('server recheck receipt with matching owner '+matched,async t=>{
+  const f=await fixture({templates:[{...template,parts:[template.parts[1]],requiredPracticeCount:0}]});
+  t.after(()=>f.db.close());
+  const input={...f.identity,part:'reason_action',rawUrl:url(44)};
+  const first=await f.service.requestCheck(input);
+  await f.pool.query("UPDATE speaking_independent.job SET status='review',attempts=5,last_error='SHARE_TOO_LONG' WHERE link_id=$1",[first.id]);
+  const next=await f.service.requestCheck(input);
+  assert.notEqual(next.id,first.id);
+  await f.db.exec(`
+    UPDATE speaking_independent.profile SET kind='document';
+    UPDATE speaking_independent.work_unit SET origin='document',context_key='document:test',document_id='doc',tab_id='tab';
+    INSERT INTO speaking_independent.document_binding SELECT 'doc','tab',assignment_code,id,'1',template_digest,now() FROM speaking_independent.work_unit;
+    INSERT INTO speaking_independent.source_assignment VALUES('826336470852','work','${code}',1293,'IC2304','lesson','PUBLISHED',now());
+    INSERT INTO speaking_independent.source_binding(course_id,course_work_id,submission_id,google_user_id,document_id,student_ref,assignment_code,cta_verified_at,work_unit_id,status)
+      SELECT '826336470852','work','sub','fixture-user','doc','${ref}',assignment_code,now(),id,'linked' FROM speaking_independent.work_unit;`);
+  const original=f.source.context;
+  f.source.context=async i=>{
+    const c=await original(i);
+    return {...c,member:{...c.member,google_user_id:matched?'fixture-user':'other'}};
+  };
+  const j=await f.service.claimJob();
+  assert.equal(await runSpeakingCheckJob(f.service.workerService(j),j,async()=>({kind:'pass',fingerprint:fingerprint(4),count:2})),'accepted');
+  const outcome=(await f.pool.query('SELECT result FROM speaking_independent.job WHERE id=$1',[j.id])).rows[0].result;
+  assert.equal(outcome.autoFinish,matched?'submitted':'owner_changed',JSON.stringify(outcome));
+  const receipts=(await f.pool.query('SELECT id FROM speaking_independent.receipt')).rows;
+  assert.equal(receipts.length,matched?1:0);
+  if(matched) assert.equal((await f.service.finish(f.identity)).id,receipts[0].id);
+});

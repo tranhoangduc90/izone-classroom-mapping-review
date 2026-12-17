@@ -21,3 +21,9 @@ Bộ Speaking backend gồm 122 ca native đã chạy trong kho bằng chứng r
 Chuẩn bị image từ đúng image đang chạy, chép đúng một module; đối chiếu hash của 74 file source. Kiểm bản sao container chưa chạy, giữ Env/mount/network/IP, giữ container cũ để quay lại. Việc nguồn main có thay đổi mới không tự cho phép rebuild toàn runtime.
 
 Biên nhận, bài nộp và hàng xử lý mới không bị xóa khi rollback. Đường lui và journal riêng nằm trong gói `speaking-auto-submit-20261019` của người vận hành; không lưu Env hoặc dữ liệu học viên vào Git.
+
+## 17/12/2026 · Tự hoàn tất sau khi kiểm lại
+
+Máy chủ xử lý bài từ Docs khi lượt kiểm lại đạt (thử lại cùng tác vụ hoặc cùng link, phần và bài tập sau lỗi). Kết quả kiểm lưu dấu autoFinish trong cùng giao dịch. Worker thử ngay và quét lại khi nhận việc sau gián đoạn. Sau ba lỗi kỹ thuật, tra autoError và trạng thái blocked để điều tra.
+
+Chỉ hoàn tất bản đang làm còn hiệu lực, đúng chủ Classroom và Docs, đúng lớp và cấu trúc bài đang mở. Dùng chung khóa bài, kiểm các phần mới nhất, giữ chỗ hội thoại, biên nhận duy nhất, phân tích và đồng bộ Docs với luồng web. Không tạo phiên học viên hoặc thay đổi trạng thái nộp Classroom. Khi phục hồi lịch sử chỉ đánh dấu từng lượt đã đối soát, không quét nộp mọi bản nháp đủ phần.
