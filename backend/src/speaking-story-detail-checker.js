@@ -1,3 +1,4 @@
+import {copiedStoryContext} from './speaking-ai-verification.js';
 import { parseSpeakingShareUrl } from './speaking-homework.js';
 import { readSpeakingShare } from './speaking-share-reader.js';
 import { speakingMessages, speakingFingerprint, completionFallback, COMPLETION_POLICY } from './speaking-completion-policy.js';
@@ -61,7 +62,11 @@ export async function checkStoryDetailSubmission(input, dependencies = {}) {
   catch (error) { return { kind: 'error',errorCode:speakingVerificationCode(error,'SHARE_READ_UNAVAILABLE'),title: 'Chưa đọc được hội thoại', message: 'Link chưa được nhận. Hãy thử lại sau.' }; }
   const messages = speakingMessages(conversation);
   let standard;
-  try {
+  if(copiedStoryContext(messages)){
+    standard={kind:'blocked',checkCode:'CHECK_REVIEW_REQUIRED',count:0,countVerified:false,
+      title:'Cần hội thoại gốc',source:conversation.source||'unknown',fingerprint:speakingFingerprint(messages),
+      message:'Đoạn đầu gộp nhiều lượt trong một tin. Hãy chia sẻ hội thoại gốc có từng lượt hỏi và trả lời. Nếu đã hết dung lượng, báo giảng viên để xem lại, chưa cần làm lại.'};
+  } else try {
     const analysis = await (dependencies.analyzeStoryDetail || analyzeStoryDetail)(messages);
     if (!Array.isArray(analysis?.completed) || !Number.isFinite(analysis.confidence) || analysis.confidence < 0.65 || analysis.confidence > 1) throw new Error('STORY_DETAIL_UNCERTAIN');
     const completed = validateEvidence(messages, analysis.completed);
@@ -78,6 +83,7 @@ export async function checkStoryDetailSubmission(input, dependencies = {}) {
   try {
     const result = standard.kind === 'pass' ? { ...standard, acceptanceBasis: 'standard', policyVersion: COMPLETION_POLICY }
       : await completionFallback(messages, title, standard, dependencies.analyzeCompletion);
+    if(result.kind==='pass' && result.checkCode==='CHECK_REVIEW_REQUIRED') delete result.checkCode;
     return { ...result, ...(result.kind === 'pass' ? { snapshot: conversationSnapshot(conversation) } : {}) };
   } catch (error) {
     return { kind: 'error',errorCode:speakingVerificationCode(error),title: 'Chưa xác minh được hội thoại', message: 'Link đã được giữ để kiểm lại; đây không phải kết luận bạn làm thiếu.' };

@@ -243,3 +243,14 @@ export async function fetchSpeakingEvidence(endpoint,options,{
   }
   throw lastError;
 }
+
+// Only original role-separated turns can count. A pasted transcript can explain a short share,
+// but it cannot establish who said what. Preserve completion checks on the actual dialogue.
+export function copiedStoryContext(messages){
+  if(messages.length>5 || messages[0]?.role!=='user' || messages[0].text.length<1000)return false;
+  const first=messages[0].text;
+  if(/context window full|continue here with more context/iu.test(first))return true;
+  return !/bạn là (?:một )?(?:gia sư|huấn luyện viên)/iu.test(first.slice(0,240)) &&
+    /(?:cầu nối|bài học|nhịp)/iu.test(first) && /(?:bước\s*\d|hãy|theo bạn)/iu.test(first) &&
+    /[?？][^\n]{0,25}\s*$/u.test(first);
+}

@@ -54,6 +54,7 @@ async function checkSpeakingJob(service, job, check) {
       ? { summary: result.message.slice(0, 500), evidence: (result.typingEvidence || []).slice(0, 5) }
       : null;
     const evidence = { source: result.source || 'chatgpt_share',
+      ...(result.orderSource ? {orderSource: result.orderSource} : {}),
       policyVersion: COMPLETION_POLICY, acceptanceBasis: result.acceptanceBasis || 'standard',
       completionEvidence: result.completionEvidence || null, countVerified: result.countVerified !== false,
       coveredCategories: result.coveredCategories || [], completedTurns: result.completedTurns || [],
@@ -70,7 +71,7 @@ async function checkSpeakingJob(service, job, check) {
     });
     try {
       console.info(JSON.stringify({event:'speaking_check_decision',version:1,jobId:job.job_id,
-        part:job.part,status:response.status,basis:evidence.acceptanceBasis,verified:evidence.countVerified}));
+        part:job.part,orderSource:result.orderSource||'catalog',status:response.status,basis:evidence.acceptanceBasis,verified:evidence.countVerified}));
     } catch { /* Telemetry cannot change the stored decision. */ }
     return response.status;
   } catch (error) {
