@@ -22,3 +22,10 @@ Kiểm hồi quy trong test/speaking-ai-verification, story-outcome, story-check
 ## Nói lại bản đã sửa trong bài bổ trợ
 
 Khi học viên tự trả lời, sau đó gửi lại nguyên văn bản chatbot sửa cho câu đó, chỉ tính lượt nói lại nếu chatbot xác nhận đó là bản sửa của câu gốc. Máy chủ dùng confirmedRevisions để ghép năm tin theo vai, đối chiếu nguyên văn trước câu hỏi tiếp theo và giữ vị trí xác nhận. AI kiểm nội dung trên bộ đã ghép. Việc chatbot nói chưa tính cho câu 2 vẫn có thể xác nhận bản sửa câu 1. Không cộng thêm cho câu 2. Từ chối ghép qua lời khen chung, câu mẫu trước lượt tự làm hoặc thiếu xác nhận. Kiểm chung cả hai dịch vụ qua speaking-turn-order.test.js.
+
+## Đọc Share dài, có ảnh hoặc tin trống
+
+- Hai dịch vụ Speaking dùng speaking-share-reader.js. Một dòng chatbot Octane đã kết thúc, không có văn bản, dữ liệu DIL, tham chiếu hoặc tệp không thể làm dẫn chứng góp ý. Giữ kiểm tra ID trùng. Hai lần đọc trực tiếp trả 404 và đường dự phòng cũng thất bại thì hướng dẫn kiểm quyền và gửi link hoạt động qua speaking-check-retry.js. Lỗi dịch vụ riêng vẫn được thử lại.
+- Chỉ worker bài chính và bổ trợ bật tách tại tin học viên chỉ có ảnh. Mỗi đoạn được kiểm riêng, không cộng số lượt giữa các đoạn. Bản chụp, dấu vân tay và vị trí tính theo đoạn duy nhất được công nhận. Nếu thiếu lượt nói lại đã xác định trong đoạn chữ, giữ hướng dẫn cụ thể. Nếu chưa xác định được, yêu cầu bổ sung chữ hoặc giữ lỗi kỹ thuật. Form và đường đọc thông thường vẫn từ chối tin chỉ có ảnh.
+- Trần chung ở speaking-conversation-snapshot.js tăng từ 160.000 lên 240.000 ký tự cho bộ kiểm, bản lưu, nguồn đọc Form và Bác sĩ AI. Không cắt đuôi, không thay ngưỡng bài. So sánh dùng danh mục câu hỏi của từng tin chatbot và vẫn đối chiếu vai trò, thứ tự, phản tư và ngưỡng 3+3.
+- Đối soát speaking_share_empty_assistant, speaking_share_image_boundary và speaking_share_segment_verified với evidence.verifiedSegment hoặc partialSegment trên link mới nhất. Không suy bài đạt từ lỗi cuối của một lần thử trước. Kiểm speaking-share-reader, speaking-long-snapshot, speaking-share-limit và speaking-comparison-evidence cùng hồi quy hai worker.

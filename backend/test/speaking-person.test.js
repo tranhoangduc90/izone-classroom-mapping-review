@@ -58,7 +58,10 @@ test('Tả người: lời xong bước giữa còn giao Part 3 không phải ho
 test('Tả người: snapshot 95.000 ký tự giữ nguyên, vượt trần chung không nhận',async()=>{
   const chat=fixture('person_intro');chat.messages[0].text+='x'.repeat(95_000);
   const r=await run('person_intro',chat);assert.equal(r.kind,'pass');assert.ok(r.snapshot.messages[0].text.length>95_000);
-  chat.messages[0].text+='x'.repeat(70_000);assert.equal((await run('person_intro',chat)).kind,'error');
+  chat.messages[0].text+='x'.repeat(70_000);
+  assert.equal((await run('person_intro',chat)).kind,'pass');
+  chat.messages[0].text+='x'.repeat(75_000);
+  assert.equal((await run('person_intro',chat)).kind,'error');
 });
 test('Lesson 15: CTA giữ Doc/lớp và đúng route, không rơi về lesson cũ',()=>{
   const u=new URL(speakingCopyUrl({documentId:'doc_fixture',classCode:'LOPTHU',assignmentCode:'67-speaking-ta_nguoi'}));

@@ -1,4 +1,5 @@
 import https from 'node:https';
+import {beginSpeakingProviderRequest,speakingProviderCall} from './speaking-provider-journal.js';
 import { createGunzip, createBrotliDecompress, createInflate } from 'node:zlib';
 
 const DEFAULT_ENDPOINT = 'https://ducizone.ddns.net/dispatcher/webhook/phan_phoi_get_chatgpt';
@@ -223,10 +224,11 @@ function buildOrderedMessages(conversation) {
 // Nhận Share công khai; đọc HTTPS với header tối đa 64 KiB, thân tối đa 12 MiB.
 // Redirect vẫn phải là Share hợp lệ; deadline chung chặn treo/nhỏ giọt dữ liệu.
 // Trả HTML đầy đủ cho parser; lỗi mạng/trang thiếu dữ liệu không thành bài chưa đạt.
-async function fetchDirectHtml(shareUrl, deadline, redirects = 0) {
+async function fetchDirectHtml(shareUrl, deadline, redirects = 0, attempt = 1) {
   validateShareUrl(shareUrl);
   if (redirects > 4 || Date.now() >= deadline) throw new Error('SHARE_READ_LIMIT');
   return new Promise((resolve, reject) => {
+    const provider=beginSpeakingProviderRequest('share_direct',{attempt,reason:redirects?'redirect':attempt>1?'retry':'initial'});
     const request = https.get(shareUrl, {
       maxHeaderSize: 64 * 1024,
       signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
@@ -236,12 +238,13 @@ async function fetchDirectHtml(shareUrl, deadline, redirects = 0) {
         'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/138.0 Safari/537.36',
       },
     }, response => {
+      provider.headers(response.statusCode);
       if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
         response.resume();
         try {
           const next = new URL(response.headers.location, shareUrl).toString();
           validateShareUrl(next);
-          resolve(fetchDirectHtml(next, deadline, redirects + 1));
+          resolve(fetchDirectHtml(next, deadline, redirects + 1, attempt));
         } catch (error) { reject(error); }
         return;
       }
@@ -269,7 +272,7 @@ async function fetchDirectHtml(shareUrl, deadline, redirects = 0) {
         else resolve(html);
       });
     });
-    request.on('error', reject);
+    request.on('error', error=>{provider.failed(error);reject(error);});
   });
 }
 
@@ -283,7 +286,7 @@ async function fetchViaN8n(shareUrl,deadline) {
     const remaining=deadline-Date.now();
     if(remaining<=0)throw shareReadError('SHARE_FALLBACK_TIMEOUT','Đường đọc dự phòng đã hết thời gian.',{},lastError);
     try{
-      const response=await fetch(endpoint,{method:'POST',headers:{'content-type':'application/json'},
+      const response=await speakingProviderCall('share_gateway',fetch,{attempt:attempt+1,reason:attempt?'retry':'initial'})(endpoint,{method:'POST',headers:{'content-type':'application/json'},
         body:JSON.stringify({result:shareUrl}),signal:AbortSignal.timeout(Math.min(20_000,remaining))});
       if(!response.ok){
         let body;try{body=await response.json();}catch{}
@@ -328,7 +331,7 @@ function octaneReadError(code, source, rowNumber, role, attachmentKind) {
   return Object.assign(new Error(code), { code, stage: 'read_share', details });
 }
 
-function parseConversationHtml(html, source) {
+function parseConversationHtml(html, source, splitImages) {
   // Share hiện có cả React Router stream và Octane transcript JSON.
   // Chỉ lấy text/markdown gốc theo thứ tự rows; không lấy HTML đã render hay mẫu UI.
   const octane = html.match(/<script\b[^>]*\bid=["']octane-conversation-transcript["'][^>]*>([\s\S]*?)<\/script>/i);
@@ -336,6 +339,8 @@ function parseConversationHtml(html, source) {
     const transcript = JSON.parse(octane[1]);
     if (!Array.isArray(transcript.rows)) throw new Error('OCTANE_TRANSCRIPT_INVALID');
     const messages = [];
+    const segments=[];
+    let imageBreak=false;
     const seenIds = new Set();
     for (const [index, row] of transcript.rows.entries()) {
       const rowNumber = index + 1;
@@ -351,6 +356,18 @@ function parseConversationHtml(html, source) {
         && row.frame.fileAttachments.some(attachment => attachment?.kind === 'file')) {
         throw shareReadError(SHARE_OPENING_ATTACHMENT, 'OCTANE_MESSAGE_INVALID');
       }
+      // A completed empty assistant frame is not feedback. Never discard DIL,
+      // references, attachments, partial streams or a duplicate id.
+      if(role==='assistant' && typeof id==='string' && id.trim() && !seenIds.has(id)
+        && row.frame.isStreaming===false && row.source?.status==='complete'
+        && row.source.markdown==='' && row.source.dil===null
+        && Array.isArray(row.source.references) && !row.source.references.length
+        && !row.frame.attachments?.length && !row.frame.fileAttachments?.length
+        && !row.frame.audio && !row.source.audio){
+        seenIds.add(id);
+        console.info(JSON.stringify({event:'speaking_share_empty_assistant',source,rowNumber}));
+        continue;
+      }
       if (typeof id !== 'string' || !id.trim() || typeof text !== 'string') {
         throw octaneReadError('OCTANE_MESSAGE_INVALID', source, rowNumber, role);
       }
@@ -361,9 +378,20 @@ function parseConversationHtml(html, source) {
         const files = Array.isArray(row.frame.fileAttachments) ? row.frame.fileAttachments : [];
         const attachmentKind = files.some(file => file?.kind === 'image') ? 'image'
           : files.some(file => file?.kind === 'file') ? 'file' : 'unknown';
+        if(splitImages && role==='user' && row.frame.isStreaming===false && files.length
+          && files.every(f=>f?.kind==='image') && !row.frame.audio){
+          if(messages.length)segments.push({source,messages:messages.splice(0)});
+          imageBreak=true;
+          continue;
+        }
         throw octaneReadError(SHARE_NON_TEXT_TURN, source, rowNumber, role, attachmentKind);
       }
       messages.push({ id, node_id: row.key || id, role, create_time: null, update_time: null, text });
+    }
+    if(imageBreak){
+      if(messages.length)segments.push({source,messages});
+      console.info(JSON.stringify({event:'speaking_share_image_boundary',source,segments:segments.length}));
+      return {source,segments};
     }
     if (!messages.length) throw new Error('OCTANE_TRANSCRIPT_INVALID');
     return { source, conversationTitle: html.match(/<title>([^<]*)<\/title>/i)?.[1] || '',
@@ -399,30 +427,33 @@ function parseConversationHtml(html, source) {
 // Dữ liệu vào: URL ChatGPT Share công khai đã được API chuẩn hóa.
 // Việc chính: đọc hội thoại trực tiếp; nếu trang Share tạm lỗi thì thử webhook đọc hiện hành.
 // Kết quả: các lượt user/assistant theo đúng thứ tự; lỗi được ném cho hàng việc thử lại.
-export async function readSpeakingShare(shareUrl, n8nOnly = false) {
+export async function readSpeakingShare(shareUrl, n8nOnly = false, splitImages = false) {
   validateShareUrl(shareUrl);
   // Đọc tối đa 70 giây; cùng AI chuẩn/sửa và hoàn tất vẫn dưới lease bốn phút.
   const readDeadline=Date.now()+70_000;
   if (!n8nOnly) {
-    let directError;
+    let directError, missing=0;
     let openingAttachment = false;
     const deadline = Math.min(readDeadline,Date.now() + 25_000);
     for (let attempt = 0; attempt < 2 && Date.now() < deadline; attempt++) {
       try {
-        const html = await fetchDirectHtml(shareUrl, Math.min(deadline, Date.now() + 12_500));
-        return parseConversationHtml(html, 'direct');
+        const html = await fetchDirectHtml(shareUrl, Math.min(deadline, Date.now() + 12_500),0,attempt+1);
+        return parseConversationHtml(html, 'direct',splitImages);
       } catch (error) {
         // The source supplied a non-text turn, so another download cannot validate it as text.
         if (error.code === SHARE_NON_TEXT_TURN) throw error;
         directError = error;
+        if(error.message==='ChatGPT trả HTTP 404.')missing++;
         if (error.code === SHARE_OPENING_ATTACHMENT) openingAttachment = true;
       }
     }
     try {
       const html = await fetchViaN8n(shareUrl,readDeadline);
-      return parseConversationHtml(html, 'n8n_fallback');
+      return parseConversationHtml(html, 'n8n_fallback',splitImages);
     } catch (n8nError) {
       if (n8nError.code === SHARE_NON_TEXT_TURN) throw n8nError;
+      if(missing===2 && !openingAttachment && n8nError.code!==SHARE_OPENING_ATTACHMENT)
+        throw shareReadError('SHARE_UNAVAILABLE','ChatGPT trả HTTP 404.',{directStatus:404},n8nError);
       const code = openingAttachment ? SHARE_OPENING_ATTACHMENT : n8nError.code || 'SHARE_READ_UNAVAILABLE';
       throw shareReadError(code,
         `Đọc trực tiếp lỗi: ${directError?.message || 'SHARE_READ_LIMIT'} n8n fallback lỗi: ${n8nError.message}`,
@@ -432,4 +463,27 @@ export async function readSpeakingShare(shareUrl, n8nOnly = false) {
 
   const html = await fetchViaN8n(shareUrl,readDeadline);
   return parseConversationHtml(html, 'n8n_only');
+}
+
+// Never flatten a share with an image-only turn. One independently verified
+// segment supplies every position, the fingerprint and the accepted snapshot.
+export async function checkSpeakingSegments(conversation, evaluate, passed, actionable=()=>false){
+  if(!conversation.segments)return evaluate(conversation);
+  const start=Date.now();
+  let failure, partial;
+  for(const [index,segment] of conversation.segments.entries()){
+    if(!segment.messages.some(m=>m.role==='assistant')||!segment.messages.some(m=>m.role==='user'))continue;
+    if(Date.now()-start>60000)throw new Error('SHARE_SEGMENT_TIMEOUT');
+    try{
+      const result=await evaluate(segment);
+      if(passed(result)){
+        console.info(JSON.stringify({event:'speaking_share_segment_verified',segment:index+1}));
+        return {...result,verifiedSegment:index+1};
+      }
+      if(!partial && actionable(result))partial={...result,partialSegment:index+1};
+      if(result.kind==='error')failure=new Error(result.errorCode||'SHARE_SEGMENT_CHECK_FAILED');
+    }catch(error){failure=error;}
+  }
+  if(!failure && partial)return partial;
+  throw failure||shareReadError(SHARE_NON_TEXT_TURN,'SHARE_NON_TEXT_TURN');
 }

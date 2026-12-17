@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-export const MAX_SPEAKING_CONVERSATION_CHARS = 160_000;
+export const MAX_SPEAKING_CONVERSATION_CHARS = 240_000;
 
 export function assertSpeakingConversationLength(messages, code = 'SHARE_TOO_LONG') {
   if (messages.reduce((count, message) => count + message.text.length, 0) > MAX_SPEAKING_CONVERSATION_CHARS) {

@@ -62,3 +62,13 @@ test('So sánh chuyển lỗi kỹ thuật khi thiếu ngữ cảnh, giữ ngư�
   assert.equal((await run('insufficient')).errorCode,'COMPARISON_CONTEXT_INSUFFICIENT');
   assert.deepEqual((await run('sufficient')).stageCounts,{guided:3,free:2});
 });
+
+test('question ids bind to the original assistant message only',async t=>{
+  const {messages,completed}=fixture();
+  const {analyzeComparison}=await import('../src/speaking-comparison-checker.js');
+  let id=1;
+  t.mock.method(globalThis,'fetch',async()=>Response.json({text:JSON.stringify({confidence:.95,completed:[{...completed[0],questionText:id}]})}));
+  assert.equal((await analyzeComparison('comparison_direct',messages)).completed[0].questionText,completed[0].questionText);
+  id=2;
+  await assert.rejects(analyzeComparison('comparison_direct',messages),{code:'AI_EVIDENCE_INVALID'});
+});

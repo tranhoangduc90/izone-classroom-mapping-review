@@ -36,13 +36,13 @@ test('Speaking checkers share the snapshot limit and retain the final turn', asy
   ]) {
     await t.test(name, async () => {
       const before = requests;
-      for (const size of [80_001, 160_000]) {
+      for (const size of [80_001, 160_000, 240_000]) {
         const messages = conversation(size);
         await analyze(messages);
         assert.equal(conversationSnapshot({ messages }).messages.at(-1).text, tail);
       }
-      await assert.rejects(() => analyze(conversation(160_001)), { message: code });
-      assert.equal(requests - before, 2);
+      await assert.rejects(() => analyze(conversation(240_001)), { message: code });
+      assert.equal(requests - before, 3);
     });
   }
 });
