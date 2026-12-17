@@ -66,3 +66,15 @@ test('Doctor does not use example corrections that precede the first learner tur
     'https://example.invalid',async()=>{throw Error('MODEL_WITHOUT_EVIDENCE');});
   assert.deepEqual(result,[]);
 });
+test('Doctor uses scoped learner lines and rejects later or foreign lines',async()=>{
+  const messages=[{role:'user',text:'1. **I goes** home.'},{role:'assistant',text:'Use go after I.'},{role:'user',text:'I go home.'}];
+  const run=mode=>analyzeDoctorConversation('practice',{messages},{exercises:[{id:'verb'}]},'mock',async(_,options)=>{
+    const {prompt}=JSON.parse(options.body);
+    const learnerRef=prompt.match(/\[(L[a-f0-9]{16}\.1)\]/)[1];
+    const evidenceRef=prompt.match(/\[(E[a-f0-9]{16}\.1)\]/)[1];
+    return Response.json({text:JSON.stringify({confidence:1,matches:[{exerciseNumber:1,reason:'verb',evidenceRef:'['+evidenceRef+']',
+      learnerRef:mode==='late'?learnerRef.replace('.1','.2'):mode==='foreign'?'L0000000000000000.1':learnerRef}]})});
+  });
+  assert.equal((await run('good'))[0].evidenceQuote,messages[1].text);
+  for(const mode of ['late','foreign'])await assert.rejects(run(mode),/DOCTOR_AI_EVIDENCE_INVALID/);
+});
