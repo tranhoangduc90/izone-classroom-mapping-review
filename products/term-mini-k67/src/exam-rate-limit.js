@@ -15,7 +15,10 @@ export function examRateIdentity(pool){
     try{
       const asset=req.method==='GET'?req.path.match(/^\/api\/term-tests\/(term-test-1|term-test-2|mini-test-lesson-5|pretest-lesson-16)\/session\/([^/]+)\/(?:audio|preview)$/):null;
       if(req.method!=='POST'&&!asset)return next();
-      const route=req.path.match(/^\/api\/term-tests\/(term-test-1|term-test-2|mini-test-lesson-5|pretest-lesson-16)\/(?:session\/(?:start|prepare|resume-attempt|audio-(?:progress|state|incident|resume|access|owner))|listening(?:\/draft)?|listening-timer\/(?:start|draft|status|submit)|reading(?:\/(?:start|draft))?|client-event|(?:paper|cbt)-journey\/(?:seal|status)|cbt-journey\/begin)$/);
+      // The second preparation POST carries a session. Only the verified
+      // token, test and generation below select a separate quota. The initial
+      // roster/session requests and invalid proofs still share the IP limit.
+      const route=req.path.match(/^\/api\/term-tests\/(term-test-1|term-test-2|mini-test-lesson-5|pretest-lesson-16)\/(?:session\/(?:start|prepare|resume-attempt|audio-(?:progress|state|incident|resume|access|owner))|listening(?:\/draft)?|listening-timer\/(?:start|draft|status|submit)|reading(?:\/(?:start|draft))?|client-event|(?:paper|cbt)-journey\/(?:prepare|seal|status)|cbt-journey\/begin)$/);
       const result=/^\/api\/term-tests\/(?:result(?:\/review)?|writing)$/.test(req.path);
       if(!route&&!result&&!asset)return next();
       const body=asset?{examSessionToken:asset[2]}:req.body||{},slug=asset?.[1]||route?.[1]||null;
