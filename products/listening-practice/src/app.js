@@ -1,3 +1,4 @@
+import {legacyPreparationBytes} from './audio-r2.js';
 import express from 'express';
 import helmet from 'helmet';
 import {rateLimit} from 'express-rate-limit';
@@ -95,7 +96,11 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
  });
  const studyScope={attemptId:z.uuid().optional(),lease:lease.optional()};
  const studyInput=z.object({...studyScope,
-  action:z.enum(['inspect','start','heard','draft','compare','meaning','pick','next','mini','check','summary','finish','mark']),
+  action:z.enum(['inspect','start','heard','draft','compare','meaning','pick','next','mini','check','summary','finish','mark','ack']),
+  guided:z.boolean().optional(),item:z.number().int().min(0).max(3).optional(),
+  listened:z.array(z.tuple([z.number().min(0).max(41),z.number().min(0).max(41)])).max(96).optional(),
+  audioHash:z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  playback:z.object({source:z.enum(['pages','r2','memory','error']),reason:z.enum(['primary','offline','network','integrity','expired','decode','cache','unavailable']),ms:z.number().int().min(0).max(900000),bytes:z.number().int().min(0).max(4000000)}).strict().optional(),
   revision:z.number().int().nonnegative().optional(),choice:z.number().int().min(0).max(2).optional(),text:z.string().max(140).optional(),
   answers:z.array(z.string().regex(/^[A-F]?$/)).length(4).optional(),seek:z.number().min(0).max(45).optional(),
   marks:z.array(z.number().int().min(0).max(3)).max(2).optional()
@@ -105,9 +110,12 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   res.set('Cache-Control','private, no-store').json(data);
  }));
  app.post('/api/pre-homework/audio',wrap(async(req,res)=>{
-  const data=z.object({...studyScope,id:z.enum(['0','1','2','3','cycling']),backup:z.boolean().optional()}).strict().parse(req.body);
+  const data=z.object({...studyScope,direct:z.boolean().optional(),id:z.enum(['0','1','2','3','cycling']),backup:z.boolean().optional()}).strict().parse(req.body);
   const clip=await service.study({...data,token:token(req)},true);
-  res.set('Cache-Control','private, no-store').type('audio/wav');
+  res.set('Cache-Control','private, no-store');
+  if(clip.grant&&data.direct)return res.json(clip.grant);
+  res.type('audio/wav');
+  if(clip.grant)return res.send(await legacyPreparationBytes(clip.grant,data.backup));
   if(clip.bytes)res.send(clip.bytes);else res.sendFile(clip.file);
  }));
  app.get('/api/audio/:attemptId',wrap(async(req,res)=>{
