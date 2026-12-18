@@ -57,9 +57,9 @@ test('Đọc trước theo vị trí phát, chặn câu ngoài phạm vi và kh�
  assert.throws(()=>checkpoint(a,{...a.draft,sequence:14,activeMs:500,audioPosition:32},next,3600900),{code:'AUDIO_POSITION_INVALID'});
  assert.throws(()=>checkpoint(a,{...a.draft,sequence:14,activeMs:500},lease,3600900),{code:'LEASE_LOST'});
 });
-function preparation(){
+function preparation(flags={}){
  let now=0,decision='needs_support',enabled='on',mapped=true;
- const pack={version:'fixture',cards:Array.from({length:4},()=>({phrase:'test card',prompt:'Fill it',choices:['a','b','c'],hints:['yes','try','again'],correct:0})),
+ const pack={miniGroup:{options:[...'ABCDEF'].map(value=>({value,text:value}))},version:'fixture',cards:Array.from({length:4},()=>({phrase:'test card',prompt:'Fill it',choices:['a','b','c'],hints:['yes','try','again'],correct:0})),
   files:Object.fromEntries(['0','1','2','3','cycling'].map(n=>[n,{sha256:n}])),keyMini:'BCDE',why:['a','b','c','d'],clue:['1','2','3','4'],edges:[0,1,2,3,4]};
  const context={snapshot:async()=>({students:[{public_id:'A',erp_course_class_id:'1',erp_student_contact_id:'2',status:'approved'}],
    memberships:[{erp_course_class_id:'1',erp_student_contact_id:'2',source_state:'active'}]})};
@@ -69,9 +69,9 @@ function preparation(){
    return {rows:decision?[{decision}]:[]};
  }};
  const mappingAuthority={learner:async()=>({state:mapped?'mapped':'review',classId:'1',studentRef:'A'})};
- const p=buildListeningPreparation({context,clock:()=>now,supportPool,mappingAuthority,pack,media:id=>id,mode:()=>enabled,log:()=>{}});
+ const p=buildListeningPreparation({context,release:()=>flags,clock:()=>now,supportPool,mappingAuthority,pack,media:id=>id,mode:()=>enabled,log:()=>{}});
  const b={id:'b',student_ref:'A',class_id:'1',assignment_id:'x',content_id:'v',code:FULL,version:VERSION},state={};
- const step=(action,args={})=>p.step(b,state,{action,revision:state.listeningPre?.revision||0,...args});
+ const step=(action,args={})=>p.step(b,state,{action,guided:true,revision:state.listeningPre?.revision||0,...args});
  return {b,state,p,step,advance:ms=>now+=ms,decide:x=>decision=x,mode:v=>enabled=v,unmap:()=>mapped=false};
 }
 test('Hai vòng theo thứ tự, giữ câu đúng, gửi lặp, không công khai khóa, Reset giữ tiến độ',async()=>{
@@ -130,4 +130,71 @@ test('Hai lộ trình mới giữ 120 giây rà, không tính chờ phát hay c�
   }
   assert.equal(a.usedMs,code===SHORT?1000090:1735060);
  }
+});
+const toMini=async t=>{
+ await t.step('start');
+ for(let n=0;n<4;n++){
+  for(const k of ['heard','compare','heard','meaning'])await t.step(k);
+  await t.step('pick',{choice:0});await t.step('next');
+ }
+ return t.step('mini');
+};
+const heardAll={audioHash:'cycling',listened:[[0,4]]};
+test('Nghe bù, bảo toàn phần đã nghe, chấm từng câu và cho xác nhận',async()=>{
+ const flags={guided:true},t=preparation(flags);
+ const {p,step,state,b}=t;
+ assert.equal((await step('inspect')).guided,true);
+ await toMini(t);
+ flags.guided=false;
+ await assert.rejects(step('check',{guided:false}),{code:'RELOAD_REQUIRED'});
+ const answers=[...'ACDA'];
+ const tryCheck=args=>step('check',{answers,...args});
+ await assert.rejects(tryCheck({}));
+ await assert.rejects(tryCheck({listened:[[0,4]],audioHash:'other'}));
+ await assert.rejects(tryCheck({listened:[[0,4.2]],audioHash:'cycling'}));
+ const d=await step('draft',{answers,audioHash:'cycling',listened:[[0,1],[0,1],[3,4]]});
+ assert(!d.enough);
+ assert((await step('draft',{answers,revision:0})).resynced);
+ await assert.rejects(tryCheck({seek:4}));
+ const first=await tryCheck({audioHash:'cycling',listened:[[1,3]]});
+ assert(first.enough&&first.feedback[0].misses===1&&!first.feedback[0].answer&&!first.feedback[0].quote);
+ await assert.rejects(tryCheck({}));
+ await assert.rejects(tryCheck({answers:[...'BCDE']}));
+ const second=await tryCheck({answers:[...'CCDA']});
+ assert(second.feedback[0].quote&&!second.feedback[0].answer);
+ const last=await tryCheck({answers:[...'DCDA']});
+ assert(last.feedback[0].answer&&!last.complete);
+ assert.equal(last.feedback[3].misses,1);
+ await assert.rejects(step('summary'));
+ await assert.rejects(step('ack',{answers:last.answers,item:3}));
+ const seen=await step('ack',{answers:last.answers,item:0});
+ assert(seen.feedback[0].seen);
+ assert((await step('ack',{answers:last.answers,item:0,revision:last.revision})).resynced);
+ const done=await tryCheck({answers:[...'DCDE']});
+ assert.equal(done.score,3);assert.equal(done.complete,true);
+ assert.deepEqual(done.feedback.map(x=>x.outcome),['Đã xem giải thích','Tự làm đúng','Tự làm đúng','Đúng sau gợi ý']);
+ t.advance(900001);
+ assert(!(await step('summary')).expired);
+ await step('finish');assert.equal(await p.authorize(b,state,'parts34'),SHORT);
+});
+test('Đã mở theo luật cũ, tắt mở lại và hết giờ lúc chờ xác nhận',async()=>{
+ const flags={},old=preparation(flags);
+ await toMini(old);flags.guided=true;
+ assert.equal((await old.step('inspect')).guided,false);
+ assert.equal((await old.step('check',{answers:[...'BCDE']})).score,4);
+ const t=preparation(flags);await toMini(t);
+ for(const a of ['ACDE','CCDE','DCDE'])await t.step('check',{answers:[...a],...heardAll});
+ t.advance(900005);
+ const r=await t.step('ack',{item:0,answers:[...'DCDE']});
+ assert(r.expired&&!r.complete&&r.resynced);
+ assert.equal(r.cards.filter(x=>x.outcome==='Chưa hoàn thành').length,1);
+ assert.equal(await t.p.authorize(t.b,t.state,'parts34'),SHORT);
+ const t2=preparation(flags);await toMini(t2);
+ let answers=[...'AAAA'];
+ await t2.step('check',{answers,...heardAll});
+ for(let j=0;j<4;j++){
+  for(const v of ['F','A']){answers[j]=v;await t2.step('check',{answers:[...answers]});}
+  await t2.step('ack',{answers:[...answers],item:j});
+ }
+ const all=await t2.step('summary');assert.equal(all.score,0);assert(all.complete);
 });

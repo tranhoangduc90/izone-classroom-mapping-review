@@ -1,3 +1,4 @@
+import {preparationGrant} from './audio-r2.js';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
@@ -18,7 +19,29 @@ const approvedFiles=[
  'aea4cc765b96bd8ffd0404ee3d1677fc831cb6636bc78b985988171b02e3357b'
 ];
 
-export function buildListeningPreparation({context,supportPool,mappingAuthority,pack,mode,clock=Date.now,media,log=console.info}){
+ const quotes=[
+  ['I wanted some useful tips, but it was just ','.'],
+  ['It gave a rather ','. I agree. They only talked to cyclists.'],
+  ['I tried, but the maths was ','.'],
+  ['I found it ', ', but the examples really helped. In the end, I understood it quite well.']
+ ];
+
+function extendListening(p,input,duration,sha){
+ if(!input.listened)return;
+ if(input.audioHash!==sha||input.listened.length>96)invalid();
+ const merged=[];
+ for(const [a,b] of [...p.listened,...input.listened].sort((x,y)=>x[0]-y[0])){
+  if(!Number.isFinite(a)||!Number.isFinite(b)||a<0||b<=a||b>duration+.025)invalid();
+  const tail=merged.at(-1);
+  if(tail&&a<=tail[1]+.015)tail[1]=Math.max(tail[1],b);
+  else merged.push([a,b]);
+ }
+ if(merged.length>96)invalid();
+ p.listened=merged;
+ p.enough=!!(merged[0]?.[0]<=.015&&merged[0][1]>=duration-.025);
+}
+
+export function buildListeningPreparation({context,supportPool,mappingAuthority,pack,mode,clock=Date.now,release=()=>({}),grant=preparationGrant,media,log=console.info}){
  const audit=(event,b,meta={})=>log(JSON.stringify({event:'listening_route_'+event,
   binding:hash(b.id).slice(0,16),version:pack.version,...meta}));
  async function classification(b) {
@@ -50,11 +73,15 @@ export function buildListeningPreparation({context,supportPool,mappingAuthority,
   chosen:[],typed:[],tries:[0,0,0,0],plays:[0,0,0,0,0],heard:false,
   answers:['','','',''],checked:[],checks:0,seek:0});
  const score=p=>ids.filter(i=>p.checked[i]===pack.keyMini[i]).length;
+ const ok=(p,j)=>p.checked[j]===pack.keyMini[j];
+ const locked=(p,j)=>ok(p,j)||p.misses[j]>=3;
+ const complete=p=>p.guided?ids.every(j=>ok(p,j)||p.seen?.[j]):score(p)===4;
+ const outcome=(p,j)=>ok(p,j)?(p.misses[j]?'Đúng sau gợi ý':'Tự làm đúng'):p.seen[j]?'Đã xem giải thích':'Chưa hoàn thành';
  const correct=(p,i)=>p.chosen[i]===pack.cards[i].correct;
  const done=p=>p.stage==='ready' || p.stage==='summary';
  function current(b,state,scope){
   const p=state.listeningPre?.scope===scope ? state.listeningPre : fresh(scope);
-  if(p.deadline && clock()>=p.deadline && !done(p) && score(p)!==4){
+  if(p.deadline && clock()>=p.deadline && !done(p) && !complete(p)){
     p.expired=true;p.stage='summary';p.revision++;state.listeningPre=p;
     audit('expired',b,{correct:score(p),learned:ids.filter(i=>correct(p,i)).length});
   }
@@ -66,7 +93,8 @@ export function buildListeningPreparation({context,supportPool,mappingAuthority,
   if(plan.variant!==variant)fail('ROUTE_CHANGED','Lộ trình vừa thay đổi. Hãy xem lại phần chuẩn bị.');
   if(variant==='full')return FULL;
   const p=current(b,state,plan.scope);
-  if(!done(p)||(!p.expired&&score(p)!==4))fail('STUDY_REQUIRED','Bạn cần hoàn thành phần ôn trước khi làm bài.');
+  if(!done(p)||(!p.expired&&!complete(p)))fail('STUDY_REQUIRED','Bạn cần hoàn thành phần ôn trước khi làm bài.');
+  audit('main',b,{guided:!!p.guided,expired:!!p.expired,correct:score(p)});
   p.stage='ready';
   return SHORT;
  }
@@ -74,6 +102,8 @@ export function buildListeningPreparation({context,supportPool,mappingAuthority,
   const {stage,index,revision,heard,marks,deadline,expired=false}=p,card=pack.cards[index];
   const value={variant:'parts34',revision,stage,index,marks,expired,heard,
     remainingMs:deadline?Math.max(0,deadline-clock()):maxStudy,learned:ids.filter(i=>correct(p,i)).length,score:score(p)};
+  value.guided=!!p.guided;
+  if(p.guided)value.complete=complete(p);
   if(stage==='ready')return {...value,lesson:lessonForAttempt(b,{code:SHORT})};
   if(['fill','compare','meaning'].includes(stage)){
    value.audio={id:String(index),sha256:pack.files[index].sha256};
@@ -84,10 +114,21 @@ export function buildListeningPreparation({context,supportPool,mappingAuthority,
       correct:correct(p,index),hint:card.hints[p.chosen[index]]});
   }
   if(stage==='review'||stage==='summary')value.cards=pack.cards.map(({phrase,translation,note},i)=>({
-    phrase,translation,note,learned:correct(p,i),applied:p.checked.length?pack.keyMini[[3,1,0,2][i]]===p.checked[[3,1,0,2][i]]:null}));
+    phrase,translation,note,...(p.guided?{outcome:outcome(p,[3,1,0,2][i])}:{}),learned:correct(p,i),applied:p.checked.length?pack.keyMini[[3,1,0,2][i]]===p.checked[[3,1,0,2][i]]:null}));
   if(stage==='mini')Object.assign(value,{group:pack.miniGroup,checks:p.checks,answers:p.answers,checked:p.checked,seek:p.seek,
    audio:{id:'cycling',sha256:pack.files.cycling.sha256},edges:pack.edges,
    feedback:p.checked.map((answer,i)=>{const ok=answer===pack.keyMini[i];return {ok,message:ok?pack.why[i]:pack.clue[i]};})});
+  if(p.guided&&stage==='mini'){
+   value.listened=p.listened;
+   value.enough=!!p.enough;
+   value.feedback=p.checked.map((answer,j)=>{
+    const key=pack.keyMini[j],card=pack.cards[[2,1,3,0][j]],reveal=locked(p,j);
+    return {ok:ok(p,j),misses:p.misses[j],seen:p.seen[j],outcome:outcome(p,j),
+     ...(p.misses[j]>=2?{quote:quotes[j],phrase:card.phrase,translation:card.translation}:{}),
+     ...(reveal?{answer:key+' · '+pack.miniGroup.options.find(o=>o.value===key).text}:{}),
+     message:reveal?pack.why[j]:pack.clue[j]};
+   });
+  }
   return value;
  }
  async function step(b,state,input,clip=false){
@@ -97,15 +138,26 @@ export function buildListeningPreparation({context,supportPool,mappingAuthority,
     return {variant:'full',stage:'ready',lesson:lessonForAttempt(b,{code:FULL})};
   }
   const p=current(b,state,scope),i=p.index,{action,revision}=input;
+  const flags=release();
   if(clip){
     const permitted=p.stage==='mini'?'cycling':['fill','compare','meaning'].includes(p.stage)?String(i):null;
     if(!permitted||input.id!==permitted)invalid();
+    if(flags.cdn||p.guided){
+      const data=grant(permitted,pack.files[permitted].sha256,flags.pagesOnly||input.backup);
+      audit('audio',b,{guided:!!p.guided,index:permitted,source:data.primary?'r2':'pages',direct:!!input.direct});
+      return {grant:data};
+    }
     audit('audio',b,{index:permitted,source:input.backup?'fallback':'primary'});
     return media(permitted,input.backup);
   }
+  if(p.stage==='intro'&&flags.guided)p.guided=true;
+  if(p.guided&&!input.guided&&!done(p))fail('RELOAD_REQUIRED','Hãy tải lại trang để tiếp tục phần ôn đã lưu.',409);
+  if(input.playback&&action==='inspect')audit('playback',b,{...input.playback,index:p.stage==='mini'?4:i});
   if(action==='inspect'||revision!==p.revision)return {...present(b,p),...(action!=='inspect'?{resynced:true}:{})};
   const from=p.stage;
   if(action==='start'&&from==='intro'){
+    if(flags.hold)fail('PREPARATION_PAUSED','Đang khôi phục âm thanh. Vui lòng thử lại sau.',503);
+    if(p.guided)Object.assign(p,{misses:ids.map(()=>0),seen:ids.map(()=>false),listened:[]});
     p.deadline=clock()+maxStudy;p.stage='fill';
   }else if(action==='heard'&&['fill','compare','meaning','mini'].includes(from)){
     p.heard=true;p.plays[from==='mini'?4:i]++;
@@ -121,6 +173,26 @@ export function buildListeningPreparation({context,supportPool,mappingAuthority,
     if(i===3)p.stage='review';else{p.index++;p.stage='fill';p.heard=false;}
   }else if(action==='mini'&&from==='review'&&ids.every(j=>correct(p,j))){
     p.stage='mini';p.heard=false;
+  }else if(p.guided&&['draft','check','ack'].includes(action)&&from==='mini'){
+    const {answers}=input;
+    if(!answers||answers.length!==4||!answers.every(a=>/^[A-F]?$/.test(a)))invalid();
+    const focus=ids.find(j=>!ok(p,j)&&!p.seen[j]);
+    if(p.checks&&answers.some((a,j)=>(j!==focus||locked(p,j))&&a!==p.checked[j]))invalid();
+    if(p.checks&&!answers.every(Boolean))invalid();
+    if(input.seek!==undefined)p.seek=Math.min(input.seek,pack.edges[4]);
+    if(!p.checks)extendListening(p,input,pack.edges[4],pack.files.cycling.sha256);
+    p.answers=answers.slice();
+    if(action==='check'){
+      if(!p.enough||!answers.every(Boolean)){
+       audit('blocked',b,{enough:!!p.enough});invalid();
+      }
+      if(p.checks&&(focus===undefined||locked(p,focus)||answers[focus]===p.checked[focus]))invalid();
+      for(const j of ids)if(!ok(p,j)&&answers[j]!==p.checked[j]&&answers[j]!==pack.keyMini[j])p.misses[j]++;
+      p.checked=answers.slice();p.checks++;
+    }else if(action==='ack'){
+      if(input.item!==focus||focus===undefined||p.misses[focus]!==3)invalid();
+      p.seen[focus]=true;
+    }
   }else if(['draft','check'].includes(action)&&from==='mini'){
     const answers=input.answers;
     if(!answers||answers.length!==4||!answers.every(a=>/^[A-F]?$/.test(a)))invalid();
@@ -130,22 +202,28 @@ export function buildListeningPreparation({context,supportPool,mappingAuthority,
      if(!p.answers.every(Boolean))invalid();
      p.checked=[...p.answers];p.checks++;
     }
-  }else if(action==='summary'&&from==='mini'&&score(p)===4){
+  }else if(action==='summary'&&from==='mini'&&complete(p)){
     p.stage='summary';
-  }else if(action==='finish'&&from==='summary'&&(p.expired||score(p)===4)){
+  }else if(action==='finish'&&from==='summary'&&(p.expired||complete(p))){
     p.marks=[...new Set(input.marks||[])];p.stage='ready';
   }else if(action==='mark'&&from==='summary'){
     p.marks=[...new Set(input.marks||[])];
   }else invalid();
+  if(input.playback)audit('playback',b,{...input.playback,index:from==='mini'?4:i});
   p.revision++;
   state.listeningPre=p;
-  if(from!==p.stage||action==='check'||action==='pick')audit('study',b,{stage:p.stage,index:p.index,
+  if(from!==p.stage||action==='check'||action==='pick'||action==='ack'||(action==='draft'&&p.enough))audit('study',b,{
+   guided:!!p.guided,enough:!!p.enough,misses:p.misses,seen:p.seen,action,stage:p.stage,index:p.index,
    checks:p.checks,correct:score(p),expired:!!p.expired,plays:p.plays,tries:p.tries});
   return present(b,p);
  }
  return {authorize,step,audit,legacy:()=>mode()==='legacy'};
 }
 
+function readRelease(directory){
+ try{return JSON.parse(readFileSync(resolve(directory,'preparation-release.json'),'utf8'));}
+ catch{return {};}
+}
 export async function loadListeningPreparation({context,Pool,env=process.env}){
  const directory=env.LISTENING_PRE_HOMEWORK_DIR;
  if(!directory)return null;
@@ -156,6 +234,8 @@ export async function loadListeningPreparation({context,Pool,env=process.env}){
  for(const [i,id] of ['0','1','2','3','cycling'].entries()){
   const entry=pack.files[id];
   if(entry.file!==id+'.wav'||entry.sha256!==approvedFiles[i])throw Error('Preparation audio version mismatch');
+  // Legacy files are needed only while the CDN switch is off.
+  if(readRelease(directory).cdn)continue;
   const bytes=readFileSync(resolve(directory,entry.file));
   if(sum(bytes)!==entry.sha256)throw Error('Preparation audio damaged');
   buffers[id]=bytes;
@@ -173,5 +253,10 @@ export async function loadListeningPreparation({context,Pool,env=process.env}){
  // A dependency outage must not prevent existing attempts from being served.
  const mode=()=>{try{return readFileSync(resolve(directory,'rollout'),'utf8').trim();}catch{return 'hold';}};
  return buildListeningPreparation({context,supportPool,mappingAuthority,pack,mode,
-  media:(id,backup)=>backup?{bytes:buffers[id]}:{file:resolve(directory,pack.files[id].file)}});
+  release:()=>readRelease(directory),
+  media:id=>{
+   const bytes=buffers[id]||readFileSync(resolve(directory,pack.files[id].file));
+   if(sum(bytes)!==pack.files[id].sha256)invalid();
+   return {bytes};
+  }});
 }
