@@ -168,3 +168,37 @@ test('Cùng mã thực chiến sau khi đổi chữ nút trong bảng một ô',
   table.table.tableRows[0].tableCells[0].content.unshift(paragraph(21,'Nội dung khác'));
   assert.throws(()=>findListeningCta(document),{code:'CTA_SCOPE_AMBIGUOUS'});
 });
+
+test('MCQ Lesson 8 reuses only the exact verified Classroom copy',async()=>{
+ const pageBase='https://example.test/listening-practice/';
+ const event={doc_id:id,classroom_course_id:'100',coursework_id:'200',submission_id:'300',student_id:'400',class_name:'fixture'};
+ const row={id:'01923291-abcd-7123-a456-123456789abc',tab_id:tabId,classroom_google_user_id:'400',
+  classroom_submission_id:'300',cta_verified_at:'2026-12-10T00:04:59.313Z',course_id:'100',coursework_id:'200',
+  class_name:'fixture',version:'v1',content_code:CODE};
+ const entryUrl=pageBase+'?lesson='+CODE+'#classroom='+row.id;
+ let records=[row],link=entryUrl,checks=0;
+ const handle=createCtaRegistrar({pageBase,contentVersion:'v1',
+  pool:{query:async(sql,args)=>{
+   if(!sql.includes('classroom_delivery'))return {rows:[]};
+   assert.deepEqual(args,[id,CODE]);
+   return {rows:records};
+  }},
+  docs:{read:async()=>example([paragraph(14,CTA,link),paragraph(95,CODE)])},
+  verifyClassroomCopy:async()=>{checks++;},
+  resolveOwner:async()=>{throw Error('legacy path');}
+ });
+ for(let i=0;i<2;i++)assert.equal((await handle(event)).entryUrl,entryUrl);
+ assert.equal(checks,2);
+ for(const key of ['classroom_google_user_id','classroom_submission_id','course_id','coursework_id','class_name','version','content_code','tab_id']){
+  records=[{...row,[key]:'wrong'}];
+  await assert.rejects(handle(event),{code:'DOC_IDENTITY_MISMATCH'});
+ }
+ records=[row,row];
+ await assert.rejects(handle(event),{code:'DOC_IDENTITY_MISMATCH'});
+ records=[{...row,cta_verified_at:null}];
+ await assert.rejects(handle(event),{code:'CTA_PENDING'});
+ records=[row];link=entryUrl+'wrong';
+ await assert.rejects(handle(event),{code:'DOC_READBACK_FAILED'});
+ records=[];link=undefined;
+ await assert.rejects(handle(event),/legacy path/);
+});

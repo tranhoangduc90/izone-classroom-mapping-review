@@ -46,17 +46,22 @@ export function findListeningCta(document,code=CODE){
 }
 
 // Only acknowledge a native Classroom receipt when the current event and CTA still match.
-async function readClassroomCta(pool,event,document,target,code,pageBase){
+async function readClassroomCta(pool,event,document,target,code,pageBase,expectedVersion){
  const {rows}=await pool.query(`
   SELECT b.id,b.tab_id,b.classroom_google_user_id,b.classroom_submission_id,b.cta_verified_at,
-   d.id AS delivery_id,d.course_id,d.coursework_id
+   d.id AS delivery_id,d.course_id,d.coursework_id,d.class_name,c.version,c.code AS content_code
   FROM listening_practice.binding b JOIN listening_practice.classroom_delivery d ON d.id=b.classroom_delivery_id
+  LEFT JOIN listening_practice.content c ON c.id=d.content_id
   WHERE b.document_id=$1 AND d.code=$2 LIMIT 2`,[event.doc_id,code]);
  const [b]=rows;
  if(!b)return null;
  if(rows.length!==1||b.course_id!==event.classroom_course_id||b.coursework_id!==event.coursework_id||
     b.classroom_google_user_id!==event.student_id||b.classroom_submission_id!==event.submission_id||b.tab_id!==target.tabId){
   fail('DOC_IDENTITY_MISMATCH','Biên nhận Classroom không khớp đúng bài giao và chủ tài liệu.');
+ }
+ if(code===CODE&&(!expectedVersion||b.version!==expectedVersion||b.content_code!==code||
+    !event.class_name||b.class_name!==event.class_name)){
+  fail('DOC_IDENTITY_MISMATCH','Sai lớp hoặc phiên bản Listening của biên nhận Classroom.');
  }
  if(!b.cta_verified_at)fail('CTA_PENDING','Link Classroom đang chờ xác minh.',503);
  const entryUrl=classroomPracticeEntryUrl(pageBase,code,b.id);
@@ -108,8 +113,10 @@ export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publi
   if(event.check_only){
    return {documentId:event.doc_id,status:'eligible',code:selectedCode};
   }
-  if(authored){
-   const native=await readClassroomCta(pool,event,document,target,selectedCode,pageBase);
+  // The original Lesson 8 can also have a verified Classroom delivery.
+  // Never register a second assignment or overwrite an unverified copy.
+  if(authored||selectedCode===CODE){
+   const native=await readClassroomCta(pool,event,document,target,selectedCode,pageBase,contentVersion);
    if(native)return native;
   }
   let owner;
