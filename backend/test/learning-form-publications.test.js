@@ -65,6 +65,17 @@ test('R22/R30: xuất bản riêng, giao nhiều đích, giữ thành công khi 
     assert.equal(conflict.status,'failure');assert.equal(conflict.results[0].error,'ASSIGNMENT_SESSION_CONFLICT');
     await assert.rejects(()=>service.assignPublication({...input,targets:[input.targets[0],input.targets[0]]}),e=>e.code==='DELIVERY_DUPLICATE_TARGET');
     const app=express();app.use(express.json());app.use('/api/learning',createLearningRouter({pool,authenticate(req,_res,next){req.reviewer=reviewer;next();}}));
+    // The board must identify the assigned class even when session comments are disabled.
+    for(const [index, result] of assigned.results.slice(0,2).entries()){
+      const {assignmentId}=result.delivery;
+      const {body:{dashboard}}=await request(app).get('/api/learning/teacher/dashboard')
+        .query({assignment:assignmentId}).expect(200);
+      assert.equal(dashboard.assignmentId,assignmentId);
+      assert.equal(dashboard.classId,input.targets[index].classId);
+      assert.equal(dashboard.sessionNumber,input.targets[index].sessionNumber);
+      assert.equal(dashboard.formVersionId,publication.formVersionId);
+      assert.equal(dashboard.journeyCommentsEnabled,false);
+    }
     const listed=await request(app).get('/api/learning/teacher/form-publications').expect(200);
     assert.equal(listed.body.publications[0].id,publication.id);assert.ok(!JSON.stringify(listed.body).includes('private_definition'));
     const response=await request(app).post('/api/learning/teacher/form-publications/'+publication.id+'/assign')
