@@ -2020,7 +2020,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         assignmentId: row.assignment_id,
         title: row.title,
         sessionNumber: Number(row.session_number),
-        classId:commentClassId||null,
+        classId:submission.classId,
         ...(features.tree||features.speaking?{results:features}:{}),
         ...(portalSessionId&&(await commentPortalSessionForClass(commentClassId)
           ||bindings.some(binding=>Number(binding.session_number)===Number(row.session_number)
