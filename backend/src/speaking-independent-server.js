@@ -1,3 +1,4 @@
+import {mountDrafts} from './speaking-drafts.js';
 import {mountResume} from './speaking-resume.js';
 import express from 'express';
 import helmet from 'helmet';
@@ -91,6 +92,7 @@ export function createIndependentApp({service,teacher,documents,classroomRegistr
   route('post','/identity/resolve',z.object({assignmentCode:code,studentRef:z.string().uuid()}).strict(),service.resolveIdentity);
   route('post','/open',identity,service.open);
   mountResume(router,identity,service);
+  mountDrafts(router,identity,service,service.pool,'speaking_independent');
   route('post','/doctor/list',identity,service.listDoctor);
   const previousLinkId=z.string().uuid().optional();
   route('post','/checks/request',identity.extend({part:z.string().regex(/^[a-z][a-z0-9_]{1,31}$/),url:z.url().max(500),previousLinkId}).strict(),i=>service.requestCheck({...i,rawUrl:i.url}),'check',202);

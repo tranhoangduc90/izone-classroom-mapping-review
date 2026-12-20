@@ -1,3 +1,4 @@
+import {mountDrafts} from './speaking-drafts.js';
 import {mountResume} from './speaking-resume.js';
 import crypto from 'node:crypto';
 import express from 'express';
@@ -211,6 +212,7 @@ export function createSpeakingHomeworkRouter({ pool, workerSecret, accessSecret,
     res.json({ ok: true, ...(await service.open(input)) });
   }));
   mountResume(router,identity,service);
+  mountDrafts(router,identity,service,pool,'speaking_homework');
   router.post('/checks/request', asyncRoute(async (req, res) => {
     const input = parseOrReply(checkRequest, req.body, res);
     if (!input) return;
