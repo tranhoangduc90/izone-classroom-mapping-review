@@ -1,3 +1,4 @@
+import {mountResume} from './speaking-resume.js';
 import crypto from 'node:crypto';
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -209,6 +210,7 @@ export function createSpeakingHomeworkRouter({ pool, workerSecret, accessSecret,
     if (!input) return;
     res.json({ ok: true, ...(await service.open(input)) });
   }));
+  mountResume(router,identity,service);
   router.post('/checks/request', asyncRoute(async (req, res) => {
     const input = parseOrReply(checkRequest, req.body, res);
     if (!input) return;

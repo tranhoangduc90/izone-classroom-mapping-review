@@ -429,12 +429,18 @@ function parseConversationHtml(html, source, splitImages) {
 // Việc chính: đọc hội thoại trực tiếp; nếu trang Share tạm lỗi thì thử webhook đọc hiện hành.
 // Kết quả: các lượt user/assistant theo đúng thứ tự; lỗi được ném cho hàng việc thử lại.
 export async function readSpeakingShare(shareUrl, n8nOnly = false, splitImages = false) {
+  const parsed=await readShareParts(shareUrl,n8nOnly,splitImages);
+  if(parsed.messages?.[0]?.text?.includes('IZONE • TIẾP TỤC BUỔI LUYỆN'))
+    throw shareReadError('SHARE_CONTINUATION_INVALID','SHARE_CONTINUATION_INVALID');
+  return parsed;
+}
+async function readShareParts(shareUrl,n8nOnly,splitImages) {
   const urls=String(shareUrl).trim().split(/\s+/);
   if(urls.length>1){
     if(urls.length>3||new Set(urls).size!==urls.length||
        urls.some(url=>!/^https:\/\/chatgpt\.com\/share\/[0-9a-z-]{16,120}$/.test(url)))
       throw shareReadError('SHARE_CONTINUATION_INVALID','SHARE_CONTINUATION_INVALID');
-    return joinSpeakingShares(await Promise.all(urls.map(url=>readSpeakingShare(url,n8nOnly,true))));
+    return joinSpeakingShares(await Promise.all(urls.map(url=>readShareParts(url,n8nOnly,true))));
   }
   validateShareUrl(shareUrl);
   // Đọc tối đa 70 giây; cùng AI chuẩn/sửa và hoàn tất vẫn dưới lease bốn phút.
@@ -503,7 +509,7 @@ function normalizedWords(text) {
 }
 // Public Share may append three changing suggestion buttons to the last
 // reply. Compare the actual tutor text, but preserve the original snapshot.
-function tutorReply(text) {
+export function tutorReply(text) {
   return text.replace(/\r?\n\r?\n---\r?\n\r?\n(?:Nếu bạn muốn, tôi có thể|If you want, I can):\r?\n\r?\n- [^\r\n]+\r?\n- [^\r\n]+\r?\n- [^\r\n]+\s*$/iu,'');
 }
 export function joinSpeakingShares(parts) {
