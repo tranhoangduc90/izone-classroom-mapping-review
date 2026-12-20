@@ -501,6 +501,11 @@ export async function checkSpeakingSegments(conversation, evaluate, passed, acti
 function normalizedWords(text) {
   return text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
 }
+// Public Share may append three changing suggestion buttons to the last
+// reply. Compare the actual tutor text, but preserve the original snapshot.
+function tutorReply(text) {
+  return text.replace(/\r?\n\r?\n---\r?\n\r?\n(?:Nếu bạn muốn, tôi có thể|If you want, I can):\r?\n\r?\n- [^\r\n]+\r?\n- [^\r\n]+\r?\n- [^\r\n]+\s*$/iu,'');
+}
 export function joinSpeakingShares(parts) {
   const invalid=()=>{throw shareReadError('SHARE_CONTINUATION_INVALID','SHARE_CONTINUATION_INVALID');};
   if(parts.length<2 || parts.length>3) invalid();
@@ -519,7 +524,7 @@ export function joinSpeakingShares(parts) {
     if(index){
       const prior=messages.at(-1);
       if(prior?.role!=='assistant'||rows[0].role!=='user'||rows[1]?.role!=='assistant')invalid();
-      const anchor=normalizedWords(prior.text).slice(-24);
+      const anchor=normalizedWords(tutorReply(prior.text)).slice(-24);
       const context=' '+normalizedWords(rows[0].text).join(' ')+' ';
       if(anchor.length<10||new Set(anchor).size<7||!context.includes(' '+anchor.join(' ')+' '))invalid();
       const end=Number(prior.create_time),begin=Number(rows[0].create_time);
