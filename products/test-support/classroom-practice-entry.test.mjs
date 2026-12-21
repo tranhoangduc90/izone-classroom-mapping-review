@@ -86,6 +86,14 @@ for(const [product,fixture,createService,createApp] of [
   const session=(await login(pending.bindingId).expect(200)).body;
   const headers={Authorization:'Bearer '+session.token,'X-Izone-Document':copy.documentId,'X-Izone-Assignment':code};
   assert.equal(session.contentVersion,version);
+  if(product==='listening'){
+   assert.equal(session.lesson?.code,code);
+   assert.equal(session.lesson.lesson,8);
+   assert.equal(session.lesson.authored,false);
+   const restored=(await request(app).get('/api/state').set(headers).expect(200)).body;
+   assert.deepEqual(restored.lesson,session.lesson);
+   assert.deepEqual(restored.attempts,[]);
+  }
   assert.equal(session.identity.entryMode,'classroom');
   assert.equal(session.identity.documentId,copy.documentId);
   assert.equal(session.identity.classCode,'DEV K56');

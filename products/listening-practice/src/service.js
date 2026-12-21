@@ -64,7 +64,7 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
   const preparation=classroomPreparation(b,clock);
   return{identity:{studentRef:b.student_ref,name:b.member.name,classCode:b.class_code,assignmentId:b.assignment_id||b.classroom_delivery_id,
    bindingId:b.id,entryMode:preparation?'classroom':b.document_id?'homework':'shared',documentId:b.document_id||b.owner_proof?.homework?.documentId||null,documentUrl:(b.document_id||b.owner_proof?.homework?.documentId)?`https://docs.google.com/document/d/${b.document_id||b.owner_proof.homework.documentId}/edit?tab=${encodeURIComponent(b.tab_id||b.owner_proof.homework.tabId)}`:null},
-   lesson:lessonForAttempt(b,state.attempts.at(-1)),
+   lesson:preparation&&b.code===CODE?lessonFor(b.code):lessonForAttempt(b,state.attempts.at(-1)),
    ...(targeted(b)&&preHomework?{listeningRoutes:true}:{}),attempts:state.attempts.map(publicAttempt),events,firstCompleted:state.firstCompleted,annotationLimit:LISTENING_ANNOTATION_LIMIT,
    ...(preparation?{preparation,contentVersion:b.version}:{}),...(lease?{lease}:{}),...(definition?{definition:scopedDefinition(b.definition,state.attempts.at(-1))}:{})};
  }
