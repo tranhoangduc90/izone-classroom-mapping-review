@@ -4,6 +4,14 @@
 
 Học viên mở link gắn với đúng tài liệu, chọn đúng lớp và học viên. Chỉ bài đang mở và CTA đã kiểm mới vào được. Bắt đầu tạo lượt, tải audio có xác thực, nhận quyền điều khiển rồi phát. Năm câu trắc nghiệm 21–25 và năm câu sơ đồ 26–30 dùng ngân hàng A–H. Đáp án/giải thích chỉ trả sau nộp.
 
+## Danh mục chung và tương thích buổi 8
+
+Học viên mở từ Docs cá nhân, link chung hoặc Classroom đều nhận thông tin nhận diện từ [lessonFor](src/lessons.js). Cả mã đầy đủ và số 8 trỏ tới cùng bài. [Dịch vụ](src/service.js) dùng danh mục này khi xác minh đường vào. Khi đọc phiên, khôi phục hoặc xem kết quả, [lessonForAttempt](src/listening-routes.js) giữ biến thể đã cấp của buổi 15 và tra danh mục chung cho các bài còn lại. Giao diện kiểm mã và chủ tài liệu trước khi cho xác nhận.
+
+Buổi 8 giữ `authored: false`. Cờ này chọn cách hiển thị, kiểm nháp và chấm theo cấu trúc cũ. Thông tin bài vẫn đầy đủ dù lượt cũ không lưu mã riêng. Đề, đáp án và giải thích tiếp tục theo quyền và thời điểm của từng lượt.
+
+[Kiểm danh mục](test/lesson-catalog.test.js) đối chiếu mã bài, thời lượng và số câu. [Kiểm link cũ](test/legacy-owner-entry.test.js) đối chiếu chủ Docs và mã lượt khi mở lại. [Kiểm Classroom](../test-support/classroom-practice-entry.test.mjs) bao gồm đăng nhập, tải lại, giới hạn giờ mở và sai chủ.
+
 ## Thời gian và phục hồi
 
 Audio 459207 ms, rà bài 120000 ms, tổng 579207 ms. Không có đồng hồ đọc đề riêng. Tải audio và chờ phản hồi kích hoạt chưa tính thời gian nghe; xác nhận đầu tiên dùng thời gian phát thực tế, sau đó máy chủ giữ đồng hồ. Vị trí audio không được nhảy vượt đồng hồ, tua lại hoặc chuyển sớm sang rà bài. Rà bài chỉ bắt đầu khi audio kết thúc.

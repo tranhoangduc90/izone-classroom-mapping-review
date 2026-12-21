@@ -19,7 +19,7 @@ export async function transaction(pool,fn){
 const initialState=()=>({attempts:[],events:[],firstCompleted:null,sequence:0});
 export function createListeningService({pool,context,preHomework,clock=Date.now,pageBase,resolveCurrentOwner,journal=null,verifyClassroomEntry,verifyBinding=async()=>fail('OWNER_PROOF_REQUIRED','Chưa cấu hình đối chiếu chủ bản Docs.',503)}){
  const observedTransaction=createJournalTransaction({pool,transaction,journal,clock});
- const entryContext=createEntryContext({pool,context,schema:'listening_practice',fail,lessonFor:code=>authoredLesson(code),resolveCurrentOwner});
+ const entryContext=createEntryContext({pool,context,schema:'listening_practice',fail,lessonFor,resolveCurrentOwner});
  async function guardEntry({documentId,code,token,entryToken}){
   const b=await binding(pool,{token,entryToken});
   if(b.classroom_delivery_id){
@@ -64,7 +64,7 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
   const preparation=classroomPreparation(b,clock);
   return{identity:{studentRef:b.student_ref,name:b.member.name,classCode:b.class_code,assignmentId:b.assignment_id||b.classroom_delivery_id,
    bindingId:b.id,entryMode:preparation?'classroom':b.document_id?'homework':'shared',documentId:b.document_id||b.owner_proof?.homework?.documentId||null,documentUrl:(b.document_id||b.owner_proof?.homework?.documentId)?`https://docs.google.com/document/d/${b.document_id||b.owner_proof.homework.documentId}/edit?tab=${encodeURIComponent(b.tab_id||b.owner_proof.homework.tabId)}`:null},
-   lesson:preparation&&b.code===CODE?lessonFor(b.code):lessonForAttempt(b,state.attempts.at(-1)),
+   lesson:lessonForAttempt(b,state.attempts.at(-1)),
    ...(targeted(b)&&preHomework?{listeningRoutes:true}:{}),attempts:state.attempts.map(publicAttempt),events,firstCompleted:state.firstCompleted,annotationLimit:LISTENING_ANNOTATION_LIMIT,
    ...(preparation?{preparation,contentVersion:b.version}:{}),...(lease?{lease}:{}),...(definition?{definition:scopedDefinition(b.definition,state.attempts.at(-1))}:{})};
  }
@@ -164,7 +164,7 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
  async function open({entryToken}){
   const b=await binding(pool,{entryToken});
   const students=await context.roster(b.class_id);
-  return{assignmentCode:b.code,lesson:authoredLesson(b.code),classCode:b.class_code,bindingId:b.id,documentId:b.document_id,selectedStudentRef:b.student_ref,status:b.assignment_status,
+  return{assignmentCode:b.code,lesson:lessonFor(b.code),classCode:b.class_code,bindingId:b.id,documentId:b.document_id,selectedStudentRef:b.student_ref,status:b.assignment_status,
    students:students.map(s=>({id:s.studentRef,name:s.name})),ready:Boolean(b.cta_verified_at)};
  }
  async function login({entryToken,studentRef,classCode}){

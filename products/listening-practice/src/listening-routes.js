@@ -1,5 +1,6 @@
 import { authoredLesson, registerAuthoredLesson } from './authored-content.js';
 import { fail } from './domain.js';
+import { lessonFor } from './lessons.js';
 
 export const FULL = '67-practice-listening_c21_t1_full_test';
 export const VERSION = 'c21-t1-full-listening-20261028-v1';
@@ -31,7 +32,7 @@ function shortMetadata() {
 const short = full && shortMetadata();
 export const targeted = b => b.code === FULL && b.version === VERSION;
 export function lessonForAttempt(b, a) {
-  return a?.code === SHORT ? {...structuredClone(short), code:FULL} : authoredLesson(b.code);
+  return a?.code === SHORT ? {...structuredClone(short), code:FULL} : lessonFor(b.code);
 }
 export function scopedDefinition(definition, a) {
   if (a?.code !== SHORT) return definition;

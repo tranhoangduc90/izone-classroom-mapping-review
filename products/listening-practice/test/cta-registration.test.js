@@ -38,7 +38,14 @@ test('Legacy MCQ CTA: eligibility checks class, pinned content and exact Classro
 
 test('Legacy MCQ CTA without mapped owner publishes self confirmation, preserving Doc, code and class',async()=>{
  let published;
- const registrar=createCtaRegistrar({pool:{query:async()=>({rows:[{id:'content-fixture'}]})},
+ const registrar=createCtaRegistrar({pool:{query:async(sql,args)=>{
+  // This unbound personal copy has no previous CTA or Classroom receipt.
+  if(sql.includes('JOIN listening_practice.doc_job')||sql.includes('JOIN listening_practice.classroom_delivery')||
+    sql.includes('FROM listening_practice.shared_lesson'))return {rows:[]};
+  assert.match(sql,/SELECT id FROM listening_practice.content /);
+  assert.deepEqual(args,[CODE,'fixture-v1']);
+  return {rows:[{id:'content-fixture'}]};
+ }},
   context:{classes:async()=>[{id:'1124',classCode:event.class_name}]},service:{},docs:{read:async()=>document()},
   contentVersion:'fixture-v1',pageBase:'https://tranhoangduc90.github.io/izone-ai-team-pages/listening-practice/',
   resolveOwner:async()=>{throw Object.assign(Error('unmatched'),{code:'OWNER_NOT_MAPPED'});},
