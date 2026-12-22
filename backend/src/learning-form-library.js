@@ -15,7 +15,7 @@ const dto=row=>({id:row.id,title:row.title,courseCode:row.course_code,scope:row.
   itemCount:row.public_definition.blocks.reduce((n,b)=>n+b.items.length,0),
   ...(row.worksheet_id?{worksheetId:row.worksheet_id}:{}),
   ...(row.current_draft_id?{editableDraftId:row.current_draft_id,editableDraftRevision:Number(row.current_revision),editableDraftStatus:row.current_status}:{}),
-  ...(row.current_title?{title:row.current_title}:{})});
+  ...(row.current_title?{savedTitle:row.title,title:row.current_title}:{})});
 export function createLearningFormLibrary({pool,drafts,sharedRevisionCatalog=false,sharedEditingEnabled=sharedRevisionCatalog}){
  async function get(id,reviewer,database=pool,{checkCurrent=true}={}){
   const row=(await database.query(`SELECT e.* FROM learning.form_library_entry e WHERE e.id=$1::uuid
@@ -111,24 +111,31 @@ export function createLearningFormLibrary({pool,drafts,sharedRevisionCatalog=fal
    const draft=await drafts.get({id:draftId,reviewer});
    if(draft.scope==='izone')throw fail('DRAFT_SCOPE_MISMATCH','Dùng Xuất bản trong Kho chung để lưu bài.');
    if(draft.revision!==expectedRevision||draft.contentHash!==expectedHash)throw fail('DRAFT_STALE','Nháp đã đổi; đọc lại trước khi lưu vào kho.');
+   if(scope==='personal'&&draft.scope==='personal'){
+    validateAuthoringPayload({definition:draft.definition,gradingKey:draft.gradingKey,requireAnswers:true});
+   }
    if(scope==='izone'){
     if(!['approved','published'].includes(draft.status)||draft.approvedRevision!==draft.revision||!draft.definition.courseCode)
       throw fail('LIBRARY_APPROVAL_REQUIRED','Kho IZONE chỉ nhận đúng bản đã duyệt và có mã khóa học.');
-    if(!await isCatalogAdmin(pool,reviewer.email))throw fail('LIBRARY_APPROVAL_DENIED','Chỉ quản trị được tạo bài trong Kho chung.',403);
+    if(!(await sharedCourseCapabilities(pool,reviewer.email)).reviewCourses.includes(draft.definition.courseCode))throw fail('LIBRARY_APPROVAL_DENIED','Cần quyền chuyên môn đúng khóa để đưa bài vào Kho chung.',403);
    }
    return withTransaction(pool,async database=>{
    await lockCatalog(database);await assertCatalogSource(database,draft.id,reviewer.email,scope);
-   if(scope==='izone'&&!await isCatalogAdmin(database,reviewer.email))throw fail('LIBRARY_APPROVAL_DENIED','Quyền quản trị đã thay đổi.',403);
+   if(scope==='izone'&&!(await sharedCourseCapabilities(database,reviewer.email)).reviewCourses.includes(draft.definition.courseCode))throw fail('LIBRARY_APPROVAL_DENIED','Quyền chuyên môn đã thay đổi.',403);
    const current=(await database.query('SELECT revision,content_hash,status,approved_by_email,approved_hash,approved_at FROM learning.form_draft WHERE id=$1::uuid FOR UPDATE',[draft.id])).rows[0];
    if(!current||Number(current.revision)!==expectedRevision||current.content_hash!==expectedHash
      ||(scope==='izone'&&!['approved','published'].includes(current.status)))throw fail('DRAFT_STALE','Nháp đã đổi; đọc lại trước khi lưu vào kho.');
+   if(scope==='personal'&&draft.scope==='personal'){
+     const prior=await database.query("SELECT * FROM learning.form_library_entry WHERE source_draft_id=$1 AND source_revision=$2 AND content_hash=$3 AND sharing_scope='personal' AND lower(owner_email)=lower($4) LIMIT 1",[draft.id,draft.revision,draft.contentHash,reviewer.email]);
+     if(prior.rows.length)return dto(prior.rows[0]);
+   }
    await database.query(`INSERT INTO learning.form_library_entry(operation_id,owner_email,sharing_scope,source_draft_id,source_revision,
      course_code,title,public_definition,private_definition,content_hash,approved_by_email,approval_hash,approved_at) VALUES($1::uuid,$2,$3,$4::uuid,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13)
      ON CONFLICT(operation_id) DO NOTHING`,[operationId,reviewer.email,scope,draft.id,draft.revision,draft.definition.courseCode||null,
      draft.definition.title,JSON.stringify(draft.definition),JSON.stringify(draft.gradingKey),draft.contentHash,
      current.approved_by_email,current.approved_hash,current.approved_at]);
    const row=(await database.query('SELECT * FROM learning.form_library_entry WHERE operation_id=$1::uuid',[operationId])).rows[0];
-   if(!row||row.owner_email!==reviewer.email||row.sharing_scope!==scope||row.content_hash!==draft.contentHash)
+   if(!row||row.owner_email!==reviewer.email||row.sharing_scope!==scope||row.source_draft_id!==draft.id||Number(row.source_revision)!==expectedRevision||row.content_hash!==draft.contentHash)
      throw fail('LIBRARY_OPERATION_CONFLICT','Mã lưu đã dùng cho phiếu hoặc nguồn khác.');
    return dto(row);
    });
@@ -145,9 +152,9 @@ export function createLearningFormLibrary({pool,drafts,sharedRevisionCatalog=fal
      return prior.id;
     }
     const source=await get(id,reviewer,database);
-    if(source.sharing_scope!=='izone')throw fail('LIBRARY_SCOPE_INVALID','Chọn một bài đã xuất bản trong Kho chung.',400);
+    if(source.sharing_scope!=='izone'&&!(source.sharing_scope==='personal'&&source.owner_email.toLowerCase()===reviewer.email.toLowerCase()))throw fail('LIBRARY_SCOPE_INVALID','Chọn một bài đã xuất bản trong Kho chung.',400);
     if(Number(source.source_revision)!==expectedRevision||source.content_hash!==expectedHash)
-      throw fail('LIBRARY_SOURCE_STALE','Bài nguồn đã đổi. Hãy đọc lại Kho chung trước khi nhân bản.');
+      throw fail('LIBRARY_SOURCE_STALE','Bài nguồn đã đổi. Hãy mở lại bài trước khi nhân bản.');
     const payload=copyAuthoringPayload(checkedSnapshot(source));payload.definition.title=title;
     const checked=validateAuthoringPayload({...payload,allowIncomplete:true});
     const definition=JSON.stringify(checked.definition),key=JSON.stringify(checked.gradingKey);

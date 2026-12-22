@@ -1,3 +1,4 @@
+import {aiReview} from './learning-ai-review.js';
 import { readPortalCommentBindings } from './learning-comment-portal-session.js';
 import {readIntradayRosterClassIds} from './learning-intraday-class-roster.js';
 import {lockPortalRosterClass} from './learning-portal-roster-provision.js';
@@ -216,7 +217,11 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
     return {status:results.every(r=>r.ok)?'success':results.some(r=>r.ok)?'partial':'failure',results};
   }
   return {
-    async assignOwnedDraft({id,expectedRevision,expectedHash,confirmedAnswers,targets,operationId,reviewer,assertAssignable}){
+    async checkAiReview({id,kind,reviewer}){
+      const source=kind==='draft'?await owned(pool,id,reviewer):await publication(pool,id,reviewer);
+      return aiReview(pool,source,reviewer,{check:true});
+    },
+    async assignOwnedDraft({id,confirmedHash,expectedRevision,expectedHash,confirmedAnswers,targets,operationId,reviewer,assertAssignable}){
       if(confirmedAnswers!==true)throw fail('DELIVERY_ANSWERS_UNCONFIRMED','Hãy kiểm và xác nhận đáp án trước khi giao.',400);
       await owned(pool,id,reviewer);
       return deliverTargets(targets,target=>withTransaction(pool,async database=>{
@@ -243,6 +248,7 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
           [draft.id,draft.public_definition.formVersionId])).rowCount;
         if(draft.status==='published'||frozen)throw fail('DRAFT_ALREADY_PUBLISHED','Bài đã xuất bản. Mở lại Giao bài để dùng bản đã xuất bản.');
         validateAuthoringPayload({definition:draft.public_definition,gradingKey:draft.private_definition,requireAnswers:true});
+        await aiReview(database,draft,reviewer,{confirmedHash});
         const definition=structuredClone(draft.public_definition),gradingKey=structuredClone(draft.private_definition);
         if(sha256(stableStringify({definition,gradingKey}))!==draft.content_hash)
           throw fail('PUBLICATION_CONTENT_MISMATCH','Nội dung nháp chưa khớp bản đã xác nhận; đã dừng giao.',500);
@@ -398,7 +404,7 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
         return publishedResult(saved,false);
       });
     },
-    async assignPublication({id,targets,operationId,reviewer,origin,assertAssignable}){
+    async assignPublication({id,confirmedHash,targets,operationId,reviewer,origin,assertAssignable}){
       // Kiểm quyền đọc nguồn trước vòng lặp; không trả nội dung private ra caller.
       try{await publication(pool,id,reviewer);}
       catch(error){
@@ -430,6 +436,7 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
           return {...await readDelivery(database,prior,target.sessionNumber),replayed:true};
         }
         const source=await publication(database,id,reviewer);
+        await aiReview(database,source,reviewer,{confirmedHash});
         assertSelectionRelease(source.public_definition,source.private_definition);
         const selectedOrigin=origin?await assignmentOrigin(database,source,origin,reviewer):null;
         if(sharedRevisionCatalog&&(!selectedOrigin||selectedOrigin.scope==='izone'))

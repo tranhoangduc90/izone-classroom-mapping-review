@@ -1,4 +1,4 @@
-import {isCatalogAdmin} from './learning-catalog-archive.js';
+// Catalog administration does not confer course content authority.
 import {FormAuthoringError} from './learning-form-authoring.js';
 
 export const sharedCourseCodes = ['34','45','56','67'];
@@ -8,7 +8,7 @@ export async function sharedCourseCapabilities(db,email) {
     JOIN mapping.reviewer_account a ON lower(a.email)=lower(c.reviewer_email)
     WHERE lower(a.email)=lower($1) AND a.status='active' AND c.status='active'`,[email]);
   const reviewCourses=sharedCourseCodes.filter(code=>rows.some(row=>row.course_code===code));
-  return {createCourses:await isCatalogAdmin(db,email)?sharedCourseCodes:reviewCourses,reviewCourses,
+  return {createCourses:[...reviewCourses],reviewCourses,
     selfApproveCourses:reviewCourses.filter(code=>rows.some(row=>row.course_code===code&&row.can_self_approve_scored_forms))};
 }
 

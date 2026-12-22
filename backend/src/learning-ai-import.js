@@ -16,7 +16,7 @@ const schema=z.object({requestId:z.string().uuid(),sourceHash:z.string(),questio
  answer:z.string().default(''),answerQuote:z.string().default(''),skill:z.enum(['','listening','reading','speaking','writing']).default(''),
  helpText:z.string().max(1000).default(''),explanation:z.string().max(2000).default(''),acceptedAnswers:z.array(z.string().min(1).max(300)).max(40).default([]),
  before:z.string().default(''),after:z.string().default(''),total:z.preprocess(value=>value===''?undefined:value,z.number().int().min(1).max(10000).optional())
-}).strict()).min(1).max(100)}).strict();
+}).strict()).max(100)}).strict();
 let inFlight=0;
 const AI_IMPORT_MODEL_ID='gemini-3.8-flash';
 const quote=value=>'"'+String(value??'').replaceAll('"','""')+'"';
@@ -85,9 +85,16 @@ function usageSummary(data){
 }
 export function aiImportAttemptTimeouts(length){return length>6000?[90000,180000]:[45000,90000];}
 export const AI_IMPORT_MAX_CHARACTERS=60000;
+function checkSource(text){
+ const line=text.normalize('NFC').trim();
+ if(!/[\r\n]/u.test(line)&&/^(?:(?:hãy|vui lòng|bạn hãy|please)\s+)?(?:tạo|soạn|sáng tác|viết|generate|create|compose|write)\s+(?:(?:cho (?:tôi|mình)|mới|giúp (?:tôi|mình)|\d+|một|a|an|new|multiple.choice|trắc nghiệm)\s+)*(?:câu hỏi|bài tập|bộ đề|đề thi|questions?\b|quizzes\b|quiz\b|exercises?\b)/iu.test(line))
+   throw fail('AI_IMPORT_NO_QUESTIONS','AI chỉ nhập đề có sẵn. Hãy dán nguyên câu hỏi và phương án hoặc chọn Thêm câu để tự soạn.',422);
+}
 export function validateAiImportResult(raw,{text,requestId,sourceHash,definition,gradingKey,targetBlockId}){
  let data;try{data=schema.parse(raw);}catch{throw fail('AI_IMPORT_INVALID','AI trả cấu trúc chưa hợp lệ; bản nháp chưa thay đổi.',502);}
  if(data.requestId!==requestId||data.sourceHash!==sourceHash||createHash('sha256').update(text).digest('hex')!==sourceHash)throw fail('AI_IMPORT_SOURCE_MISMATCH','Kết quả AI không khớp lần nhập này.',502);
+ checkSource(text);
+ if(!data.questions.length)throw fail('AI_IMPORT_NO_QUESTIONS','Chưa tìm thấy câu hỏi có sẵn. Hãy dán nguyên đề hoặc chọn Thêm câu để tự soạn.',422);
  const used=[],rows=[],warnings=[],selections=new Map();
  // Tránh phần đáp án nằm lẫn trong trường công khai, kể cả khi mô hình chép cả đoạn nguồn.
  const looksLikeKey=value=>/(?:^|\s)(?:đáp án(?: tham khảo)?|answer|key|giải thích)\s*[:：]\s*\S+/iu.test(value);
@@ -101,6 +108,12 @@ export function validateAiImportResult(raw,{text,requestId,sourceHash,definition
   const selection=choiceRules(q,index,text);
   if(selection)selections.set(q,selection);
   const hasKey=verifiedKey(q,text);
+  if(!hasKey&&q.type==='short_answer'&&!q.options.length&&
+     /\b(?:paraphrase|rewrite|rephrase)\s+(?:the|this|a|each|these)\s+(?:(?:following|given)\s+)?(?:paragraph|passage|text|sentences?)\b|viết lại đoạn văn/iu.test(q.prompt)){
+    q.kind='survey';
+    q.type='reflection';
+    warnings.push('Câu '+(index+1)+' được nhận diện là câu mở, không tự chấm. Hãy kiểm tra dạng câu.');
+  }
   if(!hasKey){q.answer='';q.answerQuote='';q.acceptedAnswers=[];q.explanation='';}
   if(q.kind==='exercise'&&['reflection','self_reported_score'].includes(q.type))throw fail('AI_IMPORT_INVALID','Câu kiểm tra kiến thức cần dạng Bài tập phù hợp; chưa thêm câu nào.',502);
   const start=text.indexOf(q.sourceQuote),end=start+q.sourceQuote.length;
@@ -220,6 +233,7 @@ export function validateAiImportResult(raw,{text,requestId,sourceHash,definition
 export async function previewAiImport({text,definition,gradingKey,requestId=randomUUID(),targetBlockId,fetchImpl=fetch,
  endpoint=process.env.LEARNING_IMPORT_AI_ENDPOINT||'https://ducizone.ddns.net/dispatcher/webhook/phan_phoi_gemini_theo_model'}){
  if(typeof text!=='string'||!text.trim()||text.length>AI_IMPORT_MAX_CHARACTERS)throw fail('AI_IMPORT_TOO_LARGE','Dán từ 1 đến 60.000 ký tự mỗi lần; nội dung dài hơn hãy chia thành các lượt nhỏ.');
+ checkSource(text);
  if(aiImportPaused())throw fail('AI_IMPORT_PAUSED','Tạm dừng tạo bài bằng AI. Giữ đề để đối chiếu.',503);
  if(inFlight>=3)throw fail('AI_IMPORT_BUSY','Đang có nhiều lượt nhập AI; hãy thử lại sau.',429);
  const sourceHash=createHash('sha256').update(text).digest('hex');
@@ -229,6 +243,7 @@ export async function previewAiImport({text,definition,gradingKey,requestId=rand
   'Trả một JSON object không markdown: {requestId,sourceHash,questions:[{sourceQuote,kind,type,prompt,options:[{id,label}],selection:{maxSelections,limitQuote,exclusiveLabel,exclusiveQuote},answer,answerQuote,skill,before,after,total,helpText,explanation,acceptedAnswers}]}.',
   'requestId='+requestId+'; sourceHash='+sourceHash+'. Phải chép đúng hai mã này.',
   'Mỗi sourceQuote là nguyên đoạn duy nhất trong nguồn bao gồm đầy đủ câu và các phương án của riêng câu đó; các đoạn không chồng lặp. prompt và mọi option.label phải là đoạn nguyên văn nằm trong sourceQuote. Không kéo dài quote qua câu khác chỉ để lấy bảng key cuối tài liệu.',
+  'Nếu nguồn chỉ yêu cầu sáng tác mà không có câu hỏi, trả questions rỗng. Câu viết lại đoạn văn, viết luận, trả lời mở Speaking không có đáp án duy nhất dùng kind=survey, type=reflection. Không biến câu tự chấm thiếu key thành khảo sát.',
   'Phân loại RIÊNG TỪNG CÂU: kind=exercise nếu kiểm tra kiến thức/khả năng làm bài; kind=survey nếu hỏi cảm nhận, sở thích, tự đánh giá hoặc phản hồi cá nhân. Thiếu key KHÔNG biến Bài tập thành Khảo sát. Không tự lấy mode của câu trước hoặc mode chung của phiếu.',
   'type chỉ một trong reflection,short_answer,mcq,multi,dropdown,gapfill,self_reported_score. Nhận dạng tương tác từ yêu cầu câu: mcq chọn một, multi chọn nhiều, dropdown chỉ khi đề cần danh sách xổ xuống; short_answer câu trả lời bằng chữ kiểm tra kiến thức, reflection chia sẻ cá nhân bằng lời, gapfill ô trống nằm trong câu. Không mặc định mọi trắc nghiệm là chọn một; dùng multi nếu đề cho phép/yêu cầu nhiều phương án. Khảo sát multi không tự giới hạn 2 lựa chọn. Dạng gạch chân từ khóa đã bị gỡ; giữ nguyên đoạn đó ngoài questions. Không thể hiện được dạng bài thì để nguyên đoạn đó ngoài questions, không chuyển sai ý.',
   'Với multi, giữ hướng dẫn kể cả SAU các phương án trong sourceQuote từng câu. selection là tùy chọn. Chỉ điền maxSelections khi đề nói rõ tối đa, kèm limitQuote nguyên văn. Nếu một phương án đứng riêng, exclusiveLabel là chữ cái trong đề hoặc đúng nội dung phương án đó, exclusiveQuote là nguyên câu chỉ dẫn. Không có bằng chứng thì bỏ trường. Không suy từ đáp án, không truyền luật sang câu bên cạnh. Chỉ chọn G nếu chọn G không phải là câu chọn một. Nếu bị bỏ sót hay mâu thuẫn vẫn giữ nguyên chỉ dẫn để giảng viên kiểm tra.',

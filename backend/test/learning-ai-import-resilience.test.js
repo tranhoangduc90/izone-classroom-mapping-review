@@ -62,3 +62,21 @@ test('thời gian chờ thực gắn đúng ngân sách cho mỗi lần và bài
  const result=await previewAiImport({text,fetchImpl:async(url,request)=>{calls++;if(calls===1)throw Error('network');const answer=reply(text,request);const data=await answer.json();const raw=JSON.parse(data.text);raw.questions[0].prompt='Câu khảo sát';return {ok:true,json:async()=>({...data,text:JSON.stringify(raw)})};}});
  assert.deepEqual(budgets,[90000,180000]);assert.equal(result.rows.length,1);assert.equal(result.sourceHash,digest(text));
 });
+
+test('nguồn không có câu hỏi: dừng ngay, hướng dẫn nhập đề',async()=>{
+ const text='Động vật';let calls=0;
+ await assert.rejects(previewAiImport({text,fetchImpl:async(url,req)=>{calls++;return reply(text,req,{questions:[]});}}),
+   e=>e.code==='AI_IMPORT_NO_QUESTIONS'&&e.httpStatus===422&&e.message.includes('dán'));
+ assert.equal(calls,1);
+});
+test('đề viết lại đoạn văn không có đáp án duy nhất được nhập dạng mở',()=>{
+ const prompt='Activity 7: Paraphrase the paragraph to improve vocabulary.\nThe sun rose.';
+ const item=validate([{sourceQuote:prompt,kind:'exercise',type:'short_answer',prompt}]).payload.definition.blocks[0].items[0];
+ assert.equal(item.graderType,'none');assert.equal(item.prompt,prompt);
+});
+
+test('từ chối yêu cầu sáng tác trước khi gọi AI',async()=>{
+ for(const text of ['Hãy sáng tác 5 câu hỏi về động vật','Tạo 5 câu hỏi trắc nghiệm','Please generate 10 questions about food']){
+   await assert.rejects(previewAiImport({text,fetchImpl:()=>assert.fail()}),e=>e.code==='AI_IMPORT_NO_QUESTIONS');
+ }
+});
