@@ -1,4 +1,4 @@
-import {sourcePlan} from './learning-ai-source.js';
+import {sourcePlan,completeSlots} from './learning-ai-source.js';
 // Nhận văn bản giảng viên đã có; AI chỉ phân loại/tách nội dung, không sáng tác hoặc công bố.
 // Mỗi kết quả phải khớp nguồn và mã yêu cầu; thiếu key vẫn là nháp cần giảng viên bổ sung.
 import {randomUUID,createHash} from 'node:crypto';
@@ -113,6 +113,7 @@ export function validateAiImportResult(raw,{text,requestId,sourceHash,definition
  // Tránh phần đáp án nằm lẫn trong trường công khai, kể cả khi mô hình chép cả đoạn nguồn.
  const looksLikeKey=value=>/(?:^|\s)(?:đáp án(?: tham khảo)?|answer|key|giải thích)\s*[:：]\s*\S+/iu.test(value);
  const currentCount=definition?.blocks.reduce((n,b)=>n+b.items.length,0)||0;
+ completeSlots(text,data.questions,warnings);
  if(data.questions.length+currentCount>100)throw fail('AI_IMPORT_FORM_FULL','Phiếu chỉ còn chỗ cho '+(100-currentCount)+' câu. Hãy chia đề thành lượt nhỏ.');
  const questions=[...data.questions].sort((a,b)=>text.indexOf(a.sourceQuote)-text.indexOf(b.sourceQuote));
  let coverage;

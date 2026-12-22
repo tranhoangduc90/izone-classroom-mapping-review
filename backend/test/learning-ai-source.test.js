@@ -23,3 +23,8 @@ test('two slots retain order',()=>{
  const r=parse(p+'\nĐáp án\n3. (1) than (2) the',p);
  assert.deepEqual(r.key.acceptedBySlot,[['than'],['the']]);assert.equal(r.q.maxScore,2);
 });
+test('recover only explicit numbered slots and preserve reference mode',()=>{
+ const prompt='1. A short question?';
+ const r=parse(prompt+'\n2. Complete ___ and ___ (2 points)\nAnswer: (1) a (2) b',prompt);
+ assert.deepEqual(r.coverage.missing,[]);assert.equal(r.coverage.evidence.length,2);
+});

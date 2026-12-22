@@ -34,6 +34,10 @@ export function sourcePlan(text,questions,warnings){
   const skill=[q.prompt,text.slice(0,start).split(/\r?\n/u).reverse().find(l=>/^\s*(?:part \d+\W+)?(?:reading|listening|writing|speaking)\b/iu.test(l)),title]
     .map(v=>[...new Set(v?.toLowerCase().match(/\b(?:reading|listening|writing|speaking)\b/gu))]).find(a=>a.length===1);
   if(skill)q.skill=skill[0];
+  if(q.kind==='survey'&&q.type==='reflection'&&inline&&complete&&/chấp nhận cấu trúc|ghi chú|lưu ý cho giảng viên/iu.test(inline)){
+   q.answer=inline.split(/chấp nhận cấu trúc|ghi chú|lưu ý cho giảng viên/iu)[0].trim();
+   q.explanation='';q.openReference=true;
+  }
   const parts=q.prompt.split(/(?:\(\d+\)\s*)?_{2,}/gu);
   const gap=parts.length>2&&!q.options.length;
   const reference=q.kind==='exercise'&&!q.options.length&&['reflection','short_answer','gapfill'].includes(q.type)&&open.test(q.sourceQuote);
@@ -48,7 +52,9 @@ export function sourcePlan(text,questions,warnings){
    q.answer='';q.acceptedAnswers=[];
    const tokens=[...key.matchAll(/\((\d+)\)\s*([^()]+)/gu)];
    const values=tokens.length?tokens.map((m,n)=>Number(m[1])===n+1?m[2].replace(/[,;]\s*$/u,'').trim():''):key.split(/\s*;\s*/u);
-   if(values.length===parts.length-1&&values.every(Boolean))q.slots=values.map(s=>[s]);
+   const points=q.prompt.match(/(\d+)\s*(?:điểm|points?)/iu);
+   if(values.length===parts.length-1&&values.every(Boolean)&&(q.kind==='survey'||points&&Number(points[1])===values.length))q.slots=values.map(s=>[s]);
+   else warnings.push('Câu '+(id||i+1)+' · Cần kiểm tra điểm và đáp án từng ô.');
   }else if(!inline&&external&&q.kind==='exercise'){
    if(['short_answer','gapfill'].includes(q.type)&&!/\d\/\d/u.test(external)){
     q.acceptedAnswers=external.split(/\s*[|/;]\s*/u).filter(Boolean);q.answer='';q.external=true;
@@ -61,10 +67,34 @@ export function sourcePlan(text,questions,warnings){
     }
    }
   }
-  q.conflict=conflict;q.openReference=reference&&q.type==='reflection';
+  q.conflict=conflict;q.openReference||=reference&&q.type==='reflection';
   evidence.push({start,end,label:id||String(i+1),key:external||'',conflict:Boolean(conflict)});
  }
  const missing=stems.filter(s=>!seen.has(s.index)).map(s=>s[1]);
  if(missing.length)warnings.push('Thiếu câu '+missing.join(', ')+'. Hãy đối chiếu đề gốc.');
  return {missing,evidence,total:stems.length};
+}
+
+// Only reconstruct complete numbered fill-in questions with explicit local keys.
+// The source, not the model, defines the slot boundaries and order.
+export function completeSlots(text,questions,warnings){
+ const cut=heading.exec(text)?.index??text.length;
+ const labels=[...text.slice(0,cut).matchAll(number)];
+ for(const [n,label] of labels.entries()){
+  const from=label.index,to=labels[n+1]?.index??cut;
+  const sourceQuote=text.slice(from,to).trim();
+  const lines=sourceQuote.split(/\r?\n/u),answerQuote=lines.pop();
+  if(!explicit.test(answerQuote)||!lines.length||lines.some(l=>explicit.test(l)||/^\s*[A-Z][.)]\s+/.test(l)))continue;
+  const prompt=sourceQuote.slice(label[0].trimStart().length,sourceQuote.lastIndexOf(answerQuote)).trim();
+  const count=(prompt.match(/_{2,}/g)||[]).length;
+  if(count<2||count>20||text.indexOf(sourceQuote)!==text.lastIndexOf(sourceQuote))continue;
+  const ref=/^đáp án tham khảo/iu.test(answerQuote)||/không (?:tự )?chấm/iu.test(prompt);
+  const points=prompt.match(/\b(\d+)\s*(?:điểm|points?)\b/iu);
+  if(!ref&&(!points||Number(points[1])!==count))continue;
+  const inside=questions.filter(q=>{const i=text.indexOf(q.sourceQuote);return i>=from&&i+q.sourceQuote.length<=to;});
+  if(inside.some(q=>q.options.length))continue;
+  for(const q of inside)questions.splice(questions.indexOf(q),1);
+  questions.push({sourceQuote,prompt,answerQuote,kind:ref?'survey':'exercise',type:'gapfill',options:[],acceptedAnswers:[],answer:'',before:'',after:'',helpText:'',explanation:'',skill:inside[0]?.skill||''});
+  if(!inside.length)warnings.push('Câu '+label[1]+' được khôi phục từ các ô và đáp án trong đề. Hãy đối chiếu.');
+ }
 }
