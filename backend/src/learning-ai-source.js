@@ -27,21 +27,23 @@ export function sourcePlan(text,questions,warnings){
   const id=stem?.[1],unique=id&&stems.filter(s=>s[1]===id).length===1;
   if(stem)seen.add(stem.index);
   const inline=q.sourceQuote.match(explicit)?.[1]?.trim();
+  const complete=!inline||!text.slice(end).split(/\r?\n/u)[0].trim();
   const external=unique?entries.get(id):undefined;
-  const conflict=entries.has(id)&&(!external||inline&&inline!==external);
+  const conflict=!complete&&Boolean(inline)||entries.has(id)&&(!external||inline&&inline!==external);
   const key=conflict?'':inline||external||'';
   const skill=[q.prompt,text.slice(0,start).split(/\r?\n/u).reverse().find(l=>/^\s*(?:part \d+\W+)?(?:reading|listening|writing|speaking)\b/iu.test(l)),title]
     .map(v=>[...new Set(v?.toLowerCase().match(/\b(?:reading|listening|writing|speaking)\b/gu))]).find(a=>a.length===1);
   if(skill)q.skill=skill[0];
   const parts=q.prompt.split(/(?:\(\d+\)\s*)?_{2,}/gu);
   const gap=parts.length>2&&!q.options.length;
-  const reference=!q.options.length&&['reflection','short_answer','gapfill'].includes(q.type)&&open.test(q.sourceQuote);
+  const reference=q.kind==='exercise'&&!q.options.length&&['reflection','short_answer','gapfill'].includes(q.type)&&open.test(q.sourceQuote);
   if(reference){
    q.kind='survey';
    if(!gap&&q.type!=='gapfill'){q.type='reflection';q.acceptedAnswers=[];q.answer=key.split(/\s*(?:chấp nhận cấu trúc|ghi chú|lưu ý cho giảng viên)/iu)[0].trim();q.explanation='';}
    warnings.push('Câu '+(id||i+1)+' · Tham khảo, không tính điểm.');
   }
   if(gap){
+   if(/đáp án tham khảo|không (?:tự )?chấm/iu.test(q.sourceQuote))q.kind='survey';
    q.type='gapfill';q.parts=parts;q.before=parts[0];q.after=parts.at(-1);
    q.answer='';q.acceptedAnswers=[];
    const tokens=[...key.matchAll(/\((\d+)\)\s*([^()]+)/gu)];

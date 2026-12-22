@@ -92,7 +92,17 @@ function checkSource(text){
    throw fail('AI_IMPORT_NO_QUESTIONS','AI chỉ nhập đề có sẵn. Hãy dán nguyên câu hỏi và phương án hoặc chọn Thêm câu để tự soạn.',422);
 }
 export function validateAiImportResult(raw,{text,requestId,sourceHash,definition,gradingKey,targetBlockId}){
- let data;try{data=schema.parse(raw);}catch(error){
+ let data;try{
+  const normalized=structuredClone(raw);
+  if(Array.isArray(normalized?.questions))for(const q of normalized.questions){
+    if(!q||typeof q!=='object')continue;
+    if(typeof q.skill==='string')q.skill=q.skill.trim().toLowerCase();
+    if(q.skill==='general')q.skill='';
+    for(const name of ['total','skill','explanation','before','after','helpText','answerQuote','answer','acceptedAnswers','options'])
+      if(q[name]===null)delete q[name];
+  }
+  data=schema.parse(normalized);
+ }catch(error){
  const issue=error.issues?.[0];
  console.warn('ai_import_schema',issue?.code,issue?.path?.filter(v=>typeof v==='number'||/^(questions|type|skill|options|kind|answer|total|acceptedAnswers)$/.test(v)));
  throw fail('AI_IMPORT_INVALID','AI trả cấu trúc chưa hợp lệ; bản nháp chưa thay đổi.',502);}
