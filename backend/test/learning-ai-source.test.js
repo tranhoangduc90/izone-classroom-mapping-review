@@ -19,7 +19,7 @@ test('table, missing question and skill',()=>{
  assert.deepEqual(r.key.accepted,['Europe']);assert.deepEqual(r.coverage.missing,['2']);assert.deepEqual(r.q.skillCodes,['listening']);
 });
 test('two slots retain order',()=>{
- const p='3. More ___ half ___ total.';
+ const p='3. More ___ half ___ total. (2 points)';
  const r=parse(p+'\nĐáp án\n3. (1) than (2) the',p);
  assert.deepEqual(r.key.acceptedBySlot,[['than'],['the']]);assert.equal(r.q.maxScore,2);
 });
