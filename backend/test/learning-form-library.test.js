@@ -66,6 +66,8 @@ test('Kho phiếu: không tự coi phiếu đã dùng là chuẩn; bản chụp 
   await drafts.approve({id:draft.id,expectedRevision:1,expectedHash:draft.contentHash,reviewer});
   await assert.rejects(()=>library.store({...input,scope:'izone',operationId:randomUUID()}),e=>e.code==='LIBRARY_APPROVAL_DENIED');
   await db.query("INSERT INTO learning.progress_log_admin(reviewer_email,status,grant_reference) VALUES($1,'active','Explicit test fixture authority')",[reviewer.email]);
+  await assert.rejects(()=>library.store({...input,scope:'izone',operationId:randomUUID()}),e=>e.code==='LIBRARY_APPROVAL_DENIED');
+  await db.query("INSERT INTO learning.course_content_authority(reviewer_email,course_code,can_self_approve_scored_forms,grant_reference) VALUES($1,'56',true,'Explicit test fixture authority')",[reviewer.email]);
   const shared=await library.store({...input,scope:'izone',operationId:randomUUID()});
   const preview=await library.previewInfo({id:shared.id,reviewer:other}),secret='test-library-preview-secret-only-not-production';
   const token=createLearningLibraryDemoGrant({entry:preview,reviewer:other,secret}),grant=verifyLearningDemoGrant(token,secret);
@@ -165,7 +167,9 @@ test('Kho phiếu: không tự coi phiếu đã dùng là chuẩn; bản chụp 
   assert.deepEqual(await exchange.decide({id:peer.id,action:'copied'},reviewer),received);
   assert.equal((await drafts.get({id:received.draftId,reviewer})).scope,'personal');
   const proposal=await exchange.send({...src,id:randomUUID()},other);
+  await db.query("DELETE FROM learning.course_content_authority WHERE reviewer_email=$1",[reviewer.email]);
   await assert.rejects(exchange.decide({id:proposal.id,action:'review'},reviewer));
+
   await db.query("INSERT INTO learning.course_content_authority(reviewer_email,course_code,can_self_approve_scored_forms,grant_reference) VALUES($1,'56',true,'Explicit test fixture authority')",[reviewer.email]);
   assert.equal((await exchange.list(reviewer)).some(e=>e.id===proposal.id),true);
   await exchange.decide({id:proposal.id,action:'returned',reason:'Kiểm tra lại'},reviewer);

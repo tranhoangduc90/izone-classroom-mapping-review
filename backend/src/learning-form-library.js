@@ -15,7 +15,7 @@ const dto=row=>({id:row.id,title:row.title,courseCode:row.course_code,scope:row.
   itemCount:row.public_definition.blocks.reduce((n,b)=>n+b.items.length,0),
   ...(row.worksheet_id?{worksheetId:row.worksheet_id}:{}),
   ...(row.current_draft_id?{editableDraftId:row.current_draft_id,editableDraftRevision:Number(row.current_revision),editableDraftStatus:row.current_status}:{}),
-  ...(row.current_title?{title:row.current_title}:{})});
+  ...(row.current_title?{savedTitle:row.title,title:row.current_title}:{})});
 export function createLearningFormLibrary({pool,drafts,sharedRevisionCatalog=false,sharedEditingEnabled=sharedRevisionCatalog}){
  async function get(id,reviewer,database=pool,{checkCurrent=true}={}){
   const row=(await database.query(`SELECT e.* FROM learning.form_library_entry e WHERE e.id=$1::uuid
@@ -117,11 +117,11 @@ export function createLearningFormLibrary({pool,drafts,sharedRevisionCatalog=fal
    if(scope==='izone'){
     if(!['approved','published'].includes(draft.status)||draft.approvedRevision!==draft.revision||!draft.definition.courseCode)
       throw fail('LIBRARY_APPROVAL_REQUIRED','Kho IZONE chỉ nhận đúng bản đã duyệt và có mã khóa học.');
-    if(!await isCatalogAdmin(pool,reviewer.email))throw fail('LIBRARY_APPROVAL_DENIED','Chỉ quản trị được tạo bài trong Kho chung.',403);
+    if(!(await sharedCourseCapabilities(pool,reviewer.email)).reviewCourses.includes(draft.definition.courseCode))throw fail('LIBRARY_APPROVAL_DENIED','Cần quyền chuyên môn đúng khóa để đưa bài vào Kho chung.',403);
    }
    return withTransaction(pool,async database=>{
    await lockCatalog(database);await assertCatalogSource(database,draft.id,reviewer.email,scope);
-   if(scope==='izone'&&!await isCatalogAdmin(database,reviewer.email))throw fail('LIBRARY_APPROVAL_DENIED','Quyền quản trị đã thay đổi.',403);
+   if(scope==='izone'&&!(await sharedCourseCapabilities(database,reviewer.email)).reviewCourses.includes(draft.definition.courseCode))throw fail('LIBRARY_APPROVAL_DENIED','Quyền chuyên môn đã thay đổi.',403);
    const current=(await database.query('SELECT revision,content_hash,status,approved_by_email,approved_hash,approved_at FROM learning.form_draft WHERE id=$1::uuid FOR UPDATE',[draft.id])).rows[0];
    if(!current||Number(current.revision)!==expectedRevision||current.content_hash!==expectedHash
      ||(scope==='izone'&&!['approved','published'].includes(current.status)))throw fail('DRAFT_STALE','Nháp đã đổi; đọc lại trước khi lưu vào kho.');
