@@ -28,3 +28,7 @@ test('recover only explicit numbered slots and preserve reference mode',()=>{
  const r=parse(prompt+'\n2. Complete ___ and ___ (2 points)\nAnswer: (1) a (2) b',prompt);
  assert.deepEqual(r.coverage.missing,[]);assert.equal(r.coverage.evidence.length,2);
 });
+test('skill with task number still reaches review',()=>{
+ const p='1. What do you think?';
+ assert.deepEqual(parse(p,p,{skill:'Writing Task 1'}).q.skillCodes,['writing']);
+});

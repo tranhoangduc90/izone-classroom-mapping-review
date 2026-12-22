@@ -97,7 +97,9 @@ export function validateAiImportResult(raw,{text,requestId,sourceHash,definition
   if(Array.isArray(normalized?.questions))for(const q of normalized.questions){
     if(!q||typeof q!=='object')continue;
     if(typeof q.skill==='string')q.skill=q.skill.trim().toLowerCase();
-    if(q.skill==='general')q.skill='';
+    if(typeof q.skill==='string'){
+     q.skill=q.skill.match(/^(?:ielts\s+)?(writing|listening|reading|speaking)(?:\s+(?:task|part|section|passage|test)\s*\d+)?$/u)?.[1]||'';
+    }
     for(const name of ['total','skill','explanation','before','after','helpText','answerQuote','answer','acceptedAnswers','options'])
       if(q[name]===null)delete q[name];
   }
@@ -170,7 +172,7 @@ export function validateAiImportResult(raw,{text,requestId,sourceHash,definition
   rows.push([csvType,q.prompt,'1','Câu hỏi nhập từ nội dung có sẵn'+(index>=40?' '+(1+Math.floor(index/40)):''),JSON.stringify(options),q.kind==='exercise'&&['mcq','dropdown'].includes(q.type)?answer:'',JSON.stringify(config),q.skill||'general',graded].map(quote).join(','));
  }
  const masked=text.split('');for(const span of used)for(let i=span.start;i<span.end;i++)masked[i]=' ';
- const unmappedText=masked.join('').trim();
+ const unmappedText=masked.join('').split(/\r?\n/u).map(s=>s.trim()).filter(Boolean).join('\n');
  if(unmappedText&&hasSelectionHint(unmappedText))
   throw fail('AI_IMPORT_UNMAPPED_RULE','Chưa xác định được chỉ dẫn lựa chọn thuộc câu nào. Hãy đặt chỉ dẫn trong từng câu trước khi thử lại.',422);
  const csv='type,prompt,checkpoint,block_title,options,answer,config,skill,graded\n'+rows.join('\n');
@@ -276,7 +278,7 @@ export async function previewAiImport({text,definition,gradingKey,requestId=rand
   'gapfill chỉ hỗ trợ một ô mỗi câu trong lượt nhập này: before/after là nguyên văn hai phía ô trống, không chứa key. sourceQuote vẫn giữ nguyên. Không tự tách câu nhiều ô làm mất ngữ cảnh; để đoạn đó ngoài questions nếu chưa biểu diễn được.',
   'multi: answer là các id đúng phân cách bằng dấu phẩy, ví dụ A, C; chỉ lấy từ dòng key nguyên văn trong sourceQuote, không tự chọn. answerQuote chép nguyên dòng key. Thiếu key để answer và answerQuote rỗng. Không chuyển nhiều đáp án thành nhiều câu chọn một.',
   'helpText và explanation chỉ chép nguyên văn hướng dẫn/lời giải đã có trong sourceQuote; thiếu để rỗng. Không tự giải bài. Với gapfill hoặc short_answer, acceptedAnswers chỉ lấy từ dòng Đáp án/Answer/Key rõ, các đáp án thay thế phân cách bằng / hoặc | hoặc ;. answerQuote chép nguyên dòng; answer để rỗng. Thiếu key thì acceptedAnswers=[] và explanation rỗng. Giữ câu hỏi theo thứ tự nguồn.',
-  'self_reported_score: total chỉ lấy mẫu số được ghi rõ, không đoán. Bỏ hẳn trường total ở các dạng khác. skill không chắc thì chuỗi rỗng. Các trường chuỗi không dùng là chuỗi rỗng; options không dùng là []. Không thêm trường khác.',
+  'self_reported_score: total chỉ lấy mẫu số được ghi rõ, không đoán. Bỏ hẳn trường total ở các dạng khác. skill chỉ dùng listening, reading, writing, speaking viết thường, không kèm tên bài hoặc số phần. Nếu không chắc thì chuỗi rỗng. Các trường chuỗi không dùng là chuỗi rỗng; options không dùng là []. Không thêm trường khác.',
   'Không tạo trường instructions, points hoặc section. Chỉ trả requestId, sourceHash, questions. Không bỏ câu nhiều ô. Với nhiều ô, prompt giữ nguyên cả câu và mọi dấu ___, type gapfill, before và after rỗng. Không gộp bảng đáp án cuối vào sourceQuote. Giữ số câu ở đầu sourceQuote. Đáp án tham khảo cho câu mở dùng survey reflection. Đọc kỹ năng từ tiêu đề nếu có.',
   'DỮ LIỆU NGUỒN:\n'+text
  ].join('\n\n');
