@@ -98,6 +98,16 @@ export function validateAuthoringPayload({definition:rawDefinition,gradingKey:ra
   const items=definition.blocks.flatMap(block=>block.items),byId=new Map(items.map(item=>[item.itemVersionId,item]));
   const location=new Map(definition.blocks.flatMap(block=>block.items.map(item=>[item.itemVersionId,
     `Phần “${block.title}”, câu ${item.displayNumber||item.position}`])));
+  if(requireAnswers){
+    for(const item of items){
+      const labels=item.options.map(o=>o.label.normalize('NFC').trim().replace(/\s+/gu,' '));
+      const duplicate=labels.findIndex((label,i)=>labels.indexOf(label)!==i);
+      if(duplicate>=0){
+        const message=location.get(item.itemVersionId)+': phương án '+(labels.indexOf(labels[duplicate])+1)+' và '+(duplicate+1)+' trùng nhau. Hãy sửa trước khi tiếp tục.';
+        throw new FormAuthoringError('DRAFT_DUPLICATE_OPTION',message,[{itemVersionId:item.itemVersionId,field:'options',message}]);
+      }
+    }
+  }
   const missing=[];
   for(const block of definition.blocks) for(const item of block.items) {
     const kind=effectiveItemKind(item,block);if(!kind)continue;

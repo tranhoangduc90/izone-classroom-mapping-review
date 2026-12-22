@@ -1,3 +1,4 @@
+import {recordPreview,recordApplied} from './learning-ai-review.js';
 // Nhận nháp của giảng viên đã đăng nhập: kiểm đúng chủ/lớp, revision và danh mục trước mọi lần ghi.
 // Key chỉ trả vào phiên của người sở hữu; mọi save/import không tạo phiếu, roster hoặc Portal job.
 import crypto from 'node:crypto';
@@ -237,7 +238,7 @@ export function createLearningFormDraftService({pool,erpScheduleReader=null,port
       }
       return value;
     },
-    async save({id,expectedRevision,sessionNumber=null,definition,gradingKey,reviewer,selectionVersion}) {
+    async save({id,operationId,expectedRevision,sessionNumber=null,definition,gradingKey,reviewer,selectionVersion}) {
       const checked=validateAuthoringPayload({definition,gradingKey,allowIncomplete:true});
       return withTransaction(pool,async client=>{
         const revision=await lockSharedLibraryDraft(client,id,sharedRevisionCatalog);
@@ -275,6 +276,7 @@ export function createLearningFormDraftService({pool,erpScheduleReader=null,port
         const current=readback.rows[0];
         if(!current||Number(current.revision)!==expectedRevision+1||current.content_hash!==checked.contentHash
           ||storedSession(current.session_number)!==sessionNumber) throw error('DRAFT_READBACK_MISMATCH','Chưa xác nhận được nháp vừa lưu.',500);
+        await recordApplied(client,current,operationId);
         return {...dto(current),...(revision?{sharedLibraryEdit:true}:{}),missingAnswers:checked.missingAnswers,replayed:false};
       });
     },
@@ -317,6 +319,7 @@ export function createLearningFormDraftService({pool,erpScheduleReader=null,port
         throw error('AI_IMPORT_PAUSED','Tạm dừng thêm quy tắc lựa chọn. Giữ đề để đối chiếu trước khi nhập.',503);
       const after=await owned(pool,id,reviewer);
       if(after.revision!==row.revision||after.content_hash!==row.content_hash)throw error('DRAFT_STALE','Nháp đổi trong khi AI xử lý; chưa thêm câu, hãy xem trước lại.');
+      await recordPreview(pool,row,preview);
       return {...preview,baseRevision:Number(row.revision)};
     },
     async previewImport({id,text,expectedRevision,reviewer}) {

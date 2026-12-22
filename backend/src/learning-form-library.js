@@ -111,6 +111,9 @@ export function createLearningFormLibrary({pool,drafts,sharedRevisionCatalog=fal
    const draft=await drafts.get({id:draftId,reviewer});
    if(draft.scope==='izone')throw fail('DRAFT_SCOPE_MISMATCH','Dùng Xuất bản trong Kho chung để lưu bài.');
    if(draft.revision!==expectedRevision||draft.contentHash!==expectedHash)throw fail('DRAFT_STALE','Nháp đã đổi; đọc lại trước khi lưu vào kho.');
+   if(scope==='personal'&&draft.scope==='personal'){
+    validateAuthoringPayload({definition:draft.definition,gradingKey:draft.gradingKey,requireAnswers:true});
+   }
    if(scope==='izone'){
     if(!['approved','published'].includes(draft.status)||draft.approvedRevision!==draft.revision||!draft.definition.courseCode)
       throw fail('LIBRARY_APPROVAL_REQUIRED','Kho IZONE chỉ nhận đúng bản đã duyệt và có mã khóa học.');
@@ -122,13 +125,17 @@ export function createLearningFormLibrary({pool,drafts,sharedRevisionCatalog=fal
    const current=(await database.query('SELECT revision,content_hash,status,approved_by_email,approved_hash,approved_at FROM learning.form_draft WHERE id=$1::uuid FOR UPDATE',[draft.id])).rows[0];
    if(!current||Number(current.revision)!==expectedRevision||current.content_hash!==expectedHash
      ||(scope==='izone'&&!['approved','published'].includes(current.status)))throw fail('DRAFT_STALE','Nháp đã đổi; đọc lại trước khi lưu vào kho.');
+   if(scope==='personal'&&draft.scope==='personal'){
+     const prior=await database.query("SELECT * FROM learning.form_library_entry WHERE source_draft_id=$1 AND source_revision=$2 AND content_hash=$3 AND sharing_scope='personal' AND lower(owner_email)=lower($4) LIMIT 1",[draft.id,draft.revision,draft.contentHash,reviewer.email]);
+     if(prior.rows.length)return dto(prior.rows[0]);
+   }
    await database.query(`INSERT INTO learning.form_library_entry(operation_id,owner_email,sharing_scope,source_draft_id,source_revision,
      course_code,title,public_definition,private_definition,content_hash,approved_by_email,approval_hash,approved_at) VALUES($1::uuid,$2,$3,$4::uuid,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13)
      ON CONFLICT(operation_id) DO NOTHING`,[operationId,reviewer.email,scope,draft.id,draft.revision,draft.definition.courseCode||null,
      draft.definition.title,JSON.stringify(draft.definition),JSON.stringify(draft.gradingKey),draft.contentHash,
      current.approved_by_email,current.approved_hash,current.approved_at]);
    const row=(await database.query('SELECT * FROM learning.form_library_entry WHERE operation_id=$1::uuid',[operationId])).rows[0];
-   if(!row||row.owner_email!==reviewer.email||row.sharing_scope!==scope||row.content_hash!==draft.contentHash)
+   if(!row||row.owner_email!==reviewer.email||row.sharing_scope!==scope||row.source_draft_id!==draft.id||Number(row.source_revision)!==expectedRevision||row.content_hash!==draft.contentHash)
      throw fail('LIBRARY_OPERATION_CONFLICT','Mã lưu đã dùng cho phiếu hoặc nguồn khác.');
    return dto(row);
    });

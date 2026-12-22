@@ -1,3 +1,4 @@
+import {formExchange} from './learning-form-exchange.js';
 import { learningTestSlugPattern } from './learning-test-slugs.js';
 import {createLearningAssignmentRoster} from './learning-assignment-roster.js';
 import {classIdsForRosterRefresh,createIntradayClassRoster,readIntradayRoster,readIntradayRosterClassIds} from './learning-intraday-class-roster.js';
@@ -290,7 +291,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   }:revalidate;
   // Quan sát đường đọc/ghi mới bằng metadata; không ghi email, query, body, key hoặc token.
   router.use((req,res,next)=>{
-    if(logger?.info&&/^\/teacher\/(erp-schedule|assignment-sessions|journey-plan|form-drafts|form-library|peer-library|form-publications|form-catalog|classes\/|assignments\/|session-comments|student-progress-links)/u.test(req.path)) {
+    if(logger?.info&&/^\/teacher\/(erp-schedule|assignment-sessions|journey-plan|form-drafts|form-library|form-exchange|peer-library|form-publications|form-catalog|classes\/|assignments\/|session-comments|student-progress-links)/u.test(req.path)) {
       const started=performance.now(),correlation=res.locals.portalContext.correlation;
       res.on('finish',()=>{
         try {logger.info(JSON.stringify({type:'progress_log_operation',correlation,...res.locals.portalContext,
@@ -1039,6 +1040,27 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     res.locals.peerLibrary={courseCode,replayed:result.replayed};
     return res.status(result.replayed?200:201).json({ok:true,...result});
   }));
+  const exchange=formExchange(pool);
+  router.get('/teacher/form-exchange',authenticate,asyncRoute(async(req,res)=>{
+    res.set('Cache-Control','no-store').json({ok:true,items:await exchange.list(req.reviewer)});
+  }));
+  router.get('/teacher/form-ai-review',authenticate,asyncRoute(async(req,res)=>{
+    const input=parseOrReply(z.object({id:uuidSchema,kind:z.enum(['draft','publication'])}).strict(),req.query,res,'INVALID_REVIEW');
+    if(!input)return;
+    res.set('Cache-Control','no-store').json({ok:true,...await drafts.checkAiReview({...input,reviewer:req.reviewer})});
+  }));
+  router.post('/teacher/form-exchange',authenticate,asyncRoute(async(req,res)=>{
+    const input=parseOrReply(z.object({id:uuidSchema,sourceId:uuidSchema,revision:z.number().int().positive(),
+      hash:z.string().regex(/^[a-f0-9]{64}$/u),recipient:z.string().trim().email().max(254).optional()}).strict(),req.body,res,'INVALID_EXCHANGE');
+    if(!input)return;
+    res.set('Cache-Control','no-store').json({ok:true,item:await exchange.send(input,req.reviewer)});
+  }));
+  router.post('/teacher/form-exchange/decision',authenticate,asyncRoute(async(req,res)=>{
+    const input=parseOrReply(z.object({id:uuidSchema,action:z.enum(['view','copied','review','returned']),
+      reason:z.string().trim().max(1000).optional()}).strict(),req.body,res,'INVALID_EXCHANGE_DECISION');
+    if(!input)return;
+    res.set('Cache-Control','no-store').json({ok:true,...await exchange.decide(input,req.reviewer)});
+  }));
   router.get('/teacher/form-library',authenticate,asyncRoute(async(req,res)=>{
     const input=parseOrReply(z.object({scope:z.enum(['personal','izone']).default('personal'),skill:z.enum(['','listening','reading','speaking','writing']).default('')}).strict(),req.query,res,'INVALID_LIBRARY_QUERY');if(!input)return;
     const shared=input.scope==='izone'?await sharedCourseCapabilities(pool,req.reviewer.email):undefined;
@@ -1110,7 +1132,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   }));
   router.post('/teacher/form-publications/:id/assign',authenticate,asyncRoute(async(req,res)=>{
     const path=parseOrReply(z.object({id:uuidSchema}).strict(),req.params,res,'INVALID_PUBLICATION_ID');if(!path)return;
-    const input=parseOrReply(z.object({operationId:uuidSchema,origin:z.object({source:z.enum(['draft','library']),id:uuidSchema}).strict().optional(),targets:z.array(z.object({
+    const input=parseOrReply(z.object({operationId:uuidSchema,confirmedHash:z.string().regex(/^[a-f0-9]{64}$/u).optional(),origin:z.object({source:z.enum(['draft','library']),id:uuidSchema}).strict().optional(),targets:z.array(z.object({
       classId:z.string().regex(/^\d{1,18}$/u),sessionNumber:z.number().int().min(1).max(100),
       rosterRevision:z.string().regex(/^[a-f0-9]{64}$/u).optional(),
       portalTarget:z.object({id:z.string().regex(/^[1-9]\d{0,17}$/u),startsAt:z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/u)}).strict().optional()
@@ -1124,7 +1146,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   router.post('/teacher/form-drafts/:id/assign-to-classes',authenticate,asyncRoute(async(req,res)=>{
     const path=parseOrReply(z.object({id:uuidSchema}).strict(),req.params,res,'INVALID_DRAFT_ID');if(!path)return;
     const input=parseOrReply(z.object({operationId:uuidSchema,expectedRevision:z.number().int().positive(),
-      expectedHash:z.string().regex(/^[a-f0-9]{64}$/u),confirmedAnswers:z.literal(true),
+      expectedHash:z.string().regex(/^[a-f0-9]{64}$/u),confirmedAnswers:z.literal(true),confirmedHash:z.string().regex(/^[a-f0-9]{64}$/u).optional(),
       targets:z.array(z.object({classId:z.string().regex(/^\d{1,18}$/u),sessionNumber:z.number().int().min(1).max(100),
         rosterRevision:z.string().regex(/^[a-f0-9]{64}$/u).optional(),
       portalTarget:z.object({id:z.string().regex(/^[1-9]\d{0,17}$/u),startsAt:z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/u)}).strict()
