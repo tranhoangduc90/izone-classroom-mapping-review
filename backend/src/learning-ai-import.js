@@ -1,3 +1,4 @@
+import {sourcePlan} from './learning-ai-source.js';
 // Nhận văn bản giảng viên đã có; AI chỉ phân loại/tách nội dung, không sáng tác hoặc công bố.
 // Mỗi kết quả phải khớp nguồn và mã yêu cầu; thiếu key vẫn là nháp cần giảng viên bổ sung.
 import {randomUUID,createHash} from 'node:crypto';
@@ -91,7 +92,10 @@ function checkSource(text){
    throw fail('AI_IMPORT_NO_QUESTIONS','AI chỉ nhập đề có sẵn. Hãy dán nguyên câu hỏi và phương án hoặc chọn Thêm câu để tự soạn.',422);
 }
 export function validateAiImportResult(raw,{text,requestId,sourceHash,definition,gradingKey,targetBlockId}){
- let data;try{data=schema.parse(raw);}catch{throw fail('AI_IMPORT_INVALID','AI trả cấu trúc chưa hợp lệ; bản nháp chưa thay đổi.',502);}
+ let data;try{data=schema.parse(raw);}catch(error){
+ const issue=error.issues?.[0];
+ console.warn('ai_import_schema',issue?.code,issue?.path?.filter(v=>typeof v==='number'||/^(questions|type|skill|options|kind|answer|total|acceptedAnswers)$/.test(v)));
+ throw fail('AI_IMPORT_INVALID','AI trả cấu trúc chưa hợp lệ; bản nháp chưa thay đổi.',502);}
  if(data.requestId!==requestId||data.sourceHash!==sourceHash||createHash('sha256').update(text).digest('hex')!==sourceHash)throw fail('AI_IMPORT_SOURCE_MISMATCH','Kết quả AI không khớp lần nhập này.',502);
  checkSource(text);
  if(!data.questions.length)throw fail('AI_IMPORT_NO_QUESTIONS','Chưa tìm thấy câu hỏi có sẵn. Hãy dán nguyên đề hoặc chọn Thêm câu để tự soạn.',422);
@@ -101,13 +105,15 @@ export function validateAiImportResult(raw,{text,requestId,sourceHash,definition
  const currentCount=definition?.blocks.reduce((n,b)=>n+b.items.length,0)||0;
  if(data.questions.length+currentCount>100)throw fail('AI_IMPORT_FORM_FULL','Phiếu chỉ còn chỗ cho '+(100-currentCount)+' câu. Hãy chia đề thành lượt nhỏ.');
  const questions=[...data.questions].sort((a,b)=>text.indexOf(a.sourceQuote)-text.indexOf(b.sourceQuote));
+ let coverage;
+ try{coverage=sourcePlan(text,questions,warnings);}catch{throw fail('AI_IMPORT_UNGROUNDED','Kiểm tra lại đoạn trích câu hỏi và bảng đáp án.',502);}
  for(const [index,q]of questions.entries()){
   // Không đưa key/lời giải chưa xác minh vào phiếu, nhưng vẫn nhận phần câu hỏi hợp lệ.
   if([q.prompt,q.before,q.after,q.helpText,...q.options.map(o=>o.label)].some(looksLikeKey))
     throw fail('AI_IMPORT_ANSWER_IN_STEM','Câu '+(index+1)+' còn đáp án trong nội dung học viên. Hãy tách dòng đáp án riêng.',502);
   const selection=choiceRules(q,index,text);
   if(selection)selections.set(q,selection);
-  const hasKey=verifiedKey(q,text);
+  const hasKey=q.verified=!q.conflict&&(q.parts?Boolean(q.slots):q.external||q.openReference||verifiedKey(q,text));
   if(!hasKey&&q.type==='short_answer'&&!q.options.length&&
      /\b(?:paraphrase|rewrite|rephrase)\s+(?:the|this|a|each|these)\s+(?:(?:following|given)\s+)?(?:paragraph|passage|text|sentences?)\b|viết lại đoạn văn/iu.test(q.prompt)){
     q.kind='survey';
@@ -134,11 +140,11 @@ export function validateAiImportResult(raw,{text,requestId,sourceHash,definition
   let config={},options=q.options,graded='';
   if(['mcq','dropdown'].includes(q.type))graded=q.kind==='exercise'?'true':'false';
   if(q.type==='gapfill'){
-   if(!q.before&&!q.after)throw fail('AI_IMPORT_GAP_INVALID','Chưa xác định được vị trí ô trống.',502);
+   if(!q.parts&&!q.before&&!q.after)throw fail('AI_IMPORT_GAP_INVALID','Chưa xác định được vị trí ô trống.',502);
    if((q.before&&!q.sourceQuote.includes(q.before))||(q.after&&!q.sourceQuote.includes(q.after)))throw fail('AI_IMPORT_UNGROUNDED','Phần quanh ô trống không khớp nguồn.',502);
-   config={responseCount:1,sentenceLines:[{parts:[q.before,q.after]}]};
+   config={responseCount:q.parts?q.parts.length-1:1,sentenceLines:[{parts:q.parts||[q.before,q.after]}]};
   }
-  if(q.acceptedAnswers.length){
+  if(q.acceptedAnswers.length&&!q.external){
    const match=q.answerQuote.match(keyLine);
    const accepted=match?.[1].split(/\s*(?:\/|\||;)\s*/u).map(s=>s.trim());
    if(!['gapfill','short_answer'].includes(q.type)||!q.sourceQuote.includes(q.answerQuote)||JSON.stringify(accepted)!==JSON.stringify(q.acceptedAnswers))
@@ -188,7 +194,12 @@ export function validateAiImportResult(raw,{text,requestId,sourceHash,definition
    else if(source.type==='gapfill'){key.referenceAnswersBySlot??={};key.referenceAnswersBySlot[item.itemVersionId]=[source.acceptedAnswers];}
    else{key.referenceAnswers??={};key.referenceAnswers[item.itemVersionId]=source.acceptedAnswers;}
   }
-  if(conflicting||objective&&!verifiedKey(source,text)){
+  if(source.parts){
+   item.maxScore=objective?source.parts.length-1:0;
+   if(source.slots&&objective)key.items[item.itemVersionId]={graderType:item.graderType,acceptedBySlot:source.slots,normalization:{caseInsensitive:true,collapseWhitespace:true}};
+   else if(source.slots)(key.referenceAnswersBySlot??={})[item.itemVersionId]=source.slots;
+  }
+  if(conflicting||source.conflict||objective&&!source.verified){
    delete key.items[item.itemVersionId];if(key.explanations)delete key.explanations[item.itemVersionId];
    if(key.referenceAnswers)delete key.referenceAnswers[item.itemVersionId];if(key.referenceAnswersBySlot)delete key.referenceAnswersBySlot[item.itemVersionId];
    const message=conflicting?'Nguồn có các dòng key mâu thuẫn. Đã để trống đáp án và giải thích; giảng viên cần xử lý.':'Chưa có key chấm được xác minh. Đã để trống đáp án và giải thích; giảng viên có thể bổ sung.';
@@ -228,7 +239,7 @@ export function validateAiImportResult(raw,{text,requestId,sourceHash,definition
   preview.payload=original;
  }
  const checked=validateAuthoringPayload({...preview.payload,allowIncomplete:true});
- return {...preview,payload:{definition:checked.definition,gradingKey:checked.gradingKey},missingAnswers:checked.missingAnswers,contentHash:checked.contentHash,warnings,unmappedText,sourceHash,requestId,engine:'ai',requiresTeacherReview:true};
+ return {...preview,coverage,payload:{definition:checked.definition,gradingKey:checked.gradingKey},missingAnswers:checked.missingAnswers,contentHash:checked.contentHash,warnings,unmappedText,sourceHash,requestId,engine:'ai',requiresTeacherReview:true};
 }
 export async function previewAiImport({text,definition,gradingKey,requestId=randomUUID(),targetBlockId,fetchImpl=fetch,
  endpoint=process.env.LEARNING_IMPORT_AI_ENDPOINT||'https://ducizone.ddns.net/dispatcher/webhook/phan_phoi_gemini_theo_model'}){
@@ -255,6 +266,7 @@ export async function previewAiImport({text,definition,gradingKey,requestId=rand
   'multi: answer là các id đúng phân cách bằng dấu phẩy, ví dụ A, C; chỉ lấy từ dòng key nguyên văn trong sourceQuote, không tự chọn. answerQuote chép nguyên dòng key. Thiếu key để answer và answerQuote rỗng. Không chuyển nhiều đáp án thành nhiều câu chọn một.',
   'helpText và explanation chỉ chép nguyên văn hướng dẫn/lời giải đã có trong sourceQuote; thiếu để rỗng. Không tự giải bài. Với gapfill hoặc short_answer, acceptedAnswers chỉ lấy từ dòng Đáp án/Answer/Key rõ, các đáp án thay thế phân cách bằng / hoặc | hoặc ;. answerQuote chép nguyên dòng; answer để rỗng. Thiếu key thì acceptedAnswers=[] và explanation rỗng. Giữ câu hỏi theo thứ tự nguồn.',
   'self_reported_score: total chỉ lấy mẫu số được ghi rõ, không đoán. Bỏ hẳn trường total ở các dạng khác. skill không chắc thì chuỗi rỗng. Các trường chuỗi không dùng là chuỗi rỗng; options không dùng là []. Không thêm trường khác.',
+  'Không tạo trường instructions, points hoặc section. Chỉ trả requestId, sourceHash, questions. Không bỏ câu nhiều ô. Với nhiều ô, prompt giữ nguyên cả câu và mọi dấu ___, type gapfill, before và after rỗng. Không gộp bảng đáp án cuối vào sourceQuote. Giữ số câu ở đầu sourceQuote. Đáp án tham khảo cho câu mở dùng survey reflection. Đọc kỹ năng từ tiêu đề nếu có.',
   'DỮ LIỆU NGUỒN:\n'+text
  ].join('\n\n');
  inFlight++;
