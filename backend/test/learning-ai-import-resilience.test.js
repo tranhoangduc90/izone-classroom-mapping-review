@@ -64,7 +64,7 @@ test('thời gian chờ thực gắn đúng ngân sách cho mỗi lần và bài
 });
 
 test('nguồn không có câu hỏi: dừng ngay, hướng dẫn nhập đề',async()=>{
- const text='Tạo 5 câu hỏi về động vật';let calls=0;
+ const text='Động vật';let calls=0;
  await assert.rejects(previewAiImport({text,fetchImpl:async(url,req)=>{calls++;return reply(text,req,{questions:[]});}}),
    e=>e.code==='AI_IMPORT_NO_QUESTIONS'&&e.httpStatus===422&&e.message.includes('dán'));
  assert.equal(calls,1);
@@ -73,4 +73,10 @@ test('đề viết lại đoạn văn không có đáp án duy nhất được n
  const prompt='Activity 7: Paraphrase the paragraph to improve vocabulary.\nThe sun rose.';
  const item=validate([{sourceQuote:prompt,kind:'exercise',type:'short_answer',prompt}]).payload.definition.blocks[0].items[0];
  assert.equal(item.graderType,'none');assert.equal(item.prompt,prompt);
+});
+
+test('từ chối yêu cầu sáng tác trước khi gọi AI',async()=>{
+ for(const text of ['Hãy sáng tác 5 câu hỏi về động vật','Tạo 5 câu hỏi trắc nghiệm','Please generate 10 questions about food']){
+   await assert.rejects(previewAiImport({text,fetchImpl:()=>assert.fail()}),e=>e.code==='AI_IMPORT_NO_QUESTIONS');
+ }
 });

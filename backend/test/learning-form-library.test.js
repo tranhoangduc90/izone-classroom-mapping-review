@@ -191,7 +191,12 @@ test('Kho phiếu: không tự coi phiếu đã dùng là chuẩn; bản chụp 
   const second=await send(next,'1296');
   assert.equal(second.status,'success',JSON.stringify(second.results));
   const getAnswer=async r=>(await db.query('SELECT private_definition FROM learning.form_grading_key WHERE form_version_id=$1',[r.results[0].delivery.formVersionId])).rows[0].private_definition.items[itemId].expectedOptionId;
+  const adopt={title:'Bản lưu cũ',id:snap.id,expectedRevision:q.revision,expectedHash:q.contentHash,operationId:randomUUID()};
+  await assert.rejects(library.copyToPersonal({...adopt,reviewer}));
+  const old=await library.copyToPersonal({...adopt,reviewer:other});
+  assert.equal((await drafts.checkAiReview({id:old.id,kind:'draft',reviewer:other})).required,true);
+  assert.equal(old.gradingKey.items[old.definition.blocks[0].items[0].itemVersionId].expectedOptionId,'A');
   assert.equal(await getAnswer(first),'A');assert.equal(await getAnswer(second),'B');
-  assert.equal((await db.query('SELECT count(*) n FROM learning.ai_import_confirmation')).rows[0].n,'2');
+  assert.equal(Number((await db.query('SELECT count(*) n FROM learning.ai_import_confirmation')).rows[0].n),2);
  }finally{await close();}
 });

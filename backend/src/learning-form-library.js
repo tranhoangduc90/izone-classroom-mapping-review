@@ -152,9 +152,9 @@ export function createLearningFormLibrary({pool,drafts,sharedRevisionCatalog=fal
      return prior.id;
     }
     const source=await get(id,reviewer,database);
-    if(source.sharing_scope!=='izone')throw fail('LIBRARY_SCOPE_INVALID','Chọn một bài đã xuất bản trong Kho chung.',400);
+    if(source.sharing_scope!=='izone'&&!(source.sharing_scope==='personal'&&source.owner_email.toLowerCase()===reviewer.email.toLowerCase()))throw fail('LIBRARY_SCOPE_INVALID','Chọn một bài đã xuất bản trong Kho chung.',400);
     if(Number(source.source_revision)!==expectedRevision||source.content_hash!==expectedHash)
-      throw fail('LIBRARY_SOURCE_STALE','Bài nguồn đã đổi. Hãy đọc lại Kho chung trước khi nhân bản.');
+      throw fail('LIBRARY_SOURCE_STALE','Bài nguồn đã đổi. Hãy mở lại bài trước khi nhân bản.');
     const payload=copyAuthoringPayload(checkedSnapshot(source));payload.definition.title=title;
     const checked=validateAuthoringPayload({...payload,allowIncomplete:true});
     const definition=JSON.stringify(checked.definition),key=JSON.stringify(checked.gradingKey);

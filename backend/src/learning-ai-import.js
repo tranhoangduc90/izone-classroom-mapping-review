@@ -85,9 +85,15 @@ function usageSummary(data){
 }
 export function aiImportAttemptTimeouts(length){return length>6000?[90000,180000]:[45000,90000];}
 export const AI_IMPORT_MAX_CHARACTERS=60000;
+function checkSource(text){
+ const line=text.normalize('NFC').trim();
+ if(!/[\r\n]/u.test(line)&&/^(?:(?:hãy|vui lòng|bạn hãy|please)\s+)?(?:tạo|soạn|sáng tác|viết|generate|create|compose|write)\s+(?:(?:cho (?:tôi|mình)|mới|giúp (?:tôi|mình)|\d+|một|a|an|new|multiple.choice|trắc nghiệm)\s+)*(?:câu hỏi|bài tập|bộ đề|đề thi|questions?\b|quizzes\b|quiz\b|exercises?\b)/iu.test(line))
+   throw fail('AI_IMPORT_NO_QUESTIONS','AI chỉ nhập đề có sẵn. Hãy dán nguyên câu hỏi và phương án hoặc chọn Thêm câu để tự soạn.',422);
+}
 export function validateAiImportResult(raw,{text,requestId,sourceHash,definition,gradingKey,targetBlockId}){
  let data;try{data=schema.parse(raw);}catch{throw fail('AI_IMPORT_INVALID','AI trả cấu trúc chưa hợp lệ; bản nháp chưa thay đổi.',502);}
  if(data.requestId!==requestId||data.sourceHash!==sourceHash||createHash('sha256').update(text).digest('hex')!==sourceHash)throw fail('AI_IMPORT_SOURCE_MISMATCH','Kết quả AI không khớp lần nhập này.',502);
+ checkSource(text);
  if(!data.questions.length)throw fail('AI_IMPORT_NO_QUESTIONS','Chưa tìm thấy câu hỏi có sẵn. Hãy dán nguyên đề hoặc chọn Thêm câu để tự soạn.',422);
  const used=[],rows=[],warnings=[],selections=new Map();
  // Tránh phần đáp án nằm lẫn trong trường công khai, kể cả khi mô hình chép cả đoạn nguồn.
@@ -227,6 +233,7 @@ export function validateAiImportResult(raw,{text,requestId,sourceHash,definition
 export async function previewAiImport({text,definition,gradingKey,requestId=randomUUID(),targetBlockId,fetchImpl=fetch,
  endpoint=process.env.LEARNING_IMPORT_AI_ENDPOINT||'https://ducizone.ddns.net/dispatcher/webhook/phan_phoi_gemini_theo_model'}){
  if(typeof text!=='string'||!text.trim()||text.length>AI_IMPORT_MAX_CHARACTERS)throw fail('AI_IMPORT_TOO_LARGE','Dán từ 1 đến 60.000 ký tự mỗi lần; nội dung dài hơn hãy chia thành các lượt nhỏ.');
+ checkSource(text);
  if(aiImportPaused())throw fail('AI_IMPORT_PAUSED','Tạm dừng tạo bài bằng AI. Giữ đề để đối chiếu.',503);
  if(inFlight>=3)throw fail('AI_IMPORT_BUSY','Đang có nhiều lượt nhập AI; hãy thử lại sau.',429);
  const sourceHash=createHash('sha256').update(text).digest('hex');

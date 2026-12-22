@@ -32,7 +32,7 @@ export async function aiReview(db,source,reviewer,{check=false,confirmedHash}={}
   const result={required:false,hash};
   if(!await enabled(db))return result;
   const current=items(source.public_definition),families=current.map(i=>i.itemFamilyId);
-  const {rows}=await db.query(`SELECT family,initial_shape FROM learning.ai_import_origin
+  const {rows}=await db.query(`SELECT family,initial_shape,request_id FROM learning.ai_import_origin
     WHERE family=ANY($1::uuid[]) OR (draft_id=$2 AND applied_at IS NOT NULL)`,[families,source.source_draft_id||source.id]);
   const original=new Map(rows.map(r=>[r.family,r.initial_shape]));
   const imported=current.filter(q=>original.has(q.itemFamilyId));
@@ -44,7 +44,8 @@ export async function aiReview(db,source,reviewer,{check=false,confirmedHash}={}
     const old=original.get(i.itemFamilyId),next=shape(i,source.private_definition);
     return Object.keys(next).filter(k=>old[k]!==next[k]);
   });
-  const summary={total:changes.length,unchanged:changes.filter(c=>!c.length).length,
+  const summary={requests:[...new Set(rows.map(r=>r.request_id))],families:imported.map(i=>i.itemFamilyId),
+    outsideImport:current.length-imported.length,total:changes.length,unchanged:changes.filter(c=>!c.length).length,
     deleted:rows.filter(r=>!families.includes(r.family)).length};
   for(const name of ['prompt','options','answer','grading'])summary[name]=changes.filter(c=>c.includes(name)).length;
   await db.query('INSERT INTO learning.ai_import_confirmation(actor,content_hash,summary) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[actor,hash,summary]);
