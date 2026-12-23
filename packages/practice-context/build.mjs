@@ -7,10 +7,11 @@ const here=path=>new URL(path,import.meta.url);
 const read=url=>readFileSync(url,'utf8').replaceAll('\r\n','\n');
 const targets=['reading-practice','listening-practice'];
 const outputs=[];
-for(const name of ['entry-context.js','context-contract.js']){
+for(const name of ['entry-context.js','context-contract.js','shared-homework.js']){
  const template=read(here(name+'.in'));
  for(const product of targets){
-  const body=template.replace('@@SOURCE_NOTE@@',sourceNotes(product));
+  const body=template.replace('@@SOURCE_NOTE@@',sourceNotes(product))
+    .replaceAll('@@SKILL@@',product==='reading-practice'?'Reading':'Listening');
   const file=here('../../products/'+product+'/src/'+name);
   outputs.push({product,name,file,body});
  }
