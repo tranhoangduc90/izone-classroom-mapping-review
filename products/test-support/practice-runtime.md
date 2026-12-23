@@ -12,6 +12,8 @@ Chỉ sửa năm nguồn tại backend/src và phần chọn trường lịch s�
 
 ## Kiểm từ gốc kho
 
+- Sau khi cài phụ thuộc theo tệp khóa trong cả hai sản phẩm, chạy `node --test products/test-support/practice-operation-contract.test.mjs`. Kiểm hai lượt đọc trạng thái, sai quyền, biên nhận cũ, hạn phiên và thao tác trùng trên dịch vụ thật với kho dữ liệu giả. Lệnh đọc trạng thái không xác nhận riêng mã thao tác. Không gọi lại lệnh ghi để tìm biên nhận trên máy thật. Khi thiếu đồng thời bằng chứng phiên và lượt hiện tại, giữ kết quả chưa rõ và đối soát ở dịch vụ chủ.
+
 - Chạy node --test backend/test/test-{work-runtime,work-signals,state-runtime,practice-history,practice-student}.test.js products/test-support/practice-runtime.test.mjs trong Bash. Đối chiếu mã băm trong ca kiểm với bản tin cậy của từng dịch vụ. Không thay mốc để làm xanh ca lỗi.
 - Chạy node products/test-support/work-runtime-sync.mjs --export THU_MUC_MOI để tạo gói đối chiếu gồm reading-practice/src và listening-practice/src. Thư mục đích chưa tồn tại. Nếu lỗi giữa chừng bỏ toàn bộ kết quả dở. Chạy với --check THU_MUC_DA_TRICH để so từng byte với hai thư mục nguồn trích riêng từ ảnh đích. Không chạy trên máy đang phục vụ.
 - Khi đổi nguồn phải so từng khác biệt với bản đang dùng, chạy lại cả hai phía, kiểm quyền khi hủy luồng, ghi Docs giả và luồng chuẩn bị từng bài. Chỉ cập nhật mã băm sau khi đối chiếu bản dự kiến phát. Đóng gói từng dịch vụ từ bản đã đối chiếu đầy đủ. Đây không phải bộ dựng dịch vụ. main còn khác server.js, một số tệp gắn ngoài và danh mục bài. Không dựng lại toàn bộ từ main.
