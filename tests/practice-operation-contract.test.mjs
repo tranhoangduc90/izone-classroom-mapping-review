@@ -15,11 +15,13 @@ for (const product of ['reading','listening']) {
  const binding={id:'binding-a',student_ref:'learner-a',class_id:'class-a',
    class_code:'DEMO',assignment_id:'assignment-a',code:CODE,assignment_status:'open'};
  const schema=product+'_practice';
- function fixture({kind='resume',age=0,owner=proof.id,status='running',eligible=true}={}){
+ function fixture({kind='resume',age=0,owner=proof.id,status='running',eligible=true,noProof=false,noLease=false,noAttempt=false}={}){
    const input={operationId,token,attemptId,owner:proof.owner};
    const fingerprint=hash(canonical({kind,attemptId,owner:proof.owner}));
    const state={attempts:[{id:attemptId,no:1,code:CODE,status,usedMs:0,draft:emptyDraft(),
      lease:{id:owner,lastSeen:10000,tokenHash:'never disclose'}}],events:[],sequence:0,firstCompleted:null};
+   if (noLease) delete state.attempts[0].lease;
+   if (noAttempt) state.attempts=[];
    const sql=[];
    const db={release(){},async query(source,params){
      const q=source.replace(/\s+/g,' ').trim();
@@ -38,7 +40,7 @@ for (const product of ['reading','listening']) {
      if(q.startsWith('INSERT INTO '+schema+'.work(')&&q.includes('ON CONFLICT DO NOTHING'))return rows();
      if(q.startsWith('SELECT fingerprint,response FROM '+schema+'.operation WHERE binding_id=$1 AND operation_id=$2')){
        assert.deepEqual(params,[binding.id,operationId]);
-       return rows({fingerprint,response:{lease:proof}});
+       return rows({fingerprint,response:noProof?{}:{lease:proof}});
      }
      assert.fail('Unexpected query: '+q);
    }};
@@ -80,10 +82,19 @@ for (const product of ['reading','listening']) {
    assert.equal(sql.at(-1),'COMMIT');
    assert.equal(sql.filter(q=>q.includes(schema+'.operation ')).length,1);
  });
+ for(const missing of ['noProof','noLease','noAttempt']){
+   test(product+' cannot restore a previous lease with '+missing,async()=>{
+     const {service,input,sql}=fixture({[missing]:true});
+     const result=await service.resume(input);
+     assert.equal(result.lease,undefined);
+     assert.equal(result.attempts.length,missing==='noAttempt'?0:1);
+     assert.equal(sql.at(-1),'COMMIT');
+   });
+ }
  for(const edit of [{attemptId:'another'},{owner:'other-tab'}]){
    test(product+' rejects reused operation with changed '+Object.keys(edit)[0],async()=>{
      const {service,input,sql}=fixture();
-     await assert.rejects(service.resume({...input,...edit}),{code:'OPERATION_CONFLICT'});
+     await assert.rejects(service.resume({...input,...edit}),{code:'OPERATION_CONFLICT',message:'Mã thao tác đã dùng cho nội dung khác.'});
      assert.equal(sql.at(-1),'ROLLBACK');
    });
  }
