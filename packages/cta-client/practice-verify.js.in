@@ -1,0 +1,35 @@
+import {readFileSync} from 'node:fs';
+
+const pageOrigin='https://tranhoangduc90.github.io';
+const confirmationPath='/izone-ai-team-pages/classroom-confirmation/';
+
+// Đọc đúng assignment và submission theo ID đã lấy từ Classroom. Không dùng
+// tên Docs, tài khoản trình duyệt, hoặc kết quả mapping để đoán người nộp.
+export function verifyClassroomCopy(auth,{fetcher=fetch}={}) {
+  return async event=>{
+    const {classroom_course_id:course,coursework_id:work,submission_id:submission,
+      student_id:google,doc_id:document}=event;
+    const access=await auth.getAccessToken();
+    const token=typeof access==='string'?access:access?.token;
+    if(!token) throw new Error('CLASSROOM_SOURCE_UNAVAILABLE');
+    const path='https://classroom.googleapis.com/v1/courses/'+encodeURIComponent(course)+'/courseWork/'+encodeURIComponent(work);
+    async function get(url) {
+      const response=await fetcher(url,{redirect:'error',signal:AbortSignal.timeout(5000),
+        headers:{authorization:'Bearer '+token}});
+      if(!response.ok) throw new Error('CLASSROOM_SOURCE_UNAVAILABLE');
+      return response.json();
+    }
+    const [assignment,copy]=await Promise.all([get(path),get(path+'/studentSubmissions/'+encodeURIComponent(submission))]);
+    const templates=(assignment.materials||[]).filter(item=>item.driveFile?.shareMode==='STUDENT_COPY')
+      .map(item=>item.driveFile.driveFile?.id).filter(Boolean);
+    const attachments=(copy.assignmentSubmission?.attachments||[]).filter(item=>item.driveFile?.id===document);
+    if(assignment.id!==work||assignment.courseId!==course||assignment.state!=='PUBLISHED'||
+      !templates.length||templates.includes(document)||
+      (assignment.assigneeMode==='INDIVIDUAL_STUDENTS'&&!assignment.individualStudentsOptions?.studentIds?.includes(google))||
+      copy.id!==submission||copy.courseId!==course||copy.courseWorkId!==work||copy.userId!==google||
+      attachments.length!==1) throw new Error('CLASSROOM_COPY_NOT_VERIFIED');
+  };
+}
+
+// Gửi khóa xuất bản nội bộ. Dùng bộ lập kế hoạch Docs native để chỉ đổi hyperlink,
+// khóa đúng revision và chỉ công nhận CTA sau khi đọc lại được.
