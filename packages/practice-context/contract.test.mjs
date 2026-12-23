@@ -21,6 +21,10 @@ for(const product of ['reading-practice','listening-practice']){
    for(const other of ['4','6','15'])deny(()=>create(payload(id,other),now),'CONTEXT_OUTSIDE_SCOPE');
    for(const bad of [5,'05','',false])deny(()=>create(payload(id,bad),now),'CONTEXT_INVALID_PAYLOAD');
   }
+  const account=(email,google_subject)=>({email,google_subject,display_name:null,role:'teacher',status:'active',can_access_all_classes:false});
+  const two=subject=>({...payload(),accounts:[account('one@example.org',subject),account('two@example.org',subject)]});
+  assert.equal(create(two(null),now).accounts.length,2);
+  deny(()=>create(two('same'),now),'CONTEXT_DUPLICATE');
   const mixed=payload('1124','5');
   mixed.classes.push(...payload('1131','6').classes);
   deny(()=>create(mixed,now),'CONTEXT_OUTSIDE_SCOPE');
@@ -32,7 +36,9 @@ for(const product of ['reading-practice','listening-practice']){
   const record=create(payload(),now);
   for(const delta of [-5000,-4999,0,119999,120000])assert.deepEqual(parse(record,now+delta),record);
   for(const delta of [-5001,120001])deny(()=>parse(record,now+delta),'CONTEXT_INVALID_TIME');
-  deny(()=>parse({...record,capturedAt:'invalid'},now),'CONTEXT_INVALID_TIME');
+  for(const capturedAt of ['invalid',null,[],record.capturedAt.replace('Z','+00:00')]){
+   deny(()=>parse({...record,capturedAt},now),'CONTEXT_INVALID_TIME');
+  }
   deny(()=>parse({...record,sourceRevision:'0'.repeat(64)},now),'CONTEXT_REVISION_MISMATCH');
   deny(()=>parse({...record,classes:payload('1131').classes},now),'CONTEXT_REVISION_MISMATCH');
  });
@@ -45,9 +51,10 @@ for(const product of ['reading-practice','listening-practice']){
    pool:{query:async(sql,params)=>{assert.deepEqual(params,['doc','lesson']);return {rows};}},
    schema:'practice',lessonFor:x=>x,fail:code=>{throw Object.assign(new Error(code),{code});},
    context:{classes:async()=>classes,student:async(a,r)=>{assert.deepEqual([a,r],['class','ref']);return student;}},
-   resolveCurrentOwner:async()=>current
+   resolveCurrentOwner:current===null?undefined:async()=>current
   }).resolve(input);
   const valid=await resolve([b]);
+  assert.deepEqual(await resolve([b],null),valid);
   assert.equal(valid.entryMode,'homework');
   assert.deepEqual(valid.students,[{id:'ref',name:'Fixture'}]);
   for(const rows of [[],[b,b]])await assert.rejects(resolve(rows),{code:'ENTRY_NOT_VERIFIED'});
