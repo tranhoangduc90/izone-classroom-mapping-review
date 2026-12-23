@@ -59,6 +59,10 @@ test('Hub and legacy worker cannot take each other’s assignments',async t=>{
   [{status:'queued',attempt_count:0}]);
  await db.exec('DROP TABLE portal_delivery.writer_route');
  assert.deepEqual(await tick(),[ids[0]]);
+ const extra='11111111-1111-4111-8111-111111111114';
+ await db.query('INSERT INTO learning.outbox_job(id,job_type,payload) VALUES ($1,$2,$3)',[extra,'other','{}']);
+ const legacy=await claimLearningJobs({pool,workerId:'other-worker'});
+ assert.deepEqual(legacy.map(j=>[j.id,j.attemptCount,j.workerId]),[[extra,1,'other-worker']]);
 });
 test('unscoped calls, job filters and transaction participants remain compatible',async()=>{
  const queries=[];
