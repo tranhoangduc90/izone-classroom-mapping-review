@@ -9,11 +9,12 @@ const jobOutputSchema = z.object({
   status: z.enum(['complete', 'review_required'])
 }).passthrough();
 
-const claimJobsSql = `WITH candidates AS (
+const claimJobsSql = (scoped = false) => `WITH candidates AS (
   SELECT id
   FROM learning.outbox_job
   WHERE status IN ('queued', 'retry_wait', 'processing')
     AND ($4::text[] IS NULL OR job_type = ANY($4::text[]))
+    ${scoped ? 'AND id = ANY($5::uuid[])' : ''}
   AND next_attempt_at <= now()
     AND (status <> 'processing' OR lease_until < now())
     AND (lease_until IS NULL OR lease_until < now())
@@ -113,11 +114,18 @@ export function retryDelayMs(attemptCount) {
   return Math.min(15 * 60_000, 2 ** (safeAttempt - 1) * 5_000);
 }
 
-export async function claimLearningJobs({ pool, workerId, limit = 10, leaseSeconds = 120, jobTypes = null }) {
+export async function claimLearningJobs({ pool, workerId, limit = 10, leaseSeconds = 120, jobTypes = null, claimPolicy = null }) {
   return withTransaction(pool, async client => {
+    // Optional candidate policy holds its route lock through claim + registration.
+    // Existing production callers retain their original unscoped behavior.
+    const jobIds = claimPolicy ? await claimPolicy.select(client) : null;
+    if (jobIds && !jobIds.length) return [];
     const normalizedJobTypes = Array.isArray(jobTypes) && jobTypes.length ? [...new Set(jobTypes)] : null;
-    const result = await client.query(claimJobsSql, [workerId, limit, leaseSeconds, normalizedJobTypes]);
-    return result.rows.map(normalizeJob);
+    const result = await client.query(claimJobsSql(Boolean(claimPolicy)), [workerId, limit, leaseSeconds, normalizedJobTypes,
+      ...(claimPolicy ? [jobIds] : [])]);
+    const jobs = result.rows.map(normalizeJob);
+    if (claimPolicy) await claimPolicy.claimed(client, jobs);
+    return jobs;
   });
 }
 
@@ -156,9 +164,9 @@ export async function processLearningJob({ pool, workerId, job, handler }) {
 }
 
 export async function runLearningJobBatch({
-  pool, workerId, handler, limit = 10, leaseSeconds = 120, jobTypes = null
+  pool, workerId, handler, limit = 10, leaseSeconds = 120, jobTypes = null, claimPolicy = null
 }) {
-  const jobs = await claimLearningJobs({ pool, workerId, limit, leaseSeconds, jobTypes });
+  const jobs = await claimLearningJobs({ pool, workerId, limit, leaseSeconds, jobTypes, claimPolicy });
   const results = [];
   for (const job of jobs) {
     results.push(await processLearningJob({ pool, workerId, job, handler }));
