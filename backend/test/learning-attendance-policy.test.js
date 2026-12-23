@@ -60,3 +60,68 @@ test('Hub and legacy worker cannot take each other’s assignments',async t=>{
  await db.exec('DROP TABLE portal_delivery.writer_route');
  assert.deepEqual(await tick(),[ids[0]]);
 });
+test('unscoped calls, job filters and transaction participants remain compatible',async()=>{
+ const queries=[];
+ const client={release(){},async query(sql,args){
+  if(args)queries.push(args);
+  return {rows:[]};
+ }};
+ const pool={connect:async()=>client};
+ for(const jobTypes of [undefined,[],[type,type],['other',type]]){
+  assert.deepEqual(await claimLearningJobs({pool,workerId:'existing',jobTypes}),[]);
+ }
+ assert.deepEqual(queries,[
+  ['existing',10,120,null],['existing',10,120,null],
+  ['existing',10,120,[type]],['existing',10,120,['other',type]]
+ ]);
+ assert.deepEqual(await runLearningJobBatch({pool,workerId:'batch'}),[]);
+ assert.deepEqual(queries.at(-1),['batch',10,120,null]);
+ const none=async()=>[];
+ assert.deepEqual(await claimLearningJobs({pool,workerId:'scoped',claimPolicy:{select:none}}),[]);
+ assert.equal(queries.length,5);
+});
+test('a supplied ownership policy overrides the legacy filter',async()=>{
+ const calls=[];
+ let finish;
+ const done=new Promise(resolve=>{finish=resolve;});
+ const client={release:finish,async query(sql,args){
+  calls.push(args||sql);
+  return {rows:[]};
+ }};
+ const claimPolicy={select:async db=>{assert.equal(db,client);calls.push('select');return [ids[0]];},
+  claimed:async(db,jobs)=>{assert.equal(db,client);assert.deepEqual(jobs,[]);calls.push('claimed');}};
+ const worker=startLearningAttendanceWorker({pool:{connect:async()=>client},handler:async()=>{},claimPolicy});
+ const timeout=setTimeout(finish,3500);
+ try{await done;await worker.stop();}finally{clearTimeout(timeout);}
+ assert.deepEqual(calls,['BEGIN','select',['learning-attendance-'+process.pid,1,90,[type],[ids[0]]],'claimed','COMMIT']);
+});
+test('no background worker without both dependencies',async()=>{
+ let count=0;
+ const pool={connect:async()=>{count++;throw Error('unexpected');}};
+ for(const options of [{pool},{handler(){}}]){
+  const worker=startLearningAttendanceWorker(options);
+  assert.equal(worker.stop(),undefined);
+ }
+ assert.equal(count,0);
+});
+test('route discovery survives empty results and caches a positive lookup',async()=>{
+ const queries=[];
+ let ticks=0,probes=0,finish;
+ const done=new Promise(resolve=>{finish=resolve;});
+ const client={
+  async query(sql){
+   if(sql.includes('to_regclass')){
+    probes++;
+    return {rows:probes===1?[]:[{route:'portal_delivery.writer_route'}]};
+   }
+   if(sql.includes('SELECT j.id'))queries.push(sql.includes('NOT EXISTS'));
+   return {rows:[]};
+  },
+  release(){if(++ticks===3)finish();}
+ };
+ const worker=startLearningAttendanceWorker({pool:{connect:async()=>client},handler:async()=>{},pollMs:10});
+ const timeout=setTimeout(finish,2500);
+ try{await done;await worker.stop();}finally{clearTimeout(timeout);}
+ assert.equal(probes,2);
+ assert.deepEqual(queries,[false,true,true]);
+});
