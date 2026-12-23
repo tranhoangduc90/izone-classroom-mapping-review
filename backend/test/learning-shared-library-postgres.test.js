@@ -18,12 +18,12 @@ test('Kho chung: sửa bài có điểm, xuất bản và giao phiên bản mớ
       await fixture.pool.query(await readFile(new URL('../ops/learning-migrations/'+name,import.meta.url),'utf8'));
     }
     await fixture.pool.query(`INSERT INTO mapping.reviewer_account VALUES('other56@example.test','active'),('lead67@example.test','active'),
-      ('admin@example.test','active'),('plain@example.test','active');
+      ('admin@example.test','active'),('editor56@example.test','active'),('plain@example.test','active');
       ALTER TABLE mapping.reviewer_account ADD COLUMN role text DEFAULT 'teacher';
       INSERT INTO mapping.erp_class_membership_snapshot SELECT erp_course_class_id,erp_student_contact_id FROM mapping.student_mapping_review;
       INSERT INTO learning.course_content_authority(reviewer_email,course_code,can_self_approve_scored_forms,grant_reference)
       VALUES('teacher@example.test','56',true,'Isolated fixture only'),('other56@example.test','56',true,'Isolated fixture only'),
-      ('lead67@example.test','67',true,'Isolated fixture only');
+      ('editor56@example.test','56',false,'Isolated fixture only'),('lead67@example.test','67',true,'Isolated fixture only');
       INSERT INTO learning.progress_log_admin(reviewer_email,status,grant_reference) VALUES('admin@example.test','active','Isolated fixture only')`);
     const app=express();
     const events=[],demoSourceSecret='tab7-authoring-preview-fixture-secret';
@@ -108,7 +108,7 @@ test('Kho chung: sửa bài có điểm, xuất bản và giao phiên bản mớ
       expectedRevision:revised.revision,expectedHash:revised.contentHash,operationId:randomUUID()}),409);
     assert.equal(stoppedEdit.error,'SHARED_EDIT_UNAVAILABLE');
 
-    for(const [actor,allowed] of [['admin',true],['other56',true],['lead67',false],['plain',false]]){
+    for(const [actor,allowed] of [['admin',false],['editor56',true],['other56',true],['lead67',false],['plain',false]]){
       const {entries:visible}=await checked(api.get('/teacher/form-library?scope=izone').set('x-actor',actor));
       assert.equal(visible[0].canEditShared,allowed);
       if(!allowed)assert.equal((await checked(begin(revised,actor),403)).error,'SHARED_COURSE_ACCESS_DENIED');
@@ -124,32 +124,32 @@ test('Kho chung: sửa bài có điểm, xuất bản và giao phiên bản mớ
     assert.equal(withoutOrigin.results[0].error,'LIBRARY_SOURCE_STALE');
 
     const beginOperation=randomUUID();
-    const [openedA,openedB,other,admin]=await Promise.all([
+    const [openedA,openedB,other,editor]=await Promise.all([
       checked(begin(revised,'teacher',beginOperation),201),checked(begin(revised),201),
-      checked(begin(revised,'other56'),201),checked(begin(revised,'admin'),201),
+      checked(begin(revised,'other56'),201),checked(begin(revised,'editor56'),201),
     ]);
     assert.equal(openedA.draft.id,openedB.draft.id);
     assert.equal((await checked(begin(revised,'teacher',beginOperation),201)).draft.id,openedA.draft.id);
     assert.notEqual(openedA.draft.id,other.draft.id);
     const approve=(draft,actor)=>api.post(`/teacher/form-drafts/${draft.id}/approve`).set('x-actor',actor)
       .send({expectedRevision:draft.revision,expectedHash:draft.contentHash});
-    assert.equal((await checked(approve(admin.draft,'admin'),409)).error,'DRAFT_REVIEW_REQUIRED');
-    await checked(api.post(`/teacher/form-drafts/${admin.draft.id}/request-review`).set('x-actor','admin')
-      .send({expectedRevision:admin.draft.revision}));
-    await checked(approve(admin.draft,'other56'));
+    assert.equal((await checked(approve(editor.draft,'editor56'),409)).error,'DRAFT_REVIEW_REQUIRED');
+    await checked(api.post(`/teacher/form-drafts/${editor.draft.id}/request-review`).set('x-actor','editor56')
+      .send({expectedRevision:editor.draft.revision}));
+    await checked(approve(editor.draft,'other56'));
     await checked(approve(other.draft,'other56'));
-    const changing=await checked(api.put(`/teacher/form-drafts/${admin.draft.id}`).set('x-actor','admin').send({
-      expectedRevision:admin.draft.revision,definition:{...admin.draft.definition,courseCode:'67'},gradingKey:admin.draft.gradingKey}),409);
+    const changing=await checked(api.put(`/teacher/form-drafts/${editor.draft.id}`).set('x-actor','editor56').send({
+      expectedRevision:editor.draft.revision,definition:{...editor.draft.definition,courseCode:'67'},gradingKey:editor.draft.gradingKey}),409);
     assert.equal(changing.error,'SHARED_COURSE_MISMATCH');
     const publishRevision=(draft,actor,operationId)=>api.post(`/teacher/form-drafts/${draft.id}/publish-library`).set('x-actor',actor)
       .send({expectedRevision:draft.revision,operationId});
-    const adminOp=randomUUID(),otherOp=randomUUID();
-    const writes=await Promise.all([publishRevision(admin.draft,'admin',adminOp),publishRevision(other.draft,'other56',otherOp)]);
+    const editorOp=randomUUID(),otherOp=randomUUID();
+    const writes=await Promise.all([publishRevision(editor.draft,'editor56',editorOp),publishRevision(other.draft,'other56',otherOp)]);
     assert.deepEqual(writes.map(result=>result.status).sort(),[201,409]);
     const winning=writes.find(result=>result.status===201).body.publication;
     assert.equal(writes.find(result=>result.status===409).body.error,'LIBRARY_SOURCE_STALE');
-    const adminWon=writes[0].status===201;
-    const replay=(await checked(adminWon?publishRevision(admin.draft,'admin',adminOp):publishRevision(other.draft,'other56',otherOp),201)).publication;
+    const editorWon=writes[0].status===201;
+    const replay=(await checked(editorWon?publishRevision(editor.draft,'editor56',editorOp):publishRevision(other.draft,'other56',otherOp),201)).publication;
     assert.equal(replay.libraryEntryId,winning.libraryEntryId);
     assert.equal(replay.replayed,true);
 
