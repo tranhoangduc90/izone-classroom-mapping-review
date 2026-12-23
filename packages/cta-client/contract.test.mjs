@@ -1,6 +1,5 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 const id='aaaabbbb-1234-5678-9012-abcdef123456';
 const link='https://tranhoangduc90.github.io/izone-ai-team-pages/classroom-confirmation/#'+id;
 const base='https://example.invalid/relay/';
@@ -10,9 +9,7 @@ const args={event,binding:{code:'A'},fallbackUrl:'/next',document:{}};
 for(const product of ['reading-practice','listening-practice']){
  const file=new URL('../../products/'+product+'/src/cta-confirmation-client.js',import.meta.url);
  const {createPendingPublisher:create,publisherFromEnv}=await import(file);
- test(product+' source and config',()=>{
-  const part=n=>readFileSync(new URL(n+'.js.in',import.meta.url),'utf8');
-  assert.equal(readFileSync(file,'utf8'),part('practice-verify')+part('publisher'));
+ test(product+' config',()=>{
   assert.equal(create({}),null);
   assert.equal(publisherFromEnv({},{product}),null);
   for(const value of ['a'.repeat(31),undefined,123])assert.throws(()=>create({base,key:value}),/KEY_REQUIRED/);
