@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtemp, writeFile, rm, readFile, unlink} from 'node:fs/promises';
+import {mkdtemp, copyFile, mkdir, access, writeFile, rm, readFile, unlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -54,4 +54,26 @@ test('Practice release parity and historical route isolation', async t => {
   await assert.rejects(sync('--check',out),/reading-practice.*test-state-runtime.*listening-practice.*test-practice-history/);
   await assert.rejects(sync('--export',out),{code:'EEXIST'});
   assert.equal(await readFile(target,'utf8'),'edited');
+});
+
+test('History schema changes cannot produce a silent fallback or a partial export', async t => {
+  const root = await mkdtemp(join(tmpdir(),'schema-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const src=join(root,'backend/src');
+  const tools=join(root,'products/test-support');
+  await mkdir(src,{recursive:true});
+  await mkdir(tools,{recursive:true});
+  await copyFile(new URL('./work-runtime-sync.mjs',import.meta.url),join(tools,'sync.mjs'));
+  const isolated=await import(pathToFileURL(join(tools,'sync.mjs')));
+  for(const name of Object.keys(pins))
+    await copyFile(new URL('../../backend/src/'+name,import.meta.url),join(src,name));
+  const original=await readFile(join(src,history),'utf8');
+  const marker="const fields=['id',";
+  for(const wrong of [original.replace(marker,"const fields=['no',"),original+marker,
+      original.replace(marker, marker+"'route',")]){
+    await writeFile(join(src,history),wrong);
+    const output=join(root,'release');
+    await assert.rejects(isolated.sync('--export',output),/Review the Listening history projection/);
+    await assert.rejects(access(output),{code:'ENOENT'});
+  }
 });
