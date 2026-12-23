@@ -17,7 +17,8 @@ const name = z.string().min(1).max(500);
 const rows = shape => z.array(z.object(shape).strict()).max(10000);
 const payloadSchema = z.object({
   apiVersion: z.literal(1), productId: z.literal(CONTEXT_PRODUCT),
-  classes: rows({ erp_course_class_id: id, erp_class_name_snapshot: name }),
+  classes: rows({ erp_course_class_id: id, erp_class_name_snapshot: name,
+    erp_course_id: id.nullable().optional() }),
   students: rows({ public_id: z.uuid(), erp_course_class_id: id,
     erp_student_contact_id: id, erp_student_name_snapshot: name,
     status: z.enum(['approved', 'rejected', 'pending_review', 'superseded']) }),
@@ -45,7 +46,9 @@ function checkedPayload(input) {
   unique(p.accounts.filter(row => row.google_subject !== null).map(row => row.google_subject));
   unique(p.access.map(row => `${row.reviewer_email}:${row.erp_course_class_id}`));
   const classes = new Set(p.classes.map(row => row.erp_course_class_id));
-  if (p.classes.some(row => !CONTEXT_CLASS_IDS.includes(row.erp_course_class_id))) throw new ContextError('CONTEXT_OUTSIDE_SCOPE');
+  // Nguồn hiện hành xác nhận K67 bằng course 5; snapshot cũ vẫn giữ giới hạn ID cũ.
+  if (p.classes.some(row => row.erp_course_id != null ? row.erp_course_id !== '5'
+    : !CONTEXT_CLASS_IDS.includes(row.erp_course_class_id))) throw new ContextError('CONTEXT_OUTSIDE_SCOPE');
   const accounts = new Set(p.accounts.map(row => row.email));
   for (const row of [...p.students, ...p.memberships, ...p.access]) {
     if (!classes.has(row.erp_course_class_id)) throw new ContextError('CONTEXT_OUTSIDE_SCOPE');
