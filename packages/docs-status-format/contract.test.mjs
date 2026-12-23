@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { formatDocsStatus } from './format.mjs';
 import { planDocsStatus as reading } from '../../products/reading-practice/src/docs-status-format.js';
+import { planDocsStatus as listening } from '../../products/listening-practice/src/docs-status-format.js';
 
 const label = 'nhấn vào đây';
 const link = 'https://example.invalid/lesson';
@@ -25,12 +26,12 @@ for (const mode of [false,true]) {
     assert.equal(last.textStyle.link.url,link);
     assert.deepEqual(formatDocsStatus(input(rendered),mode),{revisionId:'rev',verified:true,requests:[]});
   });
-  test('Reading adapter forwards display mode, including retry', t => {
+  for (const [name, adapter] of Object.entries({reading, listening})) test(name + ' adapter forwards display mode, including retry', t => {
     const key='IZONE_DOC_STATUS_SINGLE_LINE';
     const before=process.env[key];
     t.after(()=>{if(before===undefined)delete process.env[key];else process.env[key]=before;});
     process.env[key]=mode?'1':'0';
-    for(const previous of ['',text,display])assert.deepEqual(reading(input(previous)),formatDocsStatus(input(previous),mode));
+    for(const previous of ['',text,display])assert.deepEqual(adapter(input(previous)),formatDocsStatus(input(previous),mode));
   });
 }
 test('keep manual content and reject ambiguous updates',()=>{

@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 const here = path => new URL(path, import.meta.url);
-const targets = ['reading-practice'];
+const targets = ['reading-practice', 'listening-practice'];
 const source = readFileSync(here('format.mjs'), 'utf8').replaceAll('\r\n', '\n');
 const digest = createHash('sha256').update(source).digest('hex');
 const output = [
