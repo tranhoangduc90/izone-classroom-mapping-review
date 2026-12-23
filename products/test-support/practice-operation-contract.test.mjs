@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 for (const product of ['reading','listening']) {
- const root='../products/'+product+'-practice/src/';
+ const root='../'+product+'-practice/src/';
  const {CODE,canonical,hash,emptyDraft}=await import(root+'domain.js');
  const services=await import(root+'service.js');
  const create=product==='reading'?services.createReadingService:services.createListeningService;
@@ -16,8 +16,8 @@ for (const product of ['reading','listening']) {
    class_code:'DEMO',assignment_id:'assignment-a',code:CODE,assignment_status:'open'};
  const schema=product+'_practice';
  function fixture({kind='resume',age=0,owner=proof.id,status='running',eligible=true,noProof=false,noLease=false,noAttempt=false}={}){
-   const input={operationId,token,attemptId,owner:proof.owner};
-   const fingerprint=hash(canonical({kind,attemptId,owner:proof.owner}));
+   const input=kind==='submit'?{operationId,token,attemptId,lease:proof,snapshot:emptyDraft(),method:'manual'}:{operationId,token,attemptId,owner:proof.owner};
+   const fingerprint=hash(canonical(kind==='submit'?{kind,method:'manual',snapshot:input.snapshot,attemptId,lease:proof}:{kind,attemptId,owner:proof.owner}));
    const state={attempts:[{id:attemptId,no:1,code:CODE,status,usedMs:0,draft:emptyDraft(),
      lease:{id:owner,lastSeen:10000,tokenHash:'never disclose'}}],events:[],sequence:0,firstCompleted:null};
    if (noLease) delete state.attempts[0].lease;
@@ -81,6 +81,13 @@ for (const product of ['reading','listening']) {
    assert.equal(result.attempts.at(-1).status,status);
    assert.equal(sql.at(-1),'COMMIT');
    assert.equal(sql.filter(q=>q.includes(schema+'.operation ')).length,1);
+ });
+ test(product+' a submitted attempt without returned proof stays closed',async()=>{
+   const {service,input,sql}=fixture({noProof:true,status:'submitted',kind:'submit'});
+   const result=await service.submit(input);
+   assert.equal(result.attempts.at(-1).status,'submitted');
+   assert.equal(result.lease,undefined);
+   assert.equal(sql.at(-1),'COMMIT');
  });
  for(const missing of ['noProof','noLease','noAttempt']){
    test(product+' cannot restore a previous lease with '+missing,async()=>{
