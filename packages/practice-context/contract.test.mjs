@@ -25,6 +25,13 @@ for(const product of ['reading-practice','listening-practice']){
   const two=subject=>({...payload(),accounts:[account('one@example.org',subject),account('two@example.org',subject)]});
   assert.equal(create(two(null),now).accounts.length,2);
   deny(()=>create(two('same'),now),'CONTEXT_DUPLICATE');
+  const member=erp_course_class_id=>({erp_course_class_id,erp_student_contact_id:'7',erp_student_name_snapshot:'Fixture',source_state:'active'});
+  const scoped=key=>({...payload(),memberships:[member(key)]});
+  assert.equal(create(scoped('1124'),now).memberships.length,1);
+  deny(()=>create(scoped('1131'),now),'CONTEXT_OUTSIDE_SCOPE');
+  const access=key=>({...payload(),accounts:[account('t@example.org','id')],access:[{reviewer_email:'t@example.org',erp_course_class_id:key}]});
+  assert.equal(create(access('1124'),now).access.length,1);
+  deny(()=>create(access('1131'),now),'CONTEXT_OUTSIDE_SCOPE');
   const mixed=payload('1124','5');
   mixed.classes.push(...payload('1131','6').classes);
   deny(()=>create(mixed,now),'CONTEXT_OUTSIDE_SCOPE');
