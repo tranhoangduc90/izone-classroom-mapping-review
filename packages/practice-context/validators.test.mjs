@@ -35,6 +35,11 @@ for(const skill of ['reading','listening']){
  test(skill+' accepts its own format regardless of code prefix',t=>run(t,example(listening)));
  test(skill+' rejects other format',t=>run(t,example(!listening),listening?'LISTENING_AUDIO_REQUIRED':'READING_AUDIO_UNEXPECTED'));
  test(skill+' requires boolean true',t=>{const b=example(listening);b.definition.authored='true';run(t,b,'AUTHORED_LESSON_REQUIRED');});
+ for(const bad of [null,{}, {definition:{}},{definition:{authored:true}},{definition:{authored:true,lesson:null}}])
+  test(skill+' requires lesson metadata '+JSON.stringify(bad),t=>run(t,bad,'AUTHORED_LESSON_REQUIRED'));
+ test(skill+' rejects false after full metadata',t=>{
+  const b=example(listening);b.definition.authored=false;run(t,b,'AUTHORED_LESSON_REQUIRED');
+ });
  for(const field of ['audio','audioMs'])test(skill+' validates '+field+' independently',t=>{
   const b=example(listening),d=b.definition;
   if(field==='audio')d.audio=listening?undefined:{};

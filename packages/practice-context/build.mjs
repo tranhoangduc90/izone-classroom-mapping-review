@@ -10,8 +10,10 @@ const outputs=[];
 for(const name of ['entry-context.js','context-contract.js','shared-homework.js','validate-authored.mjs']){
  const template=read(here(name+'.in'));
  for(const product of targets){
+  const skill=product==='reading-practice'?'Reading':'Listening';
   const body=template.replace('@@SOURCE_NOTE@@',sourceNotes(product))
-    .replaceAll('@@SKILL@@',product==='reading-practice'?'Reading':'Listening');
+    .replaceAll('@@SKILL@@',skill)
+    .replace(/^@@(Listening|Reading)@@(.*\n)/gm,(_,profile,line)=>profile===skill?line:'');
   const dir=name==='validate-authored.mjs'?'tools':'src';
   const file=here('../../products/'+product+'/'+dir+'/'+name);
   outputs.push({product,name,file,body});
