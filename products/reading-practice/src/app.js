@@ -22,7 +22,7 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
  });
  app.use(express.json({limit:'512kb'}));
  app.use('/api',rateLimit({windowMs:60000,limit:3000,standardHeaders:'draft-8',legacyHeaders:false}));
- const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res)).catch(next);
+ const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
  const withJournal=value=>{
   if(!journal)return value;
   try{
@@ -85,6 +85,15 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
  }));
  app.get('/api/pre-homework',wrap(async(req,res)=>{
   res.set('Cache-Control','no-store');res.json(await service.preHomeworkState({token:token(req)}));
+ }));
+ app.post('/api/pre-homework/:action',wrap(async(req,res,next)=>{
+  if(req.params.action==='answer'&&!req.body?.op)return next();
+  const action=z.enum(['start','draft','ack','answer']).parse(req.params.action);
+  const input=z.object({version:z.string().min(1).max(80),op:z.uuid(),rev:z.number().int().nonnegative(),
+    item:z.string().regex(/^(v[0-5]|p[0-3])$/).optional(),card:z.number().int().optional(),
+    page:z.string().max(10).optional(),answer:z.string().max(150).optional(),missing:z.enum(['','A','B','C']).optional(),
+    evidence:z.array(z.string().regex(/^[A-D][1-3]$/)).max(10).optional()}).strict().parse(req.body);
+  res.set('Cache-Control','no-store');res.json(await service.preHomeworkAnswer({...input,action,token:token(req)}));
  }));
  app.post('/api/pre-homework/answer',wrap(async(req,res)=>{
   const input=z.object({version:z.string().min(1).max(80),item:z.string().regex(/^[vp][0-5]$/),

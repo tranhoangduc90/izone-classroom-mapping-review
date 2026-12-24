@@ -1,3 +1,4 @@
+import {config14} from './lesson14-pre.js';
 import pg from 'pg';
 import {readFile} from 'node:fs/promises';
 import {readFileSync} from 'node:fs';
@@ -43,12 +44,13 @@ function enabledPreClasses(){
 }
 enabledPreClasses();
 const classes={has:classCode=>enabledPreClasses().includes(classCode)};
+const lesson14=config14(process.env);
 const frozenFood=frozenFoodConfig({
  scopePath:process.env.READING_FROZEN_FOOD_SCOPE_PATH,
  packPath:process.env.READING_FROZEN_FOOD_PACK_PATH
 });
 let preHomework,supportPool,mappingPool;
-if(scopePath||fixedClasses.length||frozenFood) {
+if(scopePath||fixedClasses.length||frozenFood||lesson14) {
  if(!process.env.READING_PRE_HOMEWORK_SUPPORT_DATABASE_URL||!process.env.READING_PRE_HOMEWORK_MAPPING_DATABASE_URL)
   throw new Error('Reading Pre-homework requires scoped database readers');
  supportPool=new pg.Pool({connectionString:process.env.READING_PRE_HOMEWORK_SUPPORT_DATABASE_URL,max:2,connectionTimeoutMillis:2500,statement_timeout:2500,allowExitOnIdle:true});
@@ -60,7 +62,7 @@ if(scopePath||fixedClasses.length||frozenFood) {
  const mappingAuthority=createClassroomMappingAuthority({pool:mappingPool});
  await mappingAuthority.ready();
  await pool.query('SELECT marks FROM reading_practice.pre_homework_progress LIMIT 0');
- preHomework=buildPreHomework({pool,supportPool,mappingAuthority,context,pack,activeClasses:classes,frozenFood,mappingPool,
+ preHomework=buildPreHomework({pool,supportPool,mappingAuthority,context,pack,activeClasses:classes,lesson14,frozenFood,mappingPool,
   report:entry=>console.info(JSON.stringify(entry))});
 }
 const service=createReadingService({pool,context,preHomework,pageBase:c.READING_PAGE_BASE,resolveCurrentOwner:input=>readOwnerSource({url:c.READING_OWNER_SOURCE_URL,key:c.READING_OWNER_SOURCE_KEY},input),verifyBinding,verifyClassroomEntry,journal:journalRuntime?.metadata});
