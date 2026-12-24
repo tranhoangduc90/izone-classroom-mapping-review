@@ -61,16 +61,24 @@ test('exact evidence, missing field and all ten items',()=>{
  }
 });
 test('only the verified class and support subject is gated',async()=>{
- let decision='standard';
+ let decision='standard',marks={},events=[];
  const b={code:code14,class_code:'DEMO',class_id:'1',student_ref:'S',version:'one',assignment_id:'demo'};
- const api=buildPreHomework({pool:{query:async()=>({rows:[]})},supportPool:{query:async()=>({rows:[{decision}]})},
+ const api=buildPreHomework({pool:{query:async()=>({rows:[{marks}]})},report:e=>events.push(e),supportPool:{query:async()=>({rows:decision==='duplicate'?[{decision:'standard'},{decision:'standard'}]:decision?[{decision}]:[]})},
  lesson14:{classes:async()=>new Map([['DEMO','1']]),pack},context:{snapshot:async()=>({
  students:[{public_id:'S',erp_course_class_id:'1',status:'approved',erp_student_contact_id:'2'}],
  memberships:[{erp_course_class_id:'1',erp_student_contact_id:'2',source_state:'active'}]})}});
  for(decision of ['standard','pending'])assert.deepEqual(await api.open(b),{needsSupport:false});
+ for(decision of ['duplicate','other'])await assert.rejects(api.gate(b),{code:'PRE_HOMEWORK_STATUS_UNAVAILABLE'});
+ decision=null;
+ assert.deepEqual(await api.open(b),{needsSupport:false});
+ assert.equal(events.at(-1).decision,'pending');
  decision='needs_support';
  assert.equal((await api.open(b)).needsSupport,true);
- await assert.rejects(api.gate(b),{code:'READING14_PRE_REQUIRED'});
+ await assert.rejects(api.gate(b),e=>e.code==='READING14_PRE_REQUIRED'&&e.message.includes('Buổi 14'));
+ marks={until:1,draft:{page:'p0'},errors:{p0:1},feedback:{p0:'example'},outcome:{v1:'guided'},last:'done'};
+ const v=await api.open(b);
+ for(const k of ['draft','errors','feedback','outcome','last'])assert.deepEqual(v[k],marks[k]);
+ assert.equal(v.expired,true);await api.gate(b);
  for(const diff of [{class_id:'2'},{version:'other'},{student_ref:'X'}])await assert.rejects(api.gate({...b,...diff}));
  await api.gate({...b,class_id:'2',class_code:'OTHER'});
 });
@@ -101,4 +109,33 @@ test('revision and feedback distinguish incomplete, wrong, extra and mixed evide
  for(const a of ['D','AB',''])assert.throws(()=>respond(m,'p1','NOT GIVEN',['A1'],a));
  assert.throws(()=>respond(m,'p1','not given',['A1'],'B'));
  assert.throws(()=>respond(m,'p1','NO',['A1'],'A'));
+});
+test('draft boundaries and answer field states',()=>{
+ const draft=(m,page,props={})=>run(m,{action:'draft',page,card:0,...props});
+ assert.deepEqual(draft(start,'v0').draft,{page:'v0',card:0,answer:'',missing:'',evidence:[]});
+ for(const page of ['unknown','v3','p0'])assert.throws(()=>draft(start,page));
+ let m=respond(start,'v0','A');
+ assert.equal(draft(m,'v0').draft.page,'v0');
+ assert.equal(draft(m,'v1').draft.page,'v1');
+ assert.throws(()=>draft(m,'guide'));
+ for(const k of ids.slice(1,6))m=respond(m,k,'A');
+ m=draft(m,'guide');
+ assert.equal(m.draft.page,'guide');
+ assert.throws(()=>draft(m,'p1'));
+ const fields={answer:'abc',evidence:['B1'],missing:'A'};
+ assert.deepEqual(draft(m,'p0',fields).draft,{page:'p0',card:0,...fields});
+ m=respond(m,'p0','sample',['A1']);
+ const action={action:'answer',item:'p1',answer:'NOT GIVEN',evidence:['A1']};
+ for(const missing of [undefined,'','E'])assert.throws(()=>run(m,{...action,missing}));
+ assert.throws(()=>run(m,{...action,missing:'B',evidence:undefined}));
+ assert.throws(()=>run(m,{...action,answer:undefined}));
+ assert.throws(()=>run(m,{...action,answer:'YES',missing:'A'}));
+ const wrong=run(m,{...action,missing:'A'});
+ assert.equal(wrong.feedback.p1,'Đáp án đúng. Dẫn chứng đúng. Xem lại thông tin còn thiếu. one');
+ assert.deepEqual(wrong.draft,{page:'p1',answer:'NOT GIVEN',evidence:['A1'],missing:'A'});
+ assert.equal(run(m,{...action,missing:'B',evidence:['A2']}).feedback.p1,'Đáp án đúng. Giữ câu đã chọn và tìm thêm. Thông tin thiếu đúng. one');
+ assert.equal(run(m,{...action,answer:'YES'}).feedback.p1,'Xem lại đáp án. Dẫn chứng đúng. one');
+ m=run(m,{...action,missing:'B'});
+ assert.throws(()=>respond(m,'p2','D',['A1']));
+ for(const answer of ['A','B','C'])assert.equal(respond(m,'p2',answer,['A1']).draft.answer,answer);
 });
