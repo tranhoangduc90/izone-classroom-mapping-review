@@ -74,3 +74,31 @@ test('only the verified class and support subject is gated',async()=>{
  for(const diff of [{class_id:'2'},{version:'other'},{student_ref:'X'}])await assert.rejects(api.gate({...b,...diff}));
  await api.gate({...b,class_id:'2',class_code:'OTHER'});
 });
+test('revision and feedback distinguish incomplete, wrong, extra and mixed evidence',()=>{
+ let m=start;
+ assert.equal(state14(pack,{},0).rev,0);
+ assert.equal(state14(pack,m,101).rev,1);
+ assert.throws(()=>run(m,{action:'other',item:'v0',answer:'A'}));
+ for(const a of ['','  ','C','AA'])assert.throws(()=>respond(m,'v0',a));
+ for(const k of ids.slice(0,6))m=respond(m,k,'A');
+ for(const a of ['',' '])assert.throws(()=>respond(m,'p0',a,['A1']));
+ assert.throws(()=>respond(m,'p0','sample',['A1'],'B'));
+ const expected=[
+  [['A2'],'Giữ câu đã chọn và tìm thêm.'],
+  [['B1'],'Chọn lại dẫn chứng.'],
+  [['A1','B1'],'Bỏ bớt dẫn chứng thừa.'],
+  [['A2','B1'],'Thay câu chưa phù hợp.']
+ ];
+ for(const [e,h] of expected){
+  let r=m;
+  for(const suffix of [' one',' two','']){
+   r=respond(r,'p0','sample',e);
+   assert.equal(r.feedback.p0,'Đáp án đúng. '+h+suffix);
+  }
+ }
+ assert.equal(respond(m,'p0','wrong',['A1']).feedback.p0,'Xem lại đáp án. Dẫn chứng đúng. one');
+ m=respond(m,'p0','sample',['A1']);
+ for(const a of ['D','AB',''])assert.throws(()=>respond(m,'p1','NOT GIVEN',['A1'],a));
+ assert.throws(()=>respond(m,'p1','not given',['A1'],'B'));
+ assert.throws(()=>respond(m,'p1','NO',['A1'],'A'));
+});
