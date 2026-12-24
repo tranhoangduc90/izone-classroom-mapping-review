@@ -3,6 +3,13 @@ import {createHash} from 'node:crypto';
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export function createPracticeObservation({pool,context,schema,fail}){
  if(!['reading_practice','listening_practice'].includes(schema))throw Error('STATE_SCHEMA_INVALID');
+ // A Classroom delivery has no roster assignment. Keep its class_id null so
+ // it cannot enter a teacher roster. Recheck ownership on every snapshot.
+ const assignmentJoin=`LEFT JOIN ${schema}.assignment a ON a.id=b.assignment_id AND b.classroom_delivery_id IS NULL
+    LEFT JOIN ${schema}.classroom_delivery d ON d.id=b.classroom_delivery_id AND b.assignment_id IS NULL
+    JOIN ${schema}.content c ON c.id=COALESCE(a.content_id,d.content_id)`;
+ const assignmentFields=`COALESCE(a.id,d.id) AS assignment_id,a.class_id,COALESCE(a.class_code,d.class_name) AS class_code,
+    d.id AS classroom_id,CASE WHEN d.id IS NOT NULL AND b.cta_verified_at IS NOT NULL THEN b.owner_proof->>'name' END AS classroom_name`;
  async function read({scopes,guards}){
   const teachers=scopes.filter(scope=>scope.kind!=='student'),students=scopes.filter(scope=>scope.kind==='student');
   const pairs=[...new Map(teachers.map(scope=>[JSON.stringify([scope.classId,scope.code]),{class_id:scope.classId,code:scope.code}])).values()];
@@ -18,7 +25,7 @@ export function createPracticeObservation({pool,context,schema,fail}){
     student_watched AS (SELECT * FROM jsonb_to_recordset($5::jsonb) AS x(binding_id uuid,attempt_id uuid))
     SELECT b.id,b.student_ref,b.document_id,b.tab_id,b.owner_proof#>>'{homework,documentId}' AS homework_document,
     b.owner_proof#>>'{homework,tabId}' AS homework_tab,b.owner_proof->>'mode' AS owner_mode,
-    a.id AS assignment_id,a.class_id,a.class_code,a.status AS assignment_status,c.code,c.version,c.digest,
+    ${assignmentFields},a.status AS assignment_status,c.code,c.version,c.digest,
     w.updated_at AS saved_at,w.state#>>'{attempts,-1,id}' AS attempt_id,w.state#>>'{attempts,-1,status}' AS attempt_status,
     w.state#>>'{attempts,-1,completedAt}' AS completed_at,
     COALESCE(jsonb_typeof(w.state#>'{attempts,-1,draft,answers}'),'object')<>'object' AS invalid_answers,
@@ -36,14 +43,13 @@ export function createPracticeObservation({pool,context,schema,fail}){
         WHERE EXISTS(SELECT 1 FROM student_watched s WHERE s.binding_id=b.id AND s.attempt_id::text=a->>'id')),
       'docStates',(SELECT COALESCE(jsonb_agg(jsonb_build_object('sequence',j.sequence,'status',j.status)),'[]'::jsonb)
         FROM ${schema}.doc_job j WHERE j.binding_id=b.id)) ELSE NULL END AS student_state
-    FROM ${schema}.binding b JOIN ${schema}.assignment a ON a.id=b.assignment_id
-    JOIN ${schema}.content c ON c.id=a.content_id LEFT JOIN ${schema}.work w ON w.binding_id=b.id
+    FROM ${schema}.binding b ${assignmentJoin} LEFT JOIN ${schema}.work w ON w.binding_id=b.id
     WHERE EXISTS(SELECT 1 FROM watched x WHERE x.class_id=a.class_id AND x.code=c.code) OR b.id=ANY($2::uuid[])
     ORDER BY c.version,b.id`,[JSON.stringify(pairs),ids,teacherIds,studentIds,JSON.stringify(watchedStudents)])
   ]);
   const states=new Map();
   for(const scope of scopes){
-   if(states.has(scope.key))continue;const rows=metadata.rows.filter(row=>row.class_id===scope.classId&&row.code===scope.code);
+   if(states.has(scope.key))continue;const rows=metadata.rows.filter(row=>!row.classroom_id&&row.class_id===scope.classId&&row.code===scope.code);
    const unit=scope.unitId?metadata.rows.find(row=>row.id===scope.unitId):null;
    states.set(scope.key,{rows,unit,unitError:scope.unitId&&!unit?{status:404,code:'RESULT_NOT_FOUND'}:unit&&(unit.class_id!==scope.classId||unit.code!==scope.code)?{status:403,code:'ACCESS_DENIED'}:null});
   }
@@ -80,17 +86,19 @@ export function createPracticeObservation({pool,context,schema,fail}){
  async function studentGuard({token,attemptId}){
   if(typeof token!=='string'||!/^[-\w]{43}$/.test(token))fail('UNAUTHORIZED','Phiên bài làm không còn hợp lệ.',401);
   const sessionHash=createHash('sha256').update(token).digest('hex');
-  const row=(await pool.query(`SELECT s.binding_id,b.student_ref,a.id AS assignment_id,a.class_id,a.class_code,c.code,
+  const row=(await pool.query(`SELECT s.binding_id,b.student_ref,${assignmentFields},c.code,
     jsonb_typeof(w.state->'attempts') AS attempts_type,
     EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(w.state->'attempts')='array' THEN w.state->'attempts' ELSE '[]'::jsonb END) x
       WHERE x->>'id'=$2 AND x->>'status'='submitted') AS result_exists
     FROM ${schema}.student_session s JOIN ${schema}.binding b ON b.id=s.binding_id
-    JOIN ${schema}.assignment a ON a.id=b.assignment_id JOIN ${schema}.content c ON c.id=a.content_id
+    ${assignmentJoin}
     LEFT JOIN ${schema}.work w ON w.binding_id=b.id WHERE s.token_hash=$1 AND s.expires_at>now()`,[sessionHash,attemptId])).rows[0];
   if(!row)fail('UNAUTHORIZED','Phiên bài làm không còn hợp lệ.',401);
   const scope={kind:'student',classId:row.class_id,code:row.code,unitId:row.binding_id,attemptId};scope.key=JSON.stringify(['student',scope.unitId,attemptId]);
   const assertCurrent=session=>{if(session.binding_id!==scope.unitId)fail('UNAUTHORIZED','Phiên bài làm đã đổi.',401);};
-  const verify=async session=>{assertCurrent(session);const member=await context.student(scope.classId,row.student_ref);if(!member)fail('STUDENT_NOT_ELIGIBLE','Hồ sơ học viên chưa có quyền mở bài này.',403);return{member};};
+  const verify=async session=>{assertCurrent(session);const member=row.classroom_id
+    ? (row.classroom_name ? {name:row.classroom_name} : null)
+    : await context.student(scope.classId,row.student_ref);if(!member)fail('STUDENT_NOT_ELIGIBLE','Hồ sơ học viên chưa có quyền mở bài này.',403);return{member};};
   await verify({binding_id:scope.unitId});
   if(row.attempts_type&&row.attempts_type!=='array')fail('STATE_DATA_INVALID','Chưa đọc được trạng thái kết quả.',503);
   if(!row.result_exists)fail('RESULT_NOT_AVAILABLE','Chỉ theo dõi kết quả đã nộp của đúng bài.',404);
@@ -98,7 +106,8 @@ export function createPracticeObservation({pool,context,schema,fail}){
    state(base,verified){
     if(base.unitError)fail(base.unitError.code,'Kết quả không còn thuộc phạm vi được truy cập.',base.unitError.status);
     const unit=base.unit;
-    if(!unit||unit.student_ref!==row.student_ref||unit.assignment_id!==row.assignment_id)fail('ACCESS_DENIED','Bài làm không còn thuộc người học này.',403);
+    if(!unit||unit.student_ref!==row.student_ref||unit.assignment_id!==row.assignment_id||
+       unit.classroom_id!==row.classroom_id||unit.classroom_name!==row.classroom_name)fail('ACCESS_DENIED','Bài làm không còn thuộc người học này.',403);
     const data=unit.student_state,attempt=data?.attempts?.find(value=>value.id===attemptId);
     if(!data?.valid||!Array.isArray(data.events)||data.events.some(event=>!event||!Number.isInteger(event.sequence)))fail('STATE_DATA_INVALID','Chưa đọc được trạng thái kết quả.',503);
     if(!attempt||attempt.status!=='submitted')fail('RESULT_NOT_AVAILABLE','Kết quả đã nộp hiện không còn sẵn sàng.',404);
@@ -109,7 +118,7 @@ export function createPracticeObservation({pool,context,schema,fail}){
      attemptId,attemptNo:attempt.no,resultRevision:attempt.resultRevision,latestAttemptId:unit.attempt_id,latestStatus:unit.attempt_status,
      firstCompleted:data.firstCompleted,events:data.events.filter(event=>event.attempt===attempt.no).map(event=>({...event,docs:syncs?jobs.get(String(event.sequence))||'pending':'not_applicable'})),
      identity:{bindingId:scope.unitId,studentRef:row.student_ref,assignmentId:row.assignment_id,name:verified.member.name,classCode:unit.class_code,
-      entryMode:unit.document_id?'homework':'shared',documentId:documentId||null,documentUrl:documentId?`https://docs.google.com/document/d/${documentId}/edit?tab=${encodeURIComponent(tab)}`:null}};
+      entryMode:unit.classroom_id?'classroom':unit.document_id?'homework':'shared',documentId:documentId||null,documentUrl:documentId?`https://docs.google.com/document/d/${documentId}/edit?tab=${encodeURIComponent(tab)}`:null}};
    }}};
  }
  return{read,guard,studentGuard};
