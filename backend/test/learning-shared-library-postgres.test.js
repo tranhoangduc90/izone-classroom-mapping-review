@@ -279,5 +279,33 @@ test('Kho chung: sửa bài có điểm, xuất bản và giao phiên bản mớ
       WHERE reviewer_email='teacher@example.test' AND course_code='56'`);
     assert.equal((await checked(removePublished(legacyPublished,'teacher'),403)).error,'CATALOG_ADMIN_REQUIRED');
 
+
+    // Kiểm riêng hai người cùng xuất bản phiếu khóa 67, sau các ca lưu trữ.
+    await fixture.pool.query(`INSERT INTO mapping.reviewer_account VALUES('editor67@example.test','active');
+      INSERT INTO learning.course_content_authority(reviewer_email,course_code,can_self_approve_scored_forms,grant_reference)
+      VALUES('editor67@example.test','67',false,'Isolated fixture only')`);
+    const source67=await sameName('lead67','67');
+    await checked(approve(source67,'lead67'));
+    const entry67=(await checked(publishRevision(source67,'lead67',randomUUID()),201)).publication;
+    assert.equal((await checked(begin(entry67,'editor56'),403)).error,'SHARED_COURSE_ACCESS_DENIED');
+    const actors67=['editor67','lead67'];
+    const drafts67=await Promise.all(actors67.map(async actor=>(await checked(begin(entry67,actor),201)).draft));
+    assert.notEqual(drafts67[0].id,drafts67[1].id);
+    for(const draft of drafts67)assert.equal(draft.definition.courseCode,'67');
+    assert.equal((await checked(approve(drafts67[0],'editor67'),409)).error,'DRAFT_REVIEW_REQUIRED');
+    await checked(api.post(`/teacher/form-drafts/${drafts67[0].id}/request-review`).set('x-actor','editor67')
+      .send({expectedRevision:drafts67[0].revision}));
+    for(const draft of drafts67)await checked(approve(draft,'lead67'));
+    const operations67=actors67.map(()=>randomUUID());
+    const send67=i=>publishRevision(drafts67[i],actors67[i],operations67[i]);
+    const race67=await Promise.all([send67(0),send67(1)]);
+    assert.deepEqual(race67.map(r=>r.status).sort(),[201,409]);
+    const winner67=race67.findIndex(r=>r.status===201);
+    assert.equal(race67[1-winner67].body.error,'LIBRARY_SOURCE_STALE');
+    const replay67=(await checked(send67(winner67),201)).publication;
+    assert.equal(replay67.replayed,true);
+    assert.equal(replay67.libraryEntryId,race67[winner67].body.publication.libraryEntryId);
+    assert.deepEqual(await snapshot(writingPublication.formVersionId),assignedBefore);
+
   } finally {await fixture.close();}
 });
