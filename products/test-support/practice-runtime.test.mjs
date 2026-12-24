@@ -10,7 +10,7 @@ import {plan,sync} from './work-runtime-sync.mjs';
 const pins = {
   "test-work-runtime.js": "0236bb25d6175bf11251aeac5e62fdb3721ced50e29949bb998bcaebc689b52a",
   "test-state-runtime.js": "d6423bede29f255dce1f82a724998be1cd20f9cd3787fcd7f093ba4e0042bb55",
-  "test-practice-observation.js": "11db991433d97f7dadeaf07f4f5e2adbd4c59ec6eef17a68953a616574b24cdd",
+  "test-practice-observation.js": "06ec775227873831588da8ad8a7bc1862cba84be5ccd346fabdf1e66da6836b5",
   "test-practice-history.js": "85da1a55ef52419b6b001a68e864d54623da3511261c47c9cd651ddc25025516",
   "test-practice-student-progress.js": "daa9db29ba4813209cc4aa425bb671ceedbed2af101656b8666b8373f6ff352e"
 };
