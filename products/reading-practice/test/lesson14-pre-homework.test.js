@@ -37,12 +37,16 @@ test('repeat, hint, third error, ack',()=>{
   if(i<2)assert.throws(()=>run(m,{action:'ack',item:'v0'}));
  }
  assert.throws(()=>respond(m,'v0','A'));
+ assert.deepEqual(run(m,{action:'ack',item:'v0'}).draft,{page:'v0',answer:'B',evidence:[],missing:''});
  assert.equal(run(m,{action:'ack',item:'v0'}).outcome.v0,'reviewed');
 });
 test('exact evidence, missing field and all ten items',()=>{
  let m=start;
  for(const k of ids.slice(0,6))m=respond(m,k,'A');
  assert.equal(m.outcome.v5,'first');
+ assert.throws(()=>run(m,{action:'answer',item:'p0',evidence:['A1']}));
+ assert.equal(run(start,{action:'answer',item:'v0',answer:'A'}).outcome.v0,'first');
+ assert.equal(respond(start,'v0','B').feedback.v0,'Xem lại đáp án. one');
  for(const e of [[],['A1','A1'],['X']])assert.throws(()=>respond(m,'p0','sample',e));
  m=respond(m,'p0','sample',['A2']);
  assert.equal(m.errors.p0,1);
@@ -54,6 +58,7 @@ test('exact evidence, missing field and all ten items',()=>{
  m=respond(m,'p1','NOT GIVEN',['A1'],'B');
  m=respond(m,'p2','B',['A1']);
  assert.equal(state14(pack,m,500).done,false);
+ assert.equal(respond(m,'p3','NOT GIVEN',['A1']).feedback.p3,'Xem lại đáp án. Dẫn chứng đúng. one');
  for(const e of [['A2'],['B1'],['A1','B1'],['B1','A1','A2']])assert.equal(respond(m,'p3','YES',e).errors.p3,1);
  for(const e of [['A1'],['A1','A2'],['A2','A1']]){
   const v=state14(pack,respond(m,'p3','YES',e),900101);
@@ -64,15 +69,18 @@ test('only the verified class and support subject is gated',async()=>{
  let decision='standard',marks={},events=[];
  const b={code:code14,class_code:'DEMO',class_id:'1',student_ref:'S',version:'one',assignment_id:'demo'};
  const api=buildPreHomework({pool:{query:async()=>({rows:[{marks}]})},report:e=>events.push(e),supportPool:{query:async()=>({rows:decision==='duplicate'?[{decision:'standard'},{decision:'standard'}]:decision?[{decision}]:[]})},
+ frozenFood:{classes:async()=>new Map([['DEMO','1']]),pack:{...pack,vocabulary:[{}],practice:[{}]}},
  lesson14:{classes:async()=>new Map([['DEMO','1']]),pack},context:{snapshot:async()=>({
  students:[{public_id:'S',erp_course_class_id:'1',status:'approved',erp_student_contact_id:'2'}],
  memberships:[{erp_course_class_id:'1',erp_student_contact_id:'2',source_state:'active'}]})}});
  for(decision of ['standard','pending'])assert.deepEqual(await api.open(b),{needsSupport:false});
  for(decision of ['duplicate','other'])await assert.rejects(api.gate(b),{code:'PRE_HOMEWORK_STATUS_UNAVAILABLE'});
+ assert.equal(events.at(-1).reason,'classification');
  decision=null;
  assert.deepEqual(await api.open(b),{needsSupport:false});
  assert.equal(events.at(-1).decision,'pending');
  decision='needs_support';
+ await assert.rejects(api.gate({...b,code:'67-practice-reading_c20_t3_p1_frozen_food'}),{code:'FROZEN_PRE_HOMEWORK_REQUIRED'});
  assert.equal((await api.open(b)).needsSupport,true);
  await assert.rejects(api.gate(b),e=>e.code==='READING14_PRE_REQUIRED'&&e.message.includes('Buổi 14'));
  marks={until:1,draft:{page:'p0'},errors:{p0:1},feedback:{p0:'example'},outcome:{v1:'guided'},last:'done'};
