@@ -1,3 +1,4 @@
+import {code14,state14,save14} from './lesson14-pre.js';
 import {fail,hash} from './domain.js';
 import {FROZEN_FOOD_CODE} from './frozen-food.js';
 
@@ -13,11 +14,12 @@ function evidenceHint(expected,selected) {
   return 'Có câu đã khớp. Hãy thay câu không liên quan bằng dẫn chứng còn thiếu.';
 }
 
-export function buildPreHomework({pool, supportPool, mappingAuthority, context, pack, activeClasses, frozenFood, mappingPool, report}) {
+export function buildPreHomework({pool, supportPool, mappingAuthority, context, pack, activeClasses, lesson14, frozenFood, mappingPool, report}) {
  function log(binding,action,details={}) {
-  if(!report || binding.code!==FROZEN_FOOD_CODE || !frozenFood)return;
+  const active=binding.code===code14?lesson14:binding.code===FROZEN_FOOD_CODE?frozenFood:null;
+  if(!report||!active)return;
   try {
-   report({event:'reading_pre_homework',lesson:binding.code,version:frozenFood.pack?.version,
+   report({event:'reading_pre_homework',lesson:binding.code,version:active.pack?.version,
     delivery:hash(binding.assignment_id||binding.classroom_delivery_id).slice(0,16),
     binding:hash(binding.id).slice(0,16),action,...details});
   } catch { /* Diagnostics must not block a learner. */ }
@@ -56,14 +58,15 @@ export function buildPreHomework({pool, supportPool, mappingAuthority, context, 
  }
  async function readiness(binding,db=pool) {
   let classes, material;
-  if(binding.code===FROZEN_FOOD_CODE && frozenFood) {
-   try {classes=await frozenFood.classes(mappingPool);}catch{unavailable(binding,'scope');}
+  const config=binding.code===code14?lesson14:binding.code===FROZEN_FOOD_CODE?frozenFood:null;
+  if(config) {
+   try {classes=await config.classes(mappingPool);}catch{unavailable(binding,'scope');}
    if(!classes.size)return null;
    if(!binding.classroom_delivery_id && !classes.has(binding.class_code)) {
     if(classes instanceof Map && [...classes.values()].includes(String(binding.class_id)))unavailable(binding,'identity');
     return null;
    }
-   material=frozenFood.pack;
+   material=config.pack;
   } else if(binding.code===DEEP_SEA_CODE && activeClasses?.has(binding.class_code))material=pack;
   else return null;
   const subject=await subjectFor(binding,classes);
@@ -82,6 +85,7 @@ export function buildPreHomework({pool, supportPool, mappingAuthority, context, 
   let saved;
   try{saved=await db.query(progressSql,keys);}catch{unavailable(binding,'progress');}
   const marks=saved.rows[0]?.marks||{};
+  if(binding.code===code14)return {...state14(material,marks,Date.now()),keys,marks,material};
   const done=material.vocabulary.every((_,index)=>marks['v'+index]===true)&&material.practice.every((_,index)=>marks['p'+index]===true);
   return {needsSupport:true,done,keys,marks,material};
  }
@@ -89,6 +93,7 @@ export function buildPreHomework({pool, supportPool, mappingAuthority, context, 
   const view=await readiness(binding,db);
   if(view)log(binding,view.needsSupport&&!view.done?'blocked':'allowed',counts(view));
   if(!view?.needsSupport||view.done)return;
+  if(view.lesson14)fail('READING14_PRE_REQUIRED','Hãy mở lại phần ôn Buổi 14 để tiếp tục. Lượt đang làm vẫn được giữ.',409);
   // Old Pages intercept the Deep Sea code but cannot display the Frozen Food dialog.
   // Give those tabs a recovery message. Current Pages reopen the right pack directly.
   if(binding.code===FROZEN_FOOD_CODE)
@@ -96,6 +101,7 @@ export function buildPreHomework({pool, supportPool, mappingAuthority, context, 
   fail('PRE_HOMEWORK_REQUIRED','Em cần hoàn thành 6/6 câu từ vựng và 4/4 câu bài luyện trước khi bắt đầu lượt mới.',409);
  }
  function counts(view) {
+  if(view?.lesson14)return {completedCount:Object.keys(view.outcome).length,expired:view.expired};
   if(!view.needsSupport)return {};
   const {material,marks}=view;
   return {correctVocabulary:material.vocabulary.filter((_,index)=>marks['v'+index]===true).length,
@@ -114,12 +120,19 @@ export function buildPreHomework({pool, supportPool, mappingAuthority, context, 
  async function open(binding) {
   const view=await readiness(binding);
   if(view?.needsSupport)log(binding,'opened',counts(view));
+  if(view?.lesson14)return state14(view.material,view.marks,Date.now());
   return {...publicState(view),...(view?.needsSupport?{document:view.material.document,glossary:view.material.glossary}:{})};
  }
  async function answer(binding,input) {
   const view=await readiness(binding);
   if(!view?.needsSupport)fail('PRE_HOMEWORK_NOT_AVAILABLE','Hồ sơ này đang dùng luồng thông thường.',403);
   const {material,keys}=view;
+  if(view.lesson14){
+   if(!input.action||!input.op)notReady();
+   const result=await save14(pool,keys,material,input);
+   log(binding,input.action,{...counts(result),item:input.item});return result;
+  }
+  if(input.action)notReady();
   if(input.version!==material.version)fail('PRE_HOMEWORK_VERSION_CHANGED','Bài chuẩn bị đã đổi phiên bản. Hãy mở lại bài.',409);
   const section=input.item[0], index=Number(input.item.slice(1));
   const item=(section==='v'?material.vocabulary:material.practice)[index];

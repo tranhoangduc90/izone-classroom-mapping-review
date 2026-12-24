@@ -1,0 +1,76 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {state14,update14,code14} from '../src/lesson14-pre.js';
+import {buildPreHomework} from '../src/pre-homework.js';
+const ids=['v0','v1','v2','v3','v4','v5','p0','p1','p2','p3'];
+const entries=f=>Object.fromEntries(ids.map(k=>[k,f(k)]));
+const pack={version:'demo',contentVersion:'one',items:entries(k=>({options:k==='p0'?[]:['YES','NO','NOT GIVEN']})),
+ solutions:entries(k=>({answer:({p0:'sample',p1:'NOT GIVEN',p2:'B',p3:'YES'})[k]||'A',missing:k==='p1'?'B':undefined,evidence:[['A1'],['A2','A1']],hints:['one','two'],explanation:'test'})),sentences:{A1:'x',A2:'y',B1:'z'}};
+const run=(m,i,n=100)=>update14(pack,m,{op:'op'+(m.rev||0),rev:m.rev||0,version:'demo',...i},n);
+const start=run({},{action:'start'});
+const respond=(m,item,answer,evidence=[],missing='')=>run(m,{action:'answer',item,answer,evidence,missing});
+test('deadline, stale state, no early answers',()=>{
+ assert.equal(start.until,900100);
+ assert.equal(run(start,{action:'start'},800).until,start.until);
+ assert.equal(state14(pack,start,900099).done,false);
+ assert.equal(state14(pack,start,900100).expired,true);
+ assert.deepEqual(state14(pack,start,100).solved,{});
+ assert.equal(run(start,{action:'answer'},900100),start);
+ for(const i of [{version:'old'},{rev:0},{op:''},{action:'ack',item:'v0'},{action:'draft',page:'guide',card:0}])assert.throws(()=>run(start,i));
+ assert.throws(()=>respond({},'v0','A'));
+ assert.throws(()=>respond(start,'v1','A'));
+ const draft=run(start,{action:'draft',page:'cards',card:5});
+ assert.equal(draft.draft.card,5);
+ for(const card of [-1,6,1.1])assert.throws(()=>run(start,{action:'draft',page:'cards',card}));
+});
+test('repeat, hint, third error, ack',()=>{
+ let m=start;
+ for(const [i,h] of ['one','two',''].entries()){
+  const op='op'+m.rev,rev=m.rev;
+  m=respond(m,'v0','B');
+  assert.equal(m.errors.v0,i+1);
+  assert.ok(m.feedback.v0.endsWith(h));
+  assert.equal(run(m,{rev,op,action:'answer',item:'v0',answer:'B',evidence:[],missing:''}),m);
+  assert.throws(()=>run(m,{op,rev,action:'start'}));
+  const v=state14(pack,m,200);
+  assert.equal(!!v.solved.v0,i===2);assert.equal(v.solved.v1,undefined);assert.equal(v.done,false);
+  if(i<2)assert.throws(()=>run(m,{action:'ack',item:'v0'}));
+ }
+ assert.throws(()=>respond(m,'v0','A'));
+ assert.equal(run(m,{action:'ack',item:'v0'}).outcome.v0,'reviewed');
+});
+test('exact evidence, missing field and all ten items',()=>{
+ let m=start;
+ for(const k of ids.slice(0,6))m=respond(m,k,'A');
+ assert.equal(m.outcome.v5,'first');
+ for(const e of [[],['A1','A1'],['X']])assert.throws(()=>respond(m,'p0','sample',e));
+ m=respond(m,'p0','sample',['A2']);
+ assert.equal(m.errors.p0,1);
+ m=respond(m,'p0',' SAMPLE ',['A1']);
+ assert.equal(m.outcome.p0,'guided');
+ assert.throws(()=>respond(m,'p1','NOT GIVEN',['A1']));
+ assert.throws(()=>respond(m,'p1','YES',['A1'],'B'));
+ assert.equal(respond(m,'p1','NOT GIVEN',['A1'],'C').errors.p1,1);
+ m=respond(m,'p1','NOT GIVEN',['A1'],'B');
+ m=respond(m,'p2','B',['A1']);
+ assert.equal(state14(pack,m,500).done,false);
+ for(const e of [['A2'],['B1'],['A1','B1'],['B1','A1','A2']])assert.equal(respond(m,'p3','YES',e).errors.p3,1);
+ for(const e of [['A1'],['A1','A2'],['A2','A1']]){
+  const v=state14(pack,respond(m,'p3','YES',e),900101);
+  assert.equal(v.done,true);assert.equal(v.expired,false);
+ }
+});
+test('only the verified class and support subject is gated',async()=>{
+ let decision='standard';
+ const b={code:code14,class_code:'DEMO',class_id:'1',student_ref:'S',version:'one',assignment_id:'demo'};
+ const api=buildPreHomework({pool:{query:async()=>({rows:[]})},supportPool:{query:async()=>({rows:[{decision}]})},
+ lesson14:{classes:async()=>new Map([['DEMO','1']]),pack},context:{snapshot:async()=>({
+ students:[{public_id:'S',erp_course_class_id:'1',status:'approved',erp_student_contact_id:'2'}],
+ memberships:[{erp_course_class_id:'1',erp_student_contact_id:'2',source_state:'active'}]})}});
+ for(decision of ['standard','pending'])assert.deepEqual(await api.open(b),{needsSupport:false});
+ decision='needs_support';
+ assert.equal((await api.open(b)).needsSupport,true);
+ await assert.rejects(api.gate(b),{code:'READING14_PRE_REQUIRED'});
+ for(const diff of [{class_id:'2'},{version:'other'},{student_ref:'X'}])await assert.rejects(api.gate({...b,...diff}));
+ await api.gate({...b,class_id:'2',class_code:'OTHER'});
+});
