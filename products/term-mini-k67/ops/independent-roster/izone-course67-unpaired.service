@@ -1,0 +1,13 @@
+[Unit]
+Description=Read verified K67 ERP classes without a Classroom mapping for independent practice
+After=docker.service network-online.target
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/izone-course67-unpaired-20261225
+ExecStart=/usr/bin/python3 -B /opt/izone-course67-unpaired-20261225/refresh.py apply
+TimeoutStartSec=240
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
