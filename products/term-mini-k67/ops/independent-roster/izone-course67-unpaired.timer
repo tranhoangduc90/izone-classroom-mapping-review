@@ -1,0 +1,8 @@
+[Unit]
+Description=Update independent K67 practice from the current ERP catalog
+[Timer]
+OnCalendar=*-*-* *:07,37:00 UTC
+Persistent=true
+AccuracySec=15s
+[Install]
+WantedBy=timers.target
