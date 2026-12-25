@@ -1,5 +1,7 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, realpathSync, lstatSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+
+import { join } from 'node:path';
 
 const here = path => new URL(path, import.meta.url);
 const targets = ['reading-practice', 'listening-practice'];
@@ -14,13 +16,36 @@ const output = [
   '}', '',
 ].join('\n');
 
-const mode = process.argv[2] ?? '--check';
-if (!['--check', '--write'].includes(mode)) throw Error('Expected --check or --write');
-for (const product of targets) {
-  const file = here('../../products/' + product + '/src/docs-status-format.js');
-  if (mode === '--write') writeFileSync(file, output);
-  if (readFileSync(file, 'utf8').replaceAll('\r\n', '\n') !== output) {
-    throw Error('Stale Docs formatter for ' + product + '. Run node packages/docs-status-format/build.mjs --write');
+const [mode = '--check', root, expected, ...extra] = process.argv.slice(2);
+const homework = mode === '--check-homework' || mode === '--write-homework';
+const hash = text => createHash('sha256').update(text).digest('hex');
+if (homework) {
+  const write = mode === '--write-homework';
+  if (!root?.trim() || extra.length || (write ? !/^[a-f0-9]{64}$/.test(expected ?? '') : expected !== undefined))
+    throw Error('Expected --check-homework ROOT or --write-homework ROOT PREVIOUS_SHA256');
+  const dir = realpathSync(root);
+  const file = join(dir, 'backend', 'src', 'reading-listening67', 'docs-status-format.js');
+  if (realpathSync(file) !== file || !lstatSync(file).isFile() || lstatSync(file).nlink !== 1)
+    throw Error('Expected a regular Homework formatter within the selected checkout');
+  const prior = readFileSync(file);
+  if (write && hash(prior) !== expected) throw Error('Homework formatter changed since review');
+  if (write && prior.toString('utf8') !== output) {
+    if (!prior.equals(readFileSync(file))) throw Error('Homework formatter changed before write');
+    writeFileSync(file, output);
   }
-  console.log(product, digest);
+  const actual = readFileSync(file);
+  if (actual.toString('utf8').replaceAll('\r\n', '\n') !== output)
+    throw Error('Stale Reading/Listening Homework formatter: ' + hash(actual));
+  console.log('reading-homework listening-homework', digest, hash(actual));
+} else {
+  if (root !== undefined) throw Error('Unexpected argument for Practice formatter');
+  if (!['--check', '--write'].includes(mode)) throw Error('Expected --check or --write');
+  for (const product of targets) {
+    const file = here('../../products/' + product + '/src/docs-status-format.js');
+    if (mode === '--write') writeFileSync(file, output);
+    if (readFileSync(file, 'utf8').replaceAll('\r\n', '\n') !== output) {
+      throw Error('Stale Docs formatter for ' + product + '. Run node packages/docs-status-format/build.mjs --write');
+    }
+    console.log(product, digest);
+  }
 }
