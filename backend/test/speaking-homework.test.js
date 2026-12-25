@@ -1255,3 +1255,23 @@ test('legacy Doctor list preserves previous grants and only overrides the exact 
     await db.close();
   }
 });
+
+test('Mở lại kết quả hai lần chỉ cần quyền đọc và vẫn kiểm đúng học viên', async () => {
+  const f = await fixture();
+  try {
+    const first = await f.service.open({accessToken, studentRef});
+    const other = await f.service.open({accessToken:secondToken, studentRef:secondStudentRef});
+    await f.db.exec('BEGIN READ ONLY');
+    try {
+      for (let i=0;i<2;i++){
+        assert.deepEqual(await f.service.open({accessToken, studentRef}), first);
+        assert.deepEqual(await f.service.open({accessToken:secondToken, studentRef:secondStudentRef}), other);
+      }
+      await assert.rejects(f.service.open({accessToken, studentRef:secondStudentRef}));
+    } finally {
+      await f.db.exec('ROLLBACK');
+    }
+  } finally {
+    await f.db.close();
+  }
+});
