@@ -1,3 +1,4 @@
+import {verifyPracticeAccount} from './practice-account.js';
 import { SHORT, targeted, lessonForAttempt, scopedDefinition, materialFor, resultFields, freezeRoute } from './listening-routes.js';
 import {CODE,TOTAL_MS,ListeningError,fail,hash,secret,uuid,emptyDraft,validateContent,grade,statusMessage,
  issueLease,checkpoint,recoverCheckpoint,publicAttempt,checkLease,canonical,LISTENING_ANNOTATION_LIMIT} from './domain.js';
@@ -17,7 +18,7 @@ export async function transaction(pool,fn){
  catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }
 const initialState=()=>({attempts:[],events:[],firstCompleted:null,sequence:0});
-export function createListeningService({pool,context,preHomework,clock=Date.now,pageBase,resolveCurrentOwner,journal=null,verifyClassroomEntry,verifyBinding=async()=>fail('OWNER_PROOF_REQUIRED','Chưa cấu hình đối chiếu chủ bản Docs.',503)}){
+export function createListeningService({pool,context,preHomework,clock=Date.now,pageBase,resolveCurrentOwner,verifyAccount=verifyPracticeAccount,journal=null,verifyClassroomEntry,verifyBinding=async()=>fail('OWNER_PROOF_REQUIRED','Chưa cấu hình đối chiếu chủ bản Docs.',503)}){
  const observedTransaction=createJournalTransaction({pool,transaction,journal,clock});
  const enrolled=context.practice??context;
  const entryContext=createEntryContext({pool,context:enrolled,schema:'listening_practice',fail,lessonFor,resolveCurrentOwner});
@@ -168,10 +169,11 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
   return{assignmentCode:b.code,lesson:lessonFor(b.code),classCode:b.class_code,bindingId:b.id,documentId:b.document_id,selectedStudentRef:b.student_ref,status:b.assignment_status,
    students:students.map(s=>({id:s.studentRef,name:s.name})),ready:Boolean(b.cta_verified_at)};
  }
- async function login({entryToken,studentRef,classCode}){
+ async function login({entryToken,studentRef,classCode,token:ticket}){
   const b=await binding(pool,{entryToken});
   if(b.student_ref!==studentRef||b.class_code!==classCode)fail('IDENTITY_MISMATCH','Tên được chọn không phải chủ bản Homework này.',403);
   if(!b.cta_verified_at)fail('ASSIGNMENT_NOT_READY','Link bài chưa được kiểm trong Google Docs.');
+  await verifyAccount({ticket,code:b.code,classRef:b.class_code,classId:b.class_id,studentRef},fail);
   const token=secret();await pool.query('INSERT INTO listening_practice.student_session(token_hash,binding_id,expires_at) VALUES($1,$2,$3)',[hash(token),b.id,new Date(clock()+30*86400000).toISOString()]);
   const state=(await pool.query('SELECT state FROM listening_practice.work WHERE binding_id=$1',[b.id])).rows[0]?.state||initialState();
   return{token,...await view(pool,b,state)};
@@ -289,13 +291,14 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
    return{bindingId:bound.id,assignmentId:assignment.id,entryUrl:url.href};
   });
  }
- async function sharedLogin({code,classId,studentRef,documentId}){
+ async function sharedLogin({code,classId,studentRef,documentId,ticket}){
   if(documentId){const expected=await entryContext.resolve({documentId,code});
    if(expected.entryMode!=='shared'||expected.classId!==classId||expected.selectedStudentRef!==studentRef)
     fail('ENTRY_OWNER_MISMATCH','Người hoặc lớp được chọn khác chủ link cá nhân.',403);
   }
   const selected=(await enrolled.classes()).find(c=>c.id===classId);
   if(!selected||!await enrolled.student(classId,studentRef))fail('STUDENT_NOT_ELIGIBLE','Học viên không thuộc danh sách hợp lệ của lớp đã chọn.',403);
+  await verifyAccount({ticket,code,classRef:selected.classCode,classId,studentRef},fail);
   return transaction(pool,async db=>{
    const content=await sharedContent(db,code,{lock:true});
    // Link chung của bài cũ dùng lại đúng bản Homework đã có, không tạo bài/nháp khác.

@@ -157,7 +157,10 @@ test('Frozen Food HTTP with SQL preserves progress, blocks early starts and keep
    if(unavailable)throw Error('fixture offline');
    return {rows:[{decision:'needs_support'}]};
   }}});
- const service=createReadingService({pool,context,clock:f.clock,pageBase:'https://example.test/reading-practice/',preHomework});
+ const service=createReadingService({pool,context,
+  // This fixture has no live Google account. The production verifier is tested independently.
+  verifyAccount:async scope=>{if(!scope.code||!scope.studentRef||!scope.classId||!scope.classRef)throw Error('INCOMPLETE_ACCOUNT_SCOPE');},
+  clock:f.clock,pageBase:'https://example.test/reading-practice/',preHomework});
  const app=createApp({pool,service,origins:['https://example.test']});
  const auth=r=>r.set('Authorization','Bearer '+token);
  const post=(action,body)=>auth(request(app).post('/api/'+action)).send(body);
