@@ -12,7 +12,10 @@ export async function fixture({poolFactory=localPool,journal=null}={}){
  const pool=await poolFactory();let now=Date.now(),eligible=true,teacherAllowed=true;
  const studentRef=uuid(),entryToken=secret(),documentId='fixture_document_1234567890';
  const member={studentRef,name:'Học viên kiểm thử'},context={student:async(c,id)=>eligible&&c==='1124'&&id===studentRef?member:undefined,roster:async()=>eligible?[member]:[],teacher:async(c,email,subject)=>teacherAllowed&&c==='1124'&&email==='teacher@example.test'&&subject==='google-fixture'};
- const service=createListeningService({pool,context,clock:()=>now,pageBase:'https://example.test/listening-practice/',journal,verifyBinding:async input=>({fixtureOnly:true,documentId:input.documentId,studentRef:input.studentRef})});
+ const service=createListeningService({pool,context,
+  // This fixture has no live Google account. The production verifier is tested independently.
+  verifyAccount:async scope=>{if(!scope.code||!scope.studentRef||!scope.classId||!scope.classRef)throw Error('INCOMPLETE_ACCOUNT_SCOPE');},
+  clock:()=>now,pageBase:'https://example.test/listening-practice/',journal,verifyBinding:async input=>({fixtureOnly:true,documentId:input.documentId,studentRef:input.studentRef})});
  const content=fixtureContent();await service.seedContent(content);
  const registration={classId:'1124',classCode:'FIXTURE 67',studentRef,documentId,tabId:'t.0',contentVersion:content.version,entryToken};
  const registered=await service.register(registration);

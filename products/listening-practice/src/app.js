@@ -21,7 +21,7 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   const origin=req.headers.origin;
   if(origin&&!origins.includes(origin))return res.status(403).json({error:{code:'ORIGIN_DENIED',message:'Trang gọi API không được phép.'}});
   if(origin){res.set('Access-Control-Allow-Origin',origin);res.set('Vary','Origin');res.set('Access-Control-Allow-Credentials','true');}
-  res.set('Access-Control-Allow-Headers','Content-Type, Authorization, X-Izone-Audio-Transport, X-Izone-Document, X-Izone-Assignment, X-Listening-Admin, X-Izone-Csrf');res.set('Access-Control-Allow-Methods','GET, POST, OPTIONS');
+  res.set('Access-Control-Allow-Headers','Content-Type, Authorization, X-Izone-Audio-Transport, X-Izone-Document, X-Izone-Assignment, X-Listening-Admin, X-Izone-Csrf, X-Izone-Practice-Account');res.set('Access-Control-Allow-Methods','GET, POST, OPTIONS');
   if(req.method==='OPTIONS')return res.sendStatus(204);next();
  });
  app.use(express.json({limit:'512kb'}));
@@ -83,7 +83,7 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
  }));
  app.post('/api/shared-login',wrap(async(req,res)=>{
   const input=z.object({code:z.string().min(1).max(100),classId:z.string().regex(/^-?\d{1,19}$/),studentRef:z.uuid()}).strict().parse(req.body);
-  res.set('Cache-Control','no-store');res.json(withJournal(await service.sharedLogin({...input,code:lessonFor(input.code).code,...(req.headers['x-izone-document']?{documentId:z.string().regex(/^[\w-]{20,150}$/).parse(req.headers['x-izone-document'])}:{})})));
+  res.set('Cache-Control','no-store');res.json(withJournal(await service.sharedLogin({...input,ticket:req.headers['x-izone-practice-account'],code:lessonFor(input.code).code,...(req.headers['x-izone-document']?{documentId:z.string().regex(/^[\w-]{20,150}$/).parse(req.headers['x-izone-document'])}:{})})));
  }));
  const documentContext=req=>({documentId:z.string().regex(/^[\w-]{20,150}$/).parse(req.headers['x-izone-document']),code:z.string().min(1).max(100).parse(req.headers['x-izone-assignment'])});
  app.get('/api/entry-context',wrap(async(req,res)=>{
@@ -137,7 +137,7 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
  }));
  for(const action of Object.keys(schemas))app.post(`/api/${action}`,wrap(async(req,res)=>{
   const input=schemas[action].parse(req.body);res.set('Cache-Control','no-store');
-  const value=await service[action]({...input,token:token(req)});
+  const value=await service[action]({...input,token:action==='login'?req.headers['x-izone-practice-account']:token(req)});
   res.json(['login','begin','resume','reset'].includes(action)?withJournal(value):value);
  }));
  app.get('/api/state',wrap(async(req,res)=>{res.set('Cache-Control','no-store');res.json(withJournal(await service.read({token:token(req)})));}));
