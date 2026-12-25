@@ -1,3 +1,4 @@
+import {speakingWebRooms} from './speaking-course67.js';
 import { createHash } from 'node:crypto';
 import { SpeakingHomeworkError } from './speaking-homework.js';
 import { createSpeakingClassroomErp } from './speaking-classroom-erp.js';
@@ -30,10 +31,11 @@ export function createIndependentSource({ pool, independentBase='', workerSecret
       WHERE s.course_key='67' AND s.active ORDER BY s.class_code`);
     return rows;
   }
-  async function context({ assignmentCode, classCode, studentRef }) {
+  async function context({ assignmentCode, classCode, studentRef, webEntry=false }) {
     let t = await template(assignmentCode);
     // Mẫu đã được kiểm ở trên; dùng lại trong yêu cầu này, không giữ quyền sang yêu cầu sau.
-    const all = await classes();
+    const web=webEntry?await speakingWebRooms(pool):null;
+    const all = web?web.classes:await classes();
     const { rows:exercises } = await pool.query(`SELECT id,title,exercise_url
       FROM speaking_homework.doctor_exercise WHERE active AND course_key='67' ORDER BY id`);
     if (!classCode) return { template:t, classes:all, exercises };
@@ -54,7 +56,7 @@ export function createIndependentSource({ pool, independentBase='', workerSecret
         delete value.digest;t={...value,assignmentStatus:assigned[0].status||'open',digest:createHash('sha256').update(JSON.stringify(value)).digest('hex')};
       }
     }
-    const { rows:students } = await pool.query(`SELECT m.public_id AS student_ref,
+    const { rows:students } = web?{rows:web.students(scope.class_id)}:await pool.query(`SELECT m.public_id AS student_ref,
       m.erp_student_name_snapshot AS name,m.classroom_user_id AS google_user_id
       FROM mapping.student_mapping_review m WHERE m.erp_course_class_id=$1 AND ${active}
       ORDER BY m.erp_student_name_snapshot,m.public_id`,[scope.class_id]);
