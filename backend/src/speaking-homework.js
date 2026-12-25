@@ -278,7 +278,11 @@ export function createSpeakingHomeworkService({ pool, accessSecret = '', nativeD
 
   async function open({ accessToken, studentRef }) {
     const grant = await resolveGrant(accessToken, studentRef);
-    const submission = await ensureSubmission(grant.grant_id);
+    // Khi xem lại, giữ nguyên dòng bài nộp và không kích hoạt lịch sử UPDATE.
+    const existing = await pool.query(
+      'SELECT id, status, submitted_at FROM speaking_homework.submission WHERE access_grant_id = $1',
+      [grant.grant_id]);
+    const submission = existing.rows[0] ?? await ensureSubmission(grant.grant_id);
     const links = await latestLinks(submission.id);
     const receipt = await pool.query(`SELECT id, created_at FROM speaking_homework.receipt WHERE submission_id = $1`, [submission.id]);
     const parts = await pool.query(`SELECT part_key, display_title, practice_url, min_questions
