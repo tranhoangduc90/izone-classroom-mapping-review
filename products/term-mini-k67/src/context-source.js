@@ -140,6 +140,12 @@ export function createContextSourceApp({ pool, secret, log = row => console.info
     return { ...payload, capturedAt: new Date().toISOString(),
       sourceRevision: crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex') };
   });
+  route('/v1/practice/rooms', 'PRACTICE_ROSTER_UNAVAILABLE', async trace => {
+    trace.stage('query');
+    const { rows } = await pool.query('SELECT * FROM k67_context_api_v1.practice_members ORDER BY "classCode",name,"studentRef"');
+    trace.stage('encode');
+    return { apiVersion: 1, capturedAt: new Date().toISOString(), members: rows };
+  });
   route('/v1/snapshot', 'CONTEXT_SOURCE_UNAVAILABLE', trace => readContextSnapshot(pool, trace));
   return app;
 }

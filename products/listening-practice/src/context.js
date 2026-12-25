@@ -1,3 +1,4 @@
+import {practiceContext} from './practice-context.js';
 import {hash,fail} from './domain.js';
 import {parseContextSnapshot} from './context-contract.js';
 
@@ -43,5 +44,5 @@ export function createContext({url,key,fetcher=fetch,clock=Date.now}){
   for(const row of s.classes){if((await roster(row.erp_course_class_id)).length)result.push({id:row.erp_course_class_id,classCode:row.erp_class_name_snapshot});}
   return result.sort((a,b)=>a.classCode.localeCompare(b.classCode,'vi'));
  }
- return{snapshot,roster,student,teacher,classes};
+ return{snapshot,roster,student,teacher,classes,practice:practiceContext({url,key,fetcher,clock,fail})};
 }

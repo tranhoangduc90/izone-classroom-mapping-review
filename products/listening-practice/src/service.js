@@ -19,7 +19,8 @@ export async function transaction(pool,fn){
 const initialState=()=>({attempts:[],events:[],firstCompleted:null,sequence:0});
 export function createListeningService({pool,context,preHomework,clock=Date.now,pageBase,resolveCurrentOwner,journal=null,verifyClassroomEntry,verifyBinding=async()=>fail('OWNER_PROOF_REQUIRED','Chưa cấu hình đối chiếu chủ bản Docs.',503)}){
  const observedTransaction=createJournalTransaction({pool,transaction,journal,clock});
- const entryContext=createEntryContext({pool,context,schema:'listening_practice',fail,lessonFor,resolveCurrentOwner});
+ const enrolled=context.practice??context;
+ const entryContext=createEntryContext({pool,context:enrolled,schema:'listening_practice',fail,lessonFor,resolveCurrentOwner});
  async function guardEntry({documentId,code,token,entryToken}){
   const b=await binding(pool,{token,entryToken});
   if(b.classroom_delivery_id){
@@ -48,7 +49,7 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
   if(rows.length!==1)fail('UNAUTHORIZED','Link hoặc phiên bài Reading không còn hợp lệ.',401);
   const b=rows[0];
   b.member=b.classroom_delivery_id?(b.cta_verified_at&&b.owner_proof?.name?{name:b.owner_proof.name}:undefined):
-   await context.student(b.class_id,b.student_ref);
+   await (history?context:enrolled).student(b.class_id,b.student_ref);
   if(!b.member&&!history)fail('STUDENT_NOT_ELIGIBLE','Hồ sơ học viên chưa có quyền mở bài này.',403);
   b.member??={name:'Học viên không còn trong danh sách đang học'};
   return b;
@@ -131,7 +132,7 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
   if(!row)fail('CONTENT_VERSION_CONFLICT','Nội dung đổi phải dùng version mới.');return{id:row.id,digest};
  }
  async function register(input){
-  if(!await context.student(input.classId,input.studentRef))fail('STUDENT_NOT_ELIGIBLE','UUID không thuộc hồ sơ đang học của lớp.',403);
+  if(!await enrolled.student(input.classId,input.studentRef))fail('STUDENT_NOT_ELIGIBLE','UUID không thuộc hồ sơ đang học của lớp.',403);
   const proof=await verifyBinding(input);
   return observedTransaction(async(db,record)=>{
    await lockPracticeDocument(db,input.documentId);
@@ -163,7 +164,7 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
  }
  async function open({entryToken}){
   const b=await binding(pool,{entryToken});
-  const students=await context.roster(b.class_id);
+  const students=await enrolled.roster(b.class_id);
   return{assignmentCode:b.code,lesson:lessonFor(b.code),classCode:b.class_code,bindingId:b.id,documentId:b.document_id,selectedStudentRef:b.student_ref,status:b.assignment_status,
    students:students.map(s=>({id:s.studentRef,name:s.name})),ready:Boolean(b.cta_verified_at)};
  }
@@ -236,19 +237,19 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
  }
  async function lessonCatalog({code}){
   const content=await sharedContent(pool,code);
-  return{lesson:lessonFor(code),version:content.version,classes:await context.classes()};
+  return{lesson:lessonFor(code),version:content.version,classes:await enrolled.classes()};
  }
  async function lessonRoster({code,classId}){
   await sharedContent(pool,code);
-  const selected=(await context.classes()).find(c=>c.id===classId);
+  const selected=(await enrolled.classes()).find(c=>c.id===classId);
   if(!selected)fail('CLASS_NOT_ELIGIBLE','Lớp chưa có danh sách học viên hợp lệ.',403);
-  return{...selected,students:(await context.roster(classId)).map(s=>({id:s.studentRef,name:s.name}))};
+  return{...selected,students:(await enrolled.roster(classId)).map(s=>({id:s.studentRef,name:s.name}))};
  }
  // Giữ cùng binding của link chung dù học viên đã làm trước khi giao Homework.
  // Chỉ gắn đích Classroom đã đối chiếu; không đổi document_id sang chế độ link cá nhân.
  async function registerSharedHomework(input){
-  const selected=(await context.classes()).find(c=>c.id===input.classId&&c.classCode===input.classCode);
-  if(!selected||!await context.student(input.classId,input.studentRef))fail('STUDENT_NOT_ELIGIBLE','Học viên không thuộc lớp đã đối chiếu.',403);
+  const selected=(await enrolled.classes()).find(c=>c.id===input.classId&&c.classCode===input.classCode);
+  if(!selected||!await enrolled.student(input.classId,input.studentRef))fail('STUDENT_NOT_ELIGIBLE','Học viên không thuộc lớp đã đối chiếu.',403);
   const proof=await verifyBinding(input);
   return observedTransaction(async(db,record)=>{
    await lockPracticeDocument(db,input.documentId);
@@ -293,8 +294,8 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
    if(expected.entryMode!=='shared'||expected.classId!==classId||expected.selectedStudentRef!==studentRef)
     fail('ENTRY_OWNER_MISMATCH','Người hoặc lớp được chọn khác chủ link cá nhân.',403);
   }
-  const selected=(await context.classes()).find(c=>c.id===classId);
-  if(!selected||!await context.student(classId,studentRef))fail('STUDENT_NOT_ELIGIBLE','Học viên không thuộc danh sách hợp lệ của lớp đã chọn.',403);
+  const selected=(await enrolled.classes()).find(c=>c.id===classId);
+  if(!selected||!await enrolled.student(classId,studentRef))fail('STUDENT_NOT_ELIGIBLE','Học viên không thuộc danh sách hợp lệ của lớp đã chọn.',403);
   return transaction(pool,async db=>{
    const content=await sharedContent(db,code,{lock:true});
    // Link chung của bài cũ dùng lại đúng bản Homework đã có, không tạo bài/nháp khác.
