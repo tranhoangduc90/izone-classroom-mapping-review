@@ -1,3 +1,4 @@
+import {samePrefix} from './speaking-handoff.js';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { requireSpeakingOwner } from './speaking-selected-identity.js';
 import { withTransaction } from './db.js';
@@ -166,6 +167,7 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
       && l.kind===kind && l.share_url===share.url && l.exercise_id===exerciseId
       && (kind==='main'?l.part===part:slot===null?l.slot>=3:l.slot===slot));
     if(!previous)fail('CHECK_REVISION_CHANGED','Phần bài đã có link mới. Hãy mở lại bài trước khi kiểm tra.');
+    if(previous.check_code==='SHARE_CONTINUATION_INVALID' && share.url.includes(' ') && !previous.evidence.handoffVersion)return null;
     if(previous.status!=='rejected'||!previous.fingerprint||previous.evidence.checkerRevision!==checkRevision)return null;
     try {
       return conversationSnapshot(await readShareForRevision(share.url)).fingerprint;
@@ -441,21 +443,21 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
       const all=await links(j.work_unit_id,db);
       if(valid && result.evidence?.continuation){
         const chain=result.evidence.continuation;
-        const prior=(await db.query(`SELECT share_id,fingerprint,evidence FROM speaking_independent.link
+        const prior=(await db.query(`SELECT id,share_id,fingerprint,evidence FROM speaking_independent.link
           WHERE work_unit_id=$1 AND part=$2 AND kind=$3 AND revision<$4 AND exercise_id IS NOT DISTINCT FROM $5
             AND starts_with($6,share_id||',') AND fingerprint IS NOT NULL ORDER BY revision DESC LIMIT 1`,
           [j.work_unit_id,current.part,current.kind,current.revision,current.exercise_id,current.share_id])).rows[0];
-        const saved=prior?.evidence?.continuation || (prior?[prior]:[]);
-        if(saved.some((piece,i)=>piece.fingerprint!==chain[i]?.fingerprint)) code='SHARE_CONTINUATION_INVALID';
-        const keys=new Set(chain.map(piece=>piece.fingerprint));
-        if(all.some(l=>l.id!==j.link_id && (keys.has(l.fingerprint)||l.evidence?.continuation?.some(piece=>keys.has(piece.fingerprint)))))
+        if(!await samePrefix(prior,chain,(id,hash)=>readSpeakingReviewSnapshot(db,id,hash)))
+          code='SHARE_CONTINUATION_INVALID';
+        const keys=new Set(chain.flatMap(piece=>[piece.fingerprint,piece.componentKey || piece.fingerprint]));
+        if(all.some(l=>l.id!==j.link_id && (keys.has(l.fingerprint)||l.evidence?.continuation?.some(piece=>keys.has(piece.fingerprint)||keys.has(piece.componentKey)))))
           code='REUSED_CONVERSATION';
       }
       if (valid && all.some(l=>l.id!==j.link_id&&l.fingerprint===result.fingerprint)) code='REUSED_CONVERSATION';
       let status=valid&&!code?'accepted':'rejected';
       await db.query(`UPDATE speaking_independent.link SET status=$2,check_code=$3,fingerprint=$4,
         question_count=$5,evidence=$6,checked_at=now() WHERE id=$1`,
-      [j.link_id,status,code,result.fingerprint||null,result.questionCount||0,JSON.stringify({...result.evidence,checkerRevision:checkRevision})]);
+      [j.link_id,status,code,result.fingerprint||null,result.questionCount||0,JSON.stringify({...result.evidence,checkerRevision:checkRevision,handoffVersion:2})]);
       if (status==='accepted'&&j.kind==='check_practice') {
         await db.query('SAVEPOINT reserve_practice');
         try { await db.query('SELECT speaking_independent.reserve_claim($1)',[j.link_id]); }

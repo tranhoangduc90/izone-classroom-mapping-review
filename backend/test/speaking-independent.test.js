@@ -1228,3 +1228,31 @@ test('linked shares reserve individual links and fingerprints with the receipt',
     await assert.rejects(f.pool.query("insert into speaking_homework.conversation_claim(course_id,share_id,fingerprint,source_kind,source_id,independent_unit_id) select course_id,$1,$2,source_kind,gen_random_uuid(),independent_unit_id from speaking_homework.conversation_claim limit 1",[key,hash]),e=>e.code==='23505');
   }
 });
+
+test('Speaking handoff checks the stored prefix before accepting a linked revision',async t=>{
+  const f=await fixture();t.after(()=>f.db.close());
+  const {conversationSnapshot}=await import('../src/speaking-conversation-snapshot.js');
+  const {joinSpeakingShares}=await import('../src/speaking-share-reader.js');
+  const ask='Tell me about a time you met an old friend while travelling abroad last year.';
+  const menu='\n\n---\n\nIf you want, I can:\n\n- Explain\n- Repeat\n- Continue';
+  const user=text=>({role:'user',text}),bot=text=>({role:'assistant',text});
+  const original=conversationSnapshot({messages:[user('I flew to London.'),bot(ask)]});
+  const requestLink=async rawUrl=>{
+    await f.service.requestCheck({...f.identity,part:'reason_action',rawUrl});
+    return f.service.workerService(await f.service.claimJob());
+  };
+  await (await requestLink(url(81))).completeCheck({fingerprint:original.fingerprint,questionCount:1,
+    qualityPassed:false,checkCode:'CHECK_REVIEW_REQUIRED',reviewSnapshot:original});
+  for(const changed of [true,false]){
+    const chain=joinSpeakingShares([{messages:[user(changed?'I flew to Paris.':'I flew to London.'),bot(ask+menu)]},
+      {messages:[user('noi tiep'),bot('Which chat?'),user('IZONE • TIẾP TỤC BUỔI LUYỆN\n'+ask),
+        bot('Go on.'),user('My friend was at the gate.'),bot('Thanks!')]}]);
+    const snapshot=conversationSnapshot(chain);
+    const worker=await requestLink(url(81)+' '+url(changed?82:83));
+    const out=await worker.completeCheck({fingerprint:snapshot.fingerprint,questionCount:2,
+      qualityPassed:true,snapshot,evidence:{continuation:chain.continuation}});
+    assert.equal(out.status,changed?'rejected':'accepted');
+    const state=await f.service.open(f.identity);
+    if(changed)assert.equal(state.links[0].check_code,'SHARE_CONTINUATION_INVALID');
+  }
+});

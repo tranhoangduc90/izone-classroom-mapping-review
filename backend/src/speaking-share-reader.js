@@ -1,3 +1,5 @@
+import {tutorReply,componentKey,hasPreface,transferMarker} from './speaking-handoff.js';
+export {tutorReply};
 import { conversationSnapshot,assertSpeakingConversationLength } from './speaking-conversation-snapshot.js';
 import https from 'node:https';
 import {beginSpeakingProviderRequest,speakingProviderCall} from './speaking-provider-journal.js';
@@ -430,7 +432,7 @@ function parseConversationHtml(html, source, splitImages) {
 // Kết quả: các lượt user/assistant theo đúng thứ tự; lỗi được ném cho hàng việc thử lại.
 export async function readSpeakingShare(shareUrl, n8nOnly = false, splitImages = false) {
   const parsed=await readShareParts(shareUrl,n8nOnly,splitImages);
-  if(parsed.messages?.[0]?.text?.includes('IZONE • TIẾP TỤC BUỔI LUYỆN'))
+  if(parsed.messages?.length && (parsed.messages[0].text.includes(transferMarker)||hasPreface(parsed.messages)))
     throw shareReadError('SHARE_CONTINUATION_INVALID','SHARE_CONTINUATION_INVALID');
   return parsed;
 }
@@ -507,11 +509,6 @@ export async function checkSpeakingSegments(conversation, evaluate, passed, acti
 function normalizedWords(text) {
   return text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
 }
-// Public Share may append three changing suggestion buttons to the last
-// reply. Compare the actual tutor text, but preserve the original snapshot.
-export function tutorReply(text) {
-  return text.replace(/\r?\n\r?\n---\r?\n\r?\n(?:Nếu bạn muốn, tôi có thể|If you want, I can):\r?\n\r?\n- [^\r\n]+\r?\n- [^\r\n]+\r?\n- [^\r\n]+\s*$/iu,'');
-}
 export function joinSpeakingShares(parts) {
   const invalid=()=>{throw shareReadError('SHARE_CONTINUATION_INVALID','SHARE_CONTINUATION_INVALID');};
   if(parts.length<2 || parts.length>3) invalid();
@@ -522,10 +519,15 @@ export function joinSpeakingShares(parts) {
   const messages=[],continuation=[];
   if(/context window full|continue here with more context/iu.test(parts[0]?.messages?.[0]?.text||'')) invalid();
   for(const [index,part] of parts.entries()){
-    const rows=part.messages;
+    let rows=part.messages;
     if(!rows?.length || rows.some(m=>!['user','assistant'].includes(m.role)||!m.text?.trim())) invalid();
     const fingerprint=conversationSnapshot(part).fingerprint;
-    if(continuation.some(p=>p.fingerprint===fingerprint))invalid();
+    const key=componentKey(rows);
+    if(continuation.some(p=>p.componentKey===key))invalid();
+    if(hasPreface(rows)){
+      if(!index)invalid();
+      rows=rows.slice(2);
+    }
     let start=0;
     if(index){
       const prior=messages.at(-1);
@@ -549,7 +551,7 @@ export function joinSpeakingShares(parts) {
     }
     const begin=messages.length+1;
     for(const message of rows.slice(start))messages.push(message);
-    continuation.push({fingerprint,begin,end:messages.length});
+    continuation.push({fingerprint,componentKey:key,begin,end:messages.length});
   }
   assertSpeakingConversationLength(messages);
   console.info(JSON.stringify({event:'speaking_continuation_verified',links:parts.length,turns:messages.length}));
