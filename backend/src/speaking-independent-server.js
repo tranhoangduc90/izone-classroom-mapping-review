@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { pathToFileURL } from 'node:url';
 import { OAuth2Client } from 'google-auth-library';
 import { createIndependentSpeaking } from './speaking-independent.js';
+import {requireSpeakingAccount} from './speaking-course67.js';
 import { SpeakingHomeworkError } from './speaking-homework.js';
 import { readSpeakingShare } from './speaking-share-reader.js';
 import { runSpeakingCheckJob } from './speaking-check-worker.js';
@@ -32,7 +33,7 @@ import {createSpeakingSelfMatch, speakingSelfMatchMailFromEnv, startSpeakingSelf
 // Đầu vào: cấu hình riêng và API nguồn chỉ đọc. Đường mới có container/pool/hàng việc riêng.
 // Chạy bộ kiểm hiện hành với giới hạn bốn việc đồng thời; lỗi không mất biên nhận.
 // Không khởi động các worker Writing, Progress Log hoặc Speaking bài cũ.
-export function createIndependentApp({service,teacher,documents,classroomRegistry,classroomEntry,classroomCtaWriter,classroomWriteScopes,workerSecret='',origin='https://tranhoangduc90.github.io',docsReadMode='queued'}) {
+export function createIndependentApp({accountFetch=fetch,service,teacher,documents,classroomRegistry,classroomEntry,classroomCtaWriter,classroomWriteScopes,workerSecret='',origin='https://tranhoangduc90.github.io',docsReadMode='queued'}) {
   const app=express();
   app.set('trust proxy',1);
   app.use(helmet());app.use(express.json({limit:'2mb'}));
@@ -82,13 +83,16 @@ export function createIndependentApp({service,teacher,documents,classroomRegistr
     route('post','/classroom-entry/login',classroomInput.extend({credential:z.string().min(50).max(10000)}),classroomEntry.login,'session');
     route('post','/classroom-entry/logout',identity,classroomEntry.logout);
   }
-  route('get','/classes',z.object({assignmentCode:code}).strict(),service.classes,'classes');
+  route('get','/classes',z.object({assignmentCode:code}).strict(),async input=>(await service.classes(input)).map(c=>({...c,accountRequired:true})),'classes');
   route('post','/assignment/roster',selected,service.roster,'assignment');
   route('post','/assignment/open',selected.omit({classCode:true}).extend({classCode:selected.shape.classCode.optional(),documentId:selected.shape.documentId.unwrap()}),service.roster,'assignment');
   route('post','/session/start-selected',selected.extend({studentRef:z.string().uuid(),identityConfirmed:z.literal(true),
     selfMatchToken:z.string().regex(/^\d{13}\.[A-Za-z0-9_-]{43}$/).optional(),
     selfMatchStudentRefs:z.array(z.string().uuid()).min(1).max(100).optional()})
-    .refine(i=>Boolean(i.selfMatchToken)===Boolean(i.selfMatchStudentRefs)),service.startSelected,'session');
+    .refine(i=>Boolean(i.selfMatchToken)===Boolean(i.selfMatchStudentRefs)),async(input,req)=>{
+      await requireSpeakingAccount(input,req.headers.authorization,service,(...args)=>{throw new SpeakingHomeworkError(...args);},accountFetch);
+      return service.startSelected(input);
+    },'session');
   route('post','/identity/resolve',z.object({assignmentCode:code,studentRef:z.string().uuid()}).strict(),service.resolveIdentity);
   route('post','/open',identity,service.open);
   mountResume(router,identity,service);
@@ -180,7 +184,7 @@ export function createIndependentSourceClient({base,secret,call=fetch}) {
   const legacyCodes=new Set(['67-speaking-paraphrase','67-speaking-lam_ro','67-speaking-diem_giua','67-speaking-on_tap_lam_ro_diem_giua']);
   const pendingContexts=new Map();
   async function context(input){
-    const body={assignmentCode:input.assignmentCode,...(input.classCode?{classCode:input.classCode}:{}),...(input.studentRef?{studentRef:input.studentRef}:{})};
+    const body={assignmentCode:input.assignmentCode,...(input.classCode?{classCode:input.classCode}:{}),...(input.studentRef?{studentRef:input.studentRef}:{}),...(input.webEntry===true?{webEntry:true}:{})};
     // Chỉ gộp lượt đọc đang chờ của đúng bài/lớp/học viên; không giữ quyền sau phản hồi.
     const key=JSON.stringify(body);
     if(pendingContexts.has(key))return pendingContexts.get(key);

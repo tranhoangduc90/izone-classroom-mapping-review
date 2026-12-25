@@ -282,7 +282,7 @@ export function createSpeakingHomeworkRouter({ pool, workerSecret, accessSecret,
   }));
   router.post('/internal/independent/context', asyncRoute(async (req, res) => {
     const input = parseOrReply(directOpen.partial({ classCode:true }).extend({
-      studentRef:z.string().uuid().optional() }).strict(),req.body,res);
+      studentRef:z.string().uuid().optional(),webEntry:z.boolean().optional() }).strict(),req.body,res);
     if (input) res.json({ok:true,...await independentSource.context(input)});
   }));
   const classroomId=z.string().regex(/^[1-9][0-9]{0,31}$/);

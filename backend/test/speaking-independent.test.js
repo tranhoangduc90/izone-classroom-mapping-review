@@ -1,3 +1,4 @@
+const proofFetch=async()=>({ok:true,json:()=>({verified:true})});
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
@@ -37,9 +38,9 @@ test('100 HV gửi link trước nộp và 10 cửa sổ GV trên PostgreSQL nat
   return {...data,students:members,selectionStudents:members,member};
  };
  f.source.legacyProgress=async()=>({students:[]});
- const teacher=createSpeakingTeacherProgress({pool:f.pool,source:f.source}),app=createIndependentApp({service:f.service,teacher});
+ const teacher=createSpeakingTeacherProgress({pool:f.pool,source:f.source}),app=createIndependentApp({accountFetch:proofFetch,service:f.service,teacher});
  const prefix='/api/speaking-homework-independent',timing={student:[],teacher:[]};
- const post=async(index,path,input)=>{const start=performance.now();const response=await request(app).post(prefix+path)
+ const post=async(index,path,input)=>{const start=performance.now();const response=await request(app).post(prefix+path).set("Authorization","Bearer "+"t".repeat(43))
   .set('X-Forwarded-For','192.0.2.'+(1+Math.floor(index/25))).send(input);timing.student.push(performance.now()-start);
   assert.ok([200,202].includes(response.status),path+': '+response.body.error);return response.body;};
  const get=async path=>{const start=performance.now();const response=await request(app).get(prefix+path).set('Cookie','teacher=allowed')
@@ -378,8 +379,9 @@ test('Kết quả quá lease và kết quả của revision cũ không ghi đè 
 
 test('HTTP mở phiên không có Docs và từ chối body lạ, link riêng, hai bài bổ trợ trùng',async()=>{
   const f=await fixture();try{
-    const api=request(createIndependentApp({service:f.service}));
-    assert.equal((await api.post('/api/speaking-homework-independent/session/start-selected').send({assignmentCode:code,classCode:'IC2304',studentRef:ref,identityConfirmed:true})).status,200);
+    const api=request(createIndependentApp({accountFetch:proofFetch,service:f.service}));
+    assert.equal((await api.post('/api/speaking-homework-independent/session/start-selected').send({assignmentCode:code,classCode:'IC2304',studentRef:ref,identityConfirmed:true})).status,403);
+    assert.equal((await api.post('/api/speaking-homework-independent/session/start-selected').set("Authorization","Bearer "+"t".repeat(43)).send({assignmentCode:code,classCode:'IC2304',studentRef:ref,identityConfirmed:true})).status,200);
     assert.equal((await api.post('/api/speaking-homework-independent/open').send({...f.identity,other:'bad'})).status,400);
     await assert.rejects(f.service.requestCheck({...f.identity,part:'reason_action',rawUrl:'https://chatgpt.com/c/123'}),e=>e.code==='INVALID_SHARE_URL');
     await f.service.requestPracticeCheck({...f.identity,slot:1,exerciseId:exercise(1),rawUrl:url(1)});
