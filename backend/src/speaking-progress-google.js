@@ -1,3 +1,4 @@
+import { withRetryAfter } from './google-retry-after.js';
 import { speaking403 } from './speaking-google-403.js';
 import {readFileSync} from 'node:fs';
 
@@ -34,7 +35,7 @@ export function createSpeakingProgressGoogle({credentialFile,credentials,call=fe
         const problem=await speaking403(response);
         if(problem)throw problem;
       }
-      if(!response.ok)throw new Error('DOC_HTTP_'+response.status);
+      if(!response.ok)throw withRetryAfter(new Error('DOC_HTTP_'+response.status),response);
       return response.json();
     }
     throw new Error('DOC_GOOGLE_AUTH_UNAVAILABLE');
