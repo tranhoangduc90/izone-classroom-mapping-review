@@ -14,7 +14,14 @@ export const listeningOperation = z.object({
   interruptionId: z.uuid(),
   recoverable: z.boolean().nullable(),
   observedAt: z.string().datetime({precision:3}),
-  startedAt: timestamp
+  startedAt: timestamp,
+  tailPlayback: z.object({
+    fromMs: z.number().int().min(0).max(7_200_000),
+    throughMs: z.number().int().positive().max(7_200_000),
+    rate: z.literal(1),
+    covered: z.literal(true),
+    nativeEnd: z.literal(true)
+  }).strict().optional()
 });
 
 const clockTables = {
@@ -39,8 +46,16 @@ function sample(previous,operation,{durationMs,serverNow}) {
   const at = Date.parse(observedAt);
   const last = previous ? Date.parse(previous.observedAt) : startedAt;
   const priorPosition = previous?.positionMs ?? 0;
+  const tail = operation.tailPlayback;
+  if (tail && (resumeCount > resumeLimit || phase !== 'running' || tail.fromMs !== priorPosition ||
+      tail.throughMs !== durationMs || positionMs !== durationMs ||
+      durationMs - priorPosition < 1 || durationMs - priorPosition > 80 ||
+      at - last < durationMs - priorPosition || tail.rate !== 1 ||
+      tail.covered !== true || tail.nativeEnd !== true)) {
+    throw error('LISTENING_CLOCK_RESUME_INVALID','Chưa xác minh được phát tiếp từ đúng mốc.');
+  }
   if (at < last || at > serverNow + 2000 || serverNow - at > replayWindow ||
-      positionMs < priorPosition || positionMs >= durationMs || positionMs - priorPosition > at - last + 750) {
+      positionMs < priorPosition || (tail ? positionMs > durationMs : positionMs >= durationMs) || positionMs - priorPosition > at - last + 750) {
     throw error('LISTENING_CLOCK_TIME_CONFLICT','Mốc nghe chưa khớp thời gian của lượt thi.');
   }
   const priorCount = previous?.resumeCount ?? 0;
@@ -51,7 +66,7 @@ function sample(previous,operation,{durationMs,serverNow}) {
     }
   } else if (previous?.phase !== 'paused' || !previous.recoverable || recoverable !== null ||
       interruptionId !== previous.interruptionId || resumeCount !== priorCount + 1 ||
-      positionMs - priorPosition < 70 || positionMs - priorPosition > 1500) {
+      (!tail && positionMs - priorPosition < 70) || positionMs - priorPosition > 1500) {
     throw error('LISTENING_CLOCK_RESUME_INVALID','Chưa xác minh được phát tiếp từ đúng mốc.');
   }
   return {phase,positionMs,resumeCount,interruptionId,recoverable,observedAt,remainingMs:durationMs-positionMs};
