@@ -133,6 +133,7 @@ export function createSpeakingClassroomCtaWriter({pool,copyBoundary,registry,gat
           await writer.write(copy.documentId,{requests:current.requests,writeControl:{requiredRevisionId:current.revisionId}});
           wrote=true;
         } catch (error) {
+          if (['DOC_HTTP_403_QUOTA','DOC_HTTP_403_PERMISSION'].includes(error.code)) throw error;
           log({event:'speaking_classroom_cta_write_response_unknown',courseId:input.courseId,
             courseWorkId:input.courseWorkId,assignmentCode:input.assignmentCode,
             errorCode:/^DOC_HTTP_[0-9]{3}$/.test(error.message)?error.message:'DOC_WRITE_UNCERTAIN'});
