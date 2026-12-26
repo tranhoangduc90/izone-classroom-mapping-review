@@ -2,7 +2,7 @@ import {config14} from './lesson14-pre.js';
 import pg from 'pg';
 import {readFile} from 'node:fs/promises';
 import {readFileSync} from 'node:fs';
-import {buildPreHomework} from './pre-homework.js';
+import {buildPreHomework} from './support-reader.js';
 import {frozenFoodConfig} from './frozen-food.js';
 import {createClassroomMappingAuthority} from './classroom-mapping-authority.js';
 import {OAuth2Client,GoogleAuth} from 'google-auth-library';

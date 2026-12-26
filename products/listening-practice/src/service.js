@@ -452,7 +452,7 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
   if(rows.length!==1)fail('RESULT_NOT_FOUND','Không tìm thấy kết quả.',404);
   if(!await context.teacher(rows[0].class_id,email,subject))fail('ACCESS_DENIED','Tài khoản này chưa có quyền lớp.',403);
   const b=await binding(pool,{bindingId:rows[0].binding_id,history:true}),state=rows[0].state,a=state.attempts.find(x=>x.submissionId===submissionId);
-  const supportReport67=await readProgress67(pool,[b.id,b.assignment_id||b.classroom_delivery_id,b.student_ref],lib?.match(b),clock());
+  const supportReport67=await readProgress67(pool,[b.id,b.assignment_id||b.classroom_delivery_id,b.student_ref],lib?.match(b,true),clock());
   return{...await view(pool,b,state),...(supportReport67?{supportReport67}:{}),attempt:publicAttempt(a),...resultFields(b,a)};
  }
  async function audioAccess({token,attemptId}){

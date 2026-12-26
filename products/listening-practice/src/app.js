@@ -1,3 +1,4 @@
+import {SupportError} from './support67.js';
 import {legacyPreparationBytes} from './audio-r2.js';
 import express from 'express';
 import helmet from 'helmet';
@@ -238,7 +239,7 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
  }));
  if(staticRoot)app.use(express.static(staticRoot,{index:'index.html',dotfiles:'deny'}));
  app.use((error,req,res,next)=>{
-  const requestId=uuid(),known=error instanceof ListeningError;
+  const requestId=uuid(),known=error instanceof ListeningError||error instanceof SupportError;
   if(error.draftDiagnostic)console.warn(JSON.stringify({event:'listening_draft_rejected',requestId,action:req.path.slice(5),code:error.code,...error.draftDiagnostic}));
   if(error.type==='entity.too.large'&&/^\/api\/(pulse|pause|resume|reset|submit)$/.test(req.path)){
    console.warn(JSON.stringify({event:'listening_draft_rejected',requestId,action:req.path.slice(5),code:'DRAFT_TOO_LARGE',requestBytes:Number.isSafeInteger(error.length)?error.length:undefined}));

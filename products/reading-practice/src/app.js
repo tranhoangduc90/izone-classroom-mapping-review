@@ -1,3 +1,4 @@
+import {SupportError} from './support67.js';
 import express from 'express';
 import helmet from 'helmet';
 import {rateLimit} from 'express-rate-limit';
@@ -187,7 +188,7 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
  }));
  if(staticRoot)app.use(express.static(staticRoot,{index:'index.html',dotfiles:'deny'}));
  app.use((error,req,res,next)=>{
-  const requestId=uuid(),known=error instanceof ReadingError;
+  const requestId=uuid(),known=error instanceof ReadingError||error instanceof SupportError;
   if(error.draftDiagnostic)console.warn(JSON.stringify({event:'reading_practice_draft_rejected',version:1,requestId,...error.draftDiagnostic}));
   if(error.type==='entity.too.large'){
    if(/^\/api\/(?:pulse|pause|resume|reset|submit)$/.test(req.path))console.warn(JSON.stringify({

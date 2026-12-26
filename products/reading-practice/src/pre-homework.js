@@ -167,13 +167,5 @@ export function buildPreHomework({pool, supportPool, mappingAuthority, context, 
   view.done=material.vocabulary.every((_,i)=>view.marks['v'+i]===true)&&material.practice.every((_,i)=>view.marks['p'+i]===true);
   return {...publicState(view),correct:true,solution:{answer:item.answer,evidence:item.evidence,explanation:item.explanation}};
  }
- async function k67(b){
-   const subject=await subjectFor(b);
-   if(!subject?.contactId)notReady();
-   const {rows}=await supportPool.query('SELECT decision FROM assessment_support.k67_effective_classification WHERE erp_course_class_id=$1 AND erp_student_contact_id=$2',[subject.classId,subject.contactId]);
-   const decision=rows[0]?.decision??'pending';
-   if(rows.length>1||!['needs_support','standard','pending'].includes(decision))notReady();
-   return decision==='needs_support';
-  }
-  return {gate,open,answer,k67};
+ return {gate,open,answer};
 }

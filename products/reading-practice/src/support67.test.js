@@ -19,10 +19,11 @@ test('intro no clock, deadline, revision',()=>{
  assert.throws(()=>step(p,state,{action:'check',rev:0,value:'A'},200));
  for(const delay of [899999,900000,900001])assert.equal(step(p,state,{action:'inspect'},100+delay).state.stage,delay<900000?'task':'expired');
 });
-test('first round needs correct. second needs all, 3 hints then confirm',()=>{
+test('reading shows the explanation after three tries, second round requires all items',()=>{
  let s;function run(action,value,values){let r=step(p,s,{action,value,values,rev:s?.rev||0},100);s=r.state;return r.result}
- run('start');for(let i=0;i<4;i++)assert(!run('check','x').feedback);
- assert(run('check','A').feedback.ok);run('next');
+ run('start');assert.equal(run('check','x').hint,'first');assert.equal(run('check','x').hint,'detail');
+ const seen=run('check','x');assert.equal(seen.feedback.answer,'A');assert.equal(seen.feedback.ok,false);
+ assert.equal(seen.first,0);assert.throws(()=>run('check','A'));run('next');
  assert.throws(()=>run('check',null,['A']));assert.throws(()=>run('check',null,['A','']));
  assert(!run('check',null,['X','A']).feedback);assert.equal(run('check','x').hint,'detail');assert.equal(run('check','x').feedback.answer,'A');
  assert(run('next').pending);assert(run('check').feedback.ok);assert.equal(run('next').stage,'done');
@@ -34,6 +35,10 @@ test('must listen then transcribe',()=>{
  s=step(t,s,{action:'listen',ranges:[[0,1]],rev:s.rev},20,{0:{seconds:1}}).state;
  assert.throws(()=>step(t,s,{action:'check',value:'A',rev:s.rev},20));
  s=step(t,s,{action:'reveal',typed:'',rev:s.rev},20).state;
+ for(let i=1;i<=4;i++){
+  const trial=step(t,s,{action:'check',value:'X',rev:s.rev},30+i);
+  assert.equal(trial.result.feedback,undefined);assert.equal(trial.result.tries,i);s=trial.state;
+ }
  assert(step(t,s,{action:'check',value:'a',rev:s.rev},20).result.feedback.ok);
 });
 
@@ -49,6 +54,19 @@ test('map draft, one result per answer, timed transition',()=>{
   assert.equal(result.first,0);
   if(now>=240000){assert.equal(result.clip,'passage');assert.equal(result.heard,false);assert.equal(result.fields,undefined)}
  }
+});
+test('the first six Map answers survive the four-minute boundary independently of reading feedback',()=>{
+ const map={...p,id:'L23',map:'<svg/>',items:Array(8).fill(item),split:6};
+ const first=step(map,null,{action:'start',rev:0},0).state;
+ const seen=step(map,first,{action:'listen',ranges:[[0,2]],rev:1},20,{map:{seconds:2}}).state;
+ const check=values=>step(map,seen,{action:'check',values,rev:2},22);
+ for(const v of ['J','AA','',1,null])assert.throws(()=>check(['A','B','A','A','A',v]));
+ const scored=check(['a',' A ','B','C','A','A']);
+ assert.equal(scored.result.mapFirst,undefined);assert.equal(scored.result.feedback.ok,true);
+ const timeout=step(map,scored.state,{action:'inspect'},240000);
+ assert.equal(timeout.result.mapFirst,4);assert.equal(timeout.result.heard,false);
+ assert.equal(timeout.result.round,2);assert.equal(timeout.result.map,null);
+ assert.equal(step(map,timeout.state,{action:'inspect'},900000).result.mapFirst,4);
 });
 test('invalid listen and malformed pairs',()=>{
  for(const r of [null,[],[[0]],[[0,0]],[[0,-1]],[[0,NaN]],[[NaN,3]],[[0,3.026]],[[0,1],[1.016,3]],[[-1,3]],Array(201).fill([0,3])])assert.equal(heard(r,3),false);
