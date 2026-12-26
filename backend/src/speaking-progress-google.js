@@ -1,3 +1,4 @@
+import { speaking403 } from './speaking-google-403.js';
 import {readFileSync} from 'node:fs';
 
 function loadCredentials(file){
@@ -29,6 +30,10 @@ export function createSpeakingProgressGoogle({credentialFile,credentials,call=fe
       const response=await call('https://docs.googleapis.com/v1/documents/'+encodeURIComponent(id)+(body?':batchUpdate':'?includeTabsContent=true'),
         {method:body?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(10000),headers:{authorization:'Bearer '+value,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
       if(response.status===401&&n===0){if(token?.value===value)token=null;continue;}
+      if(response.status===403){
+        const problem=await speaking403(response);
+        if(problem)throw problem;
+      }
       if(!response.ok)throw new Error('DOC_HTTP_'+response.status);
       return response.json();
     }

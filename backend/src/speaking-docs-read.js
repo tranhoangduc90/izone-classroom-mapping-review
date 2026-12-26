@@ -1,3 +1,4 @@
+import { speaking403 } from './speaking-google-403.js';
 import { readFileSync } from 'node:fs';
 import { SpeakingHomeworkError } from './speaking-homework.js';
 
@@ -93,7 +94,7 @@ export function createDirectDocsReader({ credentials, call = fetch, now = Date.n
           if (token?.value === bearer) token = null;
           continue;
         }
-        if (response.status === 403) throw failure('DOC_READ_FORBIDDEN', 'Hệ thống chưa có quyền đọc Docs này. Hãy kiểm tra quyền chia sẻ của bản Homework.', 403);
+        if (response.status === 403) throw (await within(speaking403(response), signal)) || failure('DOC_READ_FORBIDDEN', 'Hệ thống chưa có quyền đọc Docs này. Hãy kiểm tra quyền chia sẻ của bản Homework.', 403);
         if (response.status === 404) throw failure('DOC_READ_NOT_FOUND', 'Không tìm thấy bản Homework hoặc tài khoản hệ thống chưa được chia sẻ file.', 404);
         if (!response.ok) throw unavailable();
         const document = await within(response.json(), signal);
