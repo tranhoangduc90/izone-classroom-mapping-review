@@ -1,3 +1,5 @@
+import {lib,runStep,clipData,readProgress67} from './support67.js';
+import {attemptCode,subset,lessonOf,take} from './support-scope.js';
 import {verifyPracticeAccount} from './practice-account.js';
 import { SHORT, targeted, lessonForAttempt, scopedDefinition, materialFor, resultFields, freezeRoute } from './listening-routes.js';
 import {CODE,TOTAL_MS,ListeningError,fail,hash,secret,uuid,emptyDraft,validateContent,grade,statusMessage,
@@ -34,6 +36,28 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
   return expected;
  }
  const teacherUrl=id=>`${pageBase}teacher.html#submission=${id}`;
+ async function support67(db,b,input,guard=false){
+  const pack=lib?.match(b);
+  if(!pack)return {enabled:false};
+  requireClassroomStart(b,clock);
+  if(b.assignment_status!=='open')fail('ASSIGNMENT_CLOSED','Bài chưa mở hoặc đã đóng.');
+  if(!preHomework?.k67)fail('SUPPORT_CONFIG','Chưa kết nối phân nhóm. Thử lại.',503);
+  const enabled=await preHomework.k67(b);
+  if(!enabled)return {enabled:false};
+  const optional=pack.legacy;
+  if(optional&&guard)return {enabled:true};
+  const req=input.action==='audio'?{action:'inspect'}:input;
+  const result=await runStep(db,[b.id,b.assignment_id||b.classroom_delivery_id,b.student_ref],pack,req,clock(),guard);
+  if(input.action==='audio')return clipData(pack,input.key,result);
+  const lesson=lessonOf({code:attemptCode(b,true)});
+  return {enabled:true,optional,...result,lesson};
+ }
+ async function supportRequest({token,input}){
+  return transaction(pool,async db=>{
+   const b=await binding(db,{token});
+   return support67(db,b,input);
+  });
+ }
  async function binding(db,{token,entryToken,bindingId,history=false}){
   const params=[token?hash(token):entryToken?hash(entryToken):bindingId,CODE];
   const where=token?'b.id=(SELECT binding_id FROM listening_practice.student_session WHERE token_hash=$1 AND expires_at>now())'
@@ -67,7 +91,7 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
   return{identity:{studentRef:b.student_ref,name:b.member.name,classCode:b.class_code,assignmentId:b.assignment_id||b.classroom_delivery_id,
    bindingId:b.id,entryMode:preparation?'classroom':b.document_id?'homework':'shared',documentId:b.document_id||b.owner_proof?.homework?.documentId||null,documentUrl:(b.document_id||b.owner_proof?.homework?.documentId)?`https://docs.google.com/document/d/${b.document_id||b.owner_proof.homework.documentId}/edit?tab=${encodeURIComponent(b.tab_id||b.owner_proof.homework.tabId)}`:null},
    lesson:lessonForAttempt(b,state.attempts.at(-1)),
-   ...(targeted(b)&&preHomework?{listeningRoutes:true}:{}),attempts:state.attempts.map(publicAttempt),events,firstCompleted:state.firstCompleted,annotationLimit:LISTENING_ANNOTATION_LIMIT,
+   ...(targeted(b)&&preHomework?{listeningRoutes:true}:{}),hasSupport67:!!lib?.match(b),attempts:state.attempts.map(publicAttempt),events,firstCompleted:state.firstCompleted,annotationLimit:LISTENING_ANNOTATION_LIMIT,
    ...(preparation?{preparation,contentVersion:b.version}:{}),...(lease?{lease}:{}),...(definition?{definition:scopedDefinition(b.definition,state.attempts.at(-1))}:{})};
  }
  async function work(db,b){
@@ -330,7 +354,8 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
   });
  }
  async function issueNew(db,b,state,input,record){
-  const code=targeted(b)&&preHomework ? await preHomework.authorize(b,state,input.variant) : b.code;
+  const guided=await support67(db,b,{action:'inspect'},true);
+  const code=targeted(b)&&preHomework ? await preHomework.authorize(b,state,input.variant) : attemptCode(b,guided.enabled);
   const {a,lease}=createAttempt(state,input.owner,code);
   freezeRoute(a,b);
   if(r2Eligible(scopedDefinition(b.definition,a).audio.sha256))a.audioDeliveryPolicy=R2_POLICY;
@@ -427,7 +452,8 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
   if(rows.length!==1)fail('RESULT_NOT_FOUND','Không tìm thấy kết quả.',404);
   if(!await context.teacher(rows[0].class_id,email,subject))fail('ACCESS_DENIED','Tài khoản này chưa có quyền lớp.',403);
   const b=await binding(pool,{bindingId:rows[0].binding_id,history:true}),state=rows[0].state,a=state.attempts.find(x=>x.submissionId===submissionId);
-  return{...await view(pool,b,state),attempt:publicAttempt(a),...resultFields(b,a)};
+  const supportReport67=await readProgress67(pool,[b.id,b.assignment_id||b.classroom_delivery_id,b.student_ref],lib?.match(b),clock());
+  return{...await view(pool,b,state),...(supportReport67?{supportReport67}:{}),attempt:publicAttempt(a),...resultFields(b,a)};
  }
  async function audioAccess({token,attemptId}){
   const b=await binding(pool,{token}),state=(await pool.query('SELECT state FROM listening_practice.work WHERE binding_id=$1',[b.id])).rows[0]?.state;
@@ -455,6 +481,6 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
   if(!row)fail('JOB_NOT_BLOCKED','Chỉ gửi lại công việc đã bị chặn.',409);return{jobId,status:'pending'};
  }
  const classroomEntry=createClassroomPracticeEntry({pool,transaction,clock,pageBase,verifyClassroomEntry,binding,view,initialState});
- return{study,entryContext:entryContext.resolve,classroomCopy:classroomEntry.copy,classroomLogin:classroomEntry.login,guardEntry,journalScopes,audioAccess,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,classroomDelivery,lessonCatalog,lessonRoster,sharedLogin,
+ return{supportRequest,study,entryContext:entryContext.resolve,classroomCopy:classroomEntry.copy,classroomLogin:classroomEntry.login,guardEntry,journalScopes,audioAccess,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,classroomDelivery,lessonCatalog,lessonRoster,sharedLogin,
   teacherProgress:createTeacherProgress({pool,context})};
 }

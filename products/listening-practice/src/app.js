@@ -105,6 +105,10 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   answers:z.array(z.string().regex(/^[A-F]?$/)).length(4).optional(),seek:z.number().min(0).max(45).optional(),
   marks:z.array(z.number().int().min(0).max(3)).max(2).optional()
  }).strict();
+ app.post('/api/pre-homework/k67',wrap(async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  res.json(await service.supportRequest({token:token(req),input:req.body}));
+ }));
  app.post('/api/pre-homework',wrap(async(req,res)=>{
   const data=await service.study({...studyInput.parse(req.body),token:token(req)});
   res.set('Cache-Control','private, no-store').json(data);

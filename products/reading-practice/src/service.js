@@ -1,3 +1,9 @@
+import {lib,runStep,clipData,readProgress67} from './support67.js';
+import {attemptCode,subset,lessonOf,take} from './support-scope.js';
+function scopedResult(b,a){
+ const {answer_key:key,explanations,definition}=take(b,a);
+ return {key,explanations,definition,lesson:lessonOf(a)||lessonFor(b.code)};
+}
 import {verifyPracticeAccount} from './practice-account.js';
 import {CODE,TOTAL_MS,ReadingError,fail,hash,secret,uuid,emptyDraft,validateContent,grade,statusMessage,
  issueLease,checkpoint,publicAttempt,checkLease,canonical,READING_ANNOTATION_LIMIT} from './domain.js';
@@ -31,6 +37,28 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
   return expected;
  }
  const teacherUrl=id=>`${pageBase}teacher.html#submission=${id}`;
+ async function support67(db,b,input,guard=false){
+  const pack=lib?.match(b);
+  if(!pack)return {enabled:false};
+  requireClassroomStart(b,clock);
+  if(b.assignment_status!=='open')fail('ASSIGNMENT_CLOSED','Bài chưa mở hoặc đã đóng.');
+  if(!preHomework?.k67)fail('SUPPORT_CONFIG','Chưa kết nối phân nhóm. Thử lại.',503);
+  const enabled=await preHomework.k67(b);
+  if(!enabled)return {enabled:false};
+  const optional=pack.legacy;
+  if(optional&&guard)return {enabled:true};
+  const req=input.action==='audio'?{action:'inspect'}:input;
+  const result=await runStep(db,[b.id,b.assignment_id||b.classroom_delivery_id,b.student_ref],pack,req,clock(),guard);
+  if(input.action==='audio')return clipData(pack,input.key,result);
+  const lesson=lessonOf({code:attemptCode(b,true)});
+  return {enabled:true,optional,...result,lesson};
+ }
+ async function supportRequest({token,input}){
+  return transaction(pool,async db=>{
+   const b=await binding(db,{token});
+   return support67(db,b,input);
+  });
+ }
  async function binding(db,{token,entryToken,bindingId,history=false}){
   const params=[token?hash(token):entryToken?hash(entryToken):bindingId];
   const where=token?'b.id=(SELECT binding_id FROM reading_practice.student_session WHERE token_hash=$1 AND expires_at>now())'
@@ -62,8 +90,8 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
   const preparation=classroomPreparation(b,clock);
   return{identity:{studentRef:b.student_ref,name:b.member.name,classCode:b.class_code,assignmentId:b.assignment_id||b.classroom_delivery_id,
    bindingId:b.id,entryMode:preparation?'classroom':b.document_id?'homework':'shared',documentId:b.document_id,documentUrl:b.document_id?`https://docs.google.com/document/d/${b.document_id}/edit?tab=${encodeURIComponent(b.tab_id)}`:null},
-   lesson:lessonFor(b.code),attempts:state.attempts.map(publicAttempt),events,firstCompleted:state.firstCompleted,annotationLimit:READING_ANNOTATION_LIMIT,
-   ...(preparation?{preparation,contentVersion:b.version}:{}),...(lease?{lease}:{}),...(definition?{definition:b.definition}:{})};
+   lesson:lessonOf(state.attempts.at(-1))||lessonFor(b.code),hasSupport67:!!lib?.match(b),attempts:state.attempts.map(publicAttempt),events,firstCompleted:state.firstCompleted,annotationLimit:READING_ANNOTATION_LIMIT,
+   ...(preparation?{preparation,contentVersion:b.version}:{}),...(lease?{lease}:{}),...(definition?{definition:subset(b.definition,state.attempts.at(-1)),...(state.attempts.at(-1)?.k67?{gloss67:lib?.match(b,true)?.gloss}:{} )}:{})};
  }
  async function work(db,b){
   await db.query('INSERT INTO reading_practice.work(binding_id,state) VALUES($1,$2) ON CONFLICT DO NOTHING',[b.id,initialState()]);
@@ -107,7 +135,7 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
  function checkDraft(b,a,input,action,recovery){
   const payload=action==='resume'?input.recovery:input;
   const snapshot=payload.snapshot;
-  try{return checkpoint(a,snapshot,payload.lease,clock(),{recovery,code:b.code});}
+  try{return checkpoint(a,snapshot,payload.lease,clock(),{recovery,code:a.code||b.code});}
   catch(error){
    if(['INVALID_DRAFT','ANNOTATION_LIMIT','STALE_DRAFT'].includes(error.code)){
     error.draftDiagnostic={action,lessonCode:b.code,classCode:b.class_code,attemptId:a.id,
@@ -121,8 +149,8 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
  }
  function submitted(a,b,state,method){
   a.status='submitted';a.method=method;a.completedAt=new Date(clock()).toISOString();a.submissionId=uuid();
-  if(method==='timeout')a.usedMs=lessonFor(b.code).totalMs;
-  a.result=grade(a.draft.answers,b.answer_key,b.code,b.definition);a.finalScore=a.result.score;
+  if(method==='timeout')a.usedMs=lessonFor(a.code||b.code).totalMs;
+  const scoped=take(b,a);a.result=grade(a.draft.answers,scoped.answer_key,a.code||b.code,scoped.definition);a.finalScore=a.result.score;
   state.firstCompleted??=a.no;
   // Giữ proof cuối để gửi lại đúng snapshot đã khóa; không nhận sửa bài sau nộp.
   a.finalDraftHash=hash(JSON.stringify(a.draft));
@@ -338,12 +366,15 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
   if(b.assignment_status!=='open')fail('ASSIGNMENT_CLOSED','Bài chưa mở hoặc đã đóng.');
   if(state.attempts.length)fail('ATTEMPT_EXISTS','Bạn đã có lần làm bài. Dùng Tiếp tục hoặc Reset.');
   await preHomework?.gate(b,db);
-  const{a,lease}=createAttempt(state,input.owner,b.code);await enqueue(db,b,state,a,record);return view(db,b,state,{lease,definition:true});
+  const guided=await support67(db,b,{action:'inspect'},true);
+   const{a,lease}=createAttempt(state,input.owner,attemptCode(b,guided.enabled));
+   if(guided.enabled)a.k67=true;
+   await enqueue(db,b,state,a,record);return view(db,b,state,{lease,definition:true});
  });
  const resume=input=>operation(input,'resume',async(db,b,state,record)=>{
   const a=active(state,input.attemptId);
   if(input.recovery)checkDraft(b,a,input,'resume',true);
-  if(a.usedMs>=lessonFor(b.code).totalMs){submitted(a,b,state,'timeout');await enqueue(db,b,state,a,record);return view(db,b,state);}
+  if(a.usedMs>=lessonFor(a.code||b.code).totalMs){submitted(a,b,state,'timeout');await enqueue(db,b,state,a,record);return view(db,b,state);}
   const lease=issueLease(a,input.owner,clock());return view(db,b,state,{lease,definition:true});
  });
  async function activate(input){
@@ -361,7 +392,7 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
    if(a.status==='paused'&&!pause)fail('ATTEMPT_PAUSED','Lần làm bài đang tạm dừng.');
    const priorStatus=a.status,contentChanged=Boolean(journal)&&readingDraftChanged(a.draft,input.snapshot);
    checkDraft(b,a,input,pause?'pause':'checkpoint',pause);
-   if(a.usedMs>=lessonFor(b.code).totalMs){submitted(a,b,state,'timeout');await enqueue(db,b,state,a,record);}
+   if(a.usedMs>=lessonFor(a.code||b.code).totalMs){submitted(a,b,state,'timeout');await enqueue(db,b,state,a,record);}
    else if(pause){a.status='paused';a.lease.activationCancelled=true;}
    await save(db,b,state);
    if(contentChanged||a.status!==priorStatus)record(b,state,pause?'pause':'checkpoint',undefined,{contentChanged,recoverySupplied:pause});
@@ -378,18 +409,21 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
    checkLease(old,input.lease);if(input.snapshot)checkDraft(b,old,input,'reset',true);
    old.status='reset';old.endedAt=new Date(clock()).toISOString();
   }
-  const{a,lease}=createAttempt(state,input.owner,b.code);await enqueue(db,b,state,a,record);return view(db,b,state,{lease,definition:true});
+  const guided=await support67(db,b,{action:'inspect'},true);
+   const{a,lease}=createAttempt(state,input.owner,attemptCode(b,guided.enabled));
+   if(guided.enabled)a.k67=true;
+   await enqueue(db,b,state,a,record);return view(db,b,state,{lease,definition:true});
  });
  const submit=input=>operation(input,'submit',async(db,b,state,record)=>{
   const a=active(state,input.attemptId);checkDraft(b,a,input,'submit',true);
-  if(input.method==='timeout'&&a.usedMs<lessonFor(b.code).totalMs)fail('TIME_NOT_EXHAUSTED','Máy chủ chưa xác nhận dùng hết giờ.');
-  submitted(a,b,state,a.usedMs>=lessonFor(b.code).totalMs?'timeout':'manual');await enqueue(db,b,state,a,record);return view(db,b,state);
+  if(input.method==='timeout'&&a.usedMs<lessonFor(a.code||b.code).totalMs)fail('TIME_NOT_EXHAUSTED','Máy chủ chưa xác nhận dùng hết giờ.');
+  submitted(a,b,state,a.usedMs>=lessonFor(a.code||b.code).totalMs?'timeout':'manual');await enqueue(db,b,state,a,record);return view(db,b,state);
  });
  async function result({token,attemptId}){
   const b=await binding(pool,{token}),state=(await pool.query('SELECT state FROM reading_practice.work WHERE binding_id=$1',[b.id])).rows[0]?.state;
   const a=state?.attempts.find(x=>x.id===attemptId&&x.status==='submitted');
   if(!a)fail('RESULT_NOT_AVAILABLE','Chỉ mở đáp án sau khi nộp bài.',404);
-  return{...await view(pool,b,state),attempt:publicAttempt(a),key:b.answer_key,explanations:b.explanations,definition:b.definition};
+  return{...await view(pool,b,state),attempt:publicAttempt(a),...scopedResult(b,a)};
  }
  async function teacherResult({submissionId,email,subject}){
   const rows=(await pool.query(`SELECT w.binding_id,w.state,a.class_id FROM reading_practice.work w
@@ -398,7 +432,8 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
   if(rows.length!==1)fail('RESULT_NOT_FOUND','Không tìm thấy kết quả.',404);
   if(!await context.teacher(rows[0].class_id,email,subject))fail('ACCESS_DENIED','Tài khoản này chưa có quyền lớp.',403);
   const b=await binding(pool,{bindingId:rows[0].binding_id,history:true}),state=rows[0].state,a=state.attempts.find(x=>x.submissionId===submissionId);
-  return{...await view(pool,b,state),attempt:publicAttempt(a),key:b.answer_key,explanations:b.explanations,definition:b.definition};
+  const supportReport67=await readProgress67(pool,[b.id,b.assignment_id||b.classroom_delivery_id,b.student_ref],lib?.match(b),clock());
+  return{...await view(pool,b,state),...(supportReport67?{supportReport67}:{}),attempt:publicAttempt(a),...scopedResult(b,a)};
  }
  async function configureAssignment({assignmentId,status}){
   return transaction(pool,async db=>{
@@ -430,6 +465,6 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
   if(!preHomework)fail('PRE_HOMEWORK_NOT_AVAILABLE','Bài chuẩn bị chưa mở.',404);
   return preHomework.answer(b,input);
  }
- return{preHomeworkState,preHomeworkAnswer,entryContext:entryContext.resolve,classroomCopy:classroomEntry.copy,classroomLogin:classroomEntry.login,guardEntry,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,classroomDelivery,lessonCatalog,lessonRoster,sharedLogin,
+ return{supportRequest,preHomeworkState,preHomeworkAnswer,entryContext:entryContext.resolve,classroomCopy:classroomEntry.copy,classroomLogin:classroomEntry.login,guardEntry,seedContent,register,registerSharedHomework,open,login,read,begin,resume,activate,pulse,pause:input=>pulse(input,true),reset,submit,result,teacherResult,configureAssignment,operationsStatus,retryDocJob,configureSharedLesson,classroomDelivery,lessonCatalog,lessonRoster,sharedLogin,
   teacherProgress:createTeacherProgress({pool,context})};
 }

@@ -83,6 +83,10 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
   const input=schemas[action].parse(req.body);res.set('Cache-Control','no-store');
   res.json(withJournal(await service[action]({...input,token:action==='login'?req.headers['x-izone-practice-account']:token(req)})));
  }));
+ app.post('/api/pre-homework/k67',wrap(async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  res.json(await service.supportRequest({token:token(req),input:req.body}));
+ }));
  app.get('/api/pre-homework',wrap(async(req,res)=>{
   res.set('Cache-Control','no-store');res.json(await service.preHomeworkState({token:token(req)}));
  }));

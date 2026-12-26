@@ -1,3 +1,4 @@
+import {take,lessonOf,subset} from './support-scope.js';
 import { authoredLesson, registerAuthoredLesson } from './authored-content.js';
 import { fail } from './domain.js';
 import { lessonFor } from './lessons.js';
@@ -32,17 +33,17 @@ function shortMetadata() {
 const short = full && shortMetadata();
 export const targeted = b => b.code === FULL && b.version === VERSION;
 export function lessonForAttempt(b, a) {
-  return a?.code === SHORT ? {...structuredClone(short), code:FULL} : lessonFor(b.code);
+  return lessonOf(a) || (a?.code === SHORT ? {...structuredClone(short), code:FULL} : lessonFor(b.code));
 }
 export function scopedDefinition(definition, a) {
-  if (a?.code !== SHORT) return definition;
+  if (a?.code !== SHORT) return subset(definition,a);
   if (!short || definition.audio?.sha256 !== sourceHash) fail('CONTENT_MISMATCH','Chưa xác minh được phiên bản bài nghe.',503);
   const groups=definition.groups.filter(g=>g.start>=21 && g.end<=40);
   if (groups.length!==4 || groups.some((g,i)=>g.id!==short.groups[i].id)) fail('CONTENT_MISMATCH','Đề bài chưa khớp phiên bản.',503);
   return {authored:true, lesson:lessonForAttempt({},a), groups, mcq:[], audio:{durationMs:short.audioMs,sha256:AUDIO}};
 }
 export function materialFor(b,a) {
-  if (a?.code !== SHORT) return b;
+  if (a?.code !== SHORT) return take(b,a);
   if (!targeted(b)) fail('CONTENT_MISMATCH','Phiên bản đã cấp chưa sẵn sàng.',503);
   const select = (values,ids)=>Object.fromEntries(ids.map(id=>[id,values[id]]));
   return {...b,definition:scopedDefinition(b.definition,a),answer_key:select(b.answer_key,short.questionIds),
@@ -53,7 +54,7 @@ export function resultFields(b,a) {
   return {lesson:lessonForAttempt(b,a),key,explanations,definition,contentVersion:b.version};
 }
 export function freezeRoute(a,b) {
-  if (!targeted(b)) return;
+  if (!targeted(b)&&!lessonOf(a)) return;
   const l=lessonForAttempt(b,a);
   a.route={version:b.version,clock:'audio-v1',variant:l.variant || 'full',audioSha256:scopedDefinition(b.definition,a).audio.sha256,
     questionCount:l.questionIds.length, audioMs:l.audioMs,reviewMs:l.reviewMs,totalMs:l.totalMs,readAheadMs:l.readAheadMs||0};

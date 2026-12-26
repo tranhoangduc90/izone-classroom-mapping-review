@@ -45,6 +45,7 @@ const audioHash=crypto.createHash('sha256').update(await readFile(c.LISTENING_AU
 const review=await loadReview(c.LISTENING_REVIEW_FILE,audioHash);
 const mediaCatalog=await loadMediaCatalog(c.LISTENING_MEDIA_CATALOG);
 if(preHomework)Object.assign(mediaCatalog,await loadMediaCatalog(process.env.LISTENING_PRE_HOMEWORK_DIR+'/media.json'));
+if(process.env.K67_SUPPORT_MEDIA)Object.assign(mediaCatalog,await loadMediaCatalog(process.env.K67_SUPPORT_MEDIA));
 const app=createApp({pool,service,registerCta,review,mediaCatalog,audioFile:c.LISTENING_AUDIO_FILE,audioHash,origins:c.origins,googleClientId:c.LISTENING_GOOGLE_CLIENT_ID,adminKey:c.LISTENING_ADMIN_KEY,journal:journalRuntime?.intake,
  verifyGoogle:async credential=>(await verifier.verifyIdToken({idToken:credential,audience:c.LISTENING_GOOGLE_CLIENT_ID})).getPayload()});
 const resolveSharedHomework=createSharedHomeworkResolver({url:c.LISTENING_OWNER_SOURCE_URL,key:c.LISTENING_OWNER_SOURCE_KEY,auth,docs});

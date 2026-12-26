@@ -1,0 +1,25 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {attemptCode,lessonOf,take,subset} from './support-scope.js';
+import {authoredLesson,gradeAuthored} from './authored-content.js';
+const sources=[[21,1,'20261027-v1',14,26],[21,2,'20261028-v2',14,27],[21,3,'20261030-v2',14,27],[21,4,'20261130-v1',14,26],[20,2,'20261203-v2',14,27]];
+for(const [book,testNo,version,,size] of sources) test('R '+book+'/'+testNo,()=>{
+ const code='67-practice-reading_c'+book+'_t'+testNo+'_full_test';
+ const lesson=authoredLesson(code),all=lesson.questionIds;
+ const make=(ids,f)=>Object.fromEntries(ids.map(n=>[n,f(n)]));
+ const passage=make(lesson.paragraphs,n=>n),key=make(all,()=>['a']);
+ const b={code,version:code.slice(20).replace('_','-')+'-full-reading-'+version,answer_key:key,definition:{lesson,authored:true,passage,groups:lesson.groups.map(g=>({...g,questions:all.filter(n=>+n>=g.start&&+n<=g.end).map(n=>({n}))}))},explanations:{passage,entries:key}};
+ b.version='c'+book+'-t'+testNo+'-full-reading-'+version;
+ const a={code:attemptCode(b,true)}, cut=take(b,a), l=lessonOf(a);
+ const target=all.filter(n=>size===26?n<=26:book===21&&testNo===2?n<=13||n>=27:n>=14);
+ assert.equal(all.length,40);assert.equal(l.totalMs,2400000);assert.deepEqual(l.questionIds,target);
+ assert.deepEqual(Object.keys(cut.answer_key),target);assert.deepEqual(Object.keys(cut.explanations.entries),target);
+ assert.deepEqual(Object.keys(cut.definition.passage),l.paragraphs);
+ assert.equal(gradeAuthored({},cut.answer_key,cut.definition).rows.length,size);
+ assert.equal(attemptCode(b,false),code);assert.equal(take(b,{code}),b);
+ assert.throws(()=>attemptCode({...b,version:'other'},true));
+ assert.throws(()=>take({...b,code:'other'},a));
+ assert.throws(()=>subset({...b.definition,groups:[]},a));
+ assert.throws(()=>subset({...b.definition,groups:[...b.definition.groups,...b.definition.groups]},a));
+ assert.throws(()=>take({...b,answer_key:{}},a));
+});
