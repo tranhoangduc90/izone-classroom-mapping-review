@@ -109,3 +109,19 @@ test('worker metrics keep AI branches and concurrent claims separate without cha
  assert.ok(journal.every(event=>!Object.hasOwn(event,'branch')));
  assert.doesNotMatch(JSON.stringify(summaries),/private/);
 });
+
+test('worker metrics use the current claim without changing business retries',async()=>{
+ const out=[],original=console.info;
+ console.info=line=>out.push(JSON.parse(line));
+ try{
+  for(const [before,claimed,expected] of [[0,1,1],[1,2,2],[4,5,5],[0,1,1],[3,undefined,3],[2,0,2],[3,1.5,3],[0,undefined,undefined],[2,9007199254740992,2],[1,4,4]]){
+   const job=Object.freeze({job_id:'ae19c2f1-c4d7-4630-8b40-3f8658fa7ea8',attempts:before,providerMetricAttempt:claimed});
+   const result=await withSpeakingWorkerProviderMetrics('check_main',job,()=>job.attempts);
+   assert.equal(result,before);
+   const row=out.pop();
+   assert.equal(row.jobAttempt,expected);
+   assert.equal(row.attemptBasis,claimed===before+1||claimed===4?'claimed':undefined);
+   assert.equal(row.branches.evidence.started,0);
+  }
+ }finally{console.info=original;}
+});
