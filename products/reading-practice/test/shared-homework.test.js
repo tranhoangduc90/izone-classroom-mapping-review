@@ -24,6 +24,13 @@ function setup(){
  const resolver=createSharedHomeworkResolver({url:'https://owner.test',key:'private-fixture',clock:()=>now,auth:{getAccessToken:async()=>({token:'fixture'})},docs:{read:async()=>state.document},fetcher:async value=>{
   const u=new URL(value);state.requests.push(u);
   if(u.origin==='https://owner.test')return Response.json(state.owner);
+  if(u.pathname==='/v1/courses/course1/students/user1')return Response.json({
+   courseId:'course1',userId:'user1',profile:{id:'user1',emailAddress:'Learner@Example.test'}});
+  if(u.origin==='https://www.googleapis.com'&&u.pathname.startsWith('/drive/v3/files/')){
+   const id=u.pathname.split('/').at(-1);
+   return Response.json({id,mimeType:'application/vnd.google-apps.document',trashed:false,
+    owners:state.unverified?.includes(id)?[]:[{emailAddress:'learner@example.test'}]});
+  }
   if(u.pathname.includes('/work-for-other/'))return Response.json({error:{code:404}},{status:404});
   if(u.pathname.endsWith('/studentSubmissions/sub1'))return Response.json(state.submission);
   if(u.pathname.endsWith('/studentSubmissions')){
