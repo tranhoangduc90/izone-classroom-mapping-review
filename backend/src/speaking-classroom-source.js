@@ -86,13 +86,19 @@ export function createSpeakingClassroomSource({google,documents,catalogue,submit
     return { course, work, mapping };
   }
 
-  async function selectDocument(ids, assignmentCode) {
-    const matches = [];
+  async function selectDocument(ids, assignmentCode, verifyFile) {
+    const candidates = [];
     for (const id of ids) {
       const file = await google.file(id);
       if (file?.id !== id || file.trashed)
         fail('CLASSROOM_DOCUMENT_SOURCE_CHANGED', 'File Google Drive đã đổi hoặc không còn dùng được.');
       if (file.mimeType !== nativeDoc) continue;
+      if (verifyFile) await verifyFile(file);
+      candidates.push(file);
+    }
+    const matches = [];
+    for (const file of candidates) {
+      const id = file.id;
       const document = await documents.get(id);
       if (document?.documentId !== id)
         fail('CLASSROOM_DOCUMENT_SOURCE_CHANGED', 'Nội dung Google Docs không khớp file đã xác minh.');
@@ -156,27 +162,31 @@ export function createSpeakingClassroomSource({google,documents,catalogue,submit
     if (!attachments.includes(documentId) || attachments.length > 20 || new Set(attachments).size !== attachments.length
         || attachments.some(id => !isId(id,fileId)))
       fail('CLASSROOM_COPY_ATTACHMENT_CHANGED', 'Docs cá nhân không khớp bản nộp hiện hành.');
-    const chosen = await selectDocument(attachments.filter(id => !templates.includes(id)), assignmentCode);
-    const owner=chosen.file.owners?.length===1?chosen.file.owners[0].emailAddress?.toLowerCase():null;
-    if(chosen.file.id!==documentId||!owner)
-      fail('CLASSROOM_COPY_OWNER_CHANGED','Chủ Google Drive chưa khớp học viên Classroom.');
-    const fragments=chosen.region.fragments;
-    const ctaUrl=fragments.length&&fragments.every(f=>f.url&&f.url===fragments[0].url)?fragments[0].url:null;
     const studentEmail=student.profile.emailAddress.toLowerCase();
-    if(owner!==studentEmail){
-      if(!issuedCopy||requireUnmapped||submission.state!=='TURNED_IN'||
+    // Only the entry flow supplies an issued link from the registered copy.
+    const reopening=Boolean(issuedCopy?.ctaUrl && issuedCopy.tabId && !requireUnmapped);
+    const verifyFile=async file=>{
+      const owner=file.owners?.length===1?file.owners[0]?.emailAddress?.toLowerCase():null;
+      if(owner===studentEmail)return;
+      if(!owner||!reopening||file.id!==documentId||submission.state!=='TURNED_IN'||
         !allRegisteredCourses&&!submittedReopenCourseIds.includes(courseId)||
         !submittedOwnerEmails.includes(owner)||!isId(course.ownerId,googleId))
         fail('CLASSROOM_COPY_OWNER_CHANGED','Chủ Google Drive chưa khớp học viên Classroom.');
-      if(!ctaUrl||issuedCopy.ctaUrl!==ctaUrl||issuedCopy.tabId!==chosen.region.tabId)
-        fail('CLASSROOM_SUBMITTED_LINK_UNVERIFIED','Link Speaking đã xác nhận không còn khớp tài liệu.',403);
       const holdingTeacher=await google.teacherByAccount(courseId,course.ownerId);
       if(holdingTeacher?.courseId!==courseId||holdingTeacher.userId!==course.ownerId||
         holdingTeacher.profile?.id!==course.ownerId||holdingTeacher.profile.emailAddress?.toLowerCase()!==owner)
         fail('CLASSROOM_SUBMITTED_OWNER_UNVERIFIED','Chưa xác minh được giảng viên đang giữ tệp đã nộp.',403);
       if(await google.learnerCanRead?.(documentId,studentEmail)!==true)
         fail('CLASSROOM_SUBMITTED_LEARNER_ACCESS_MISSING','Tài khoản được giao bài chưa còn quyền đọc Docs.',403);
-    }
+    };
+    const ids=reopening?[documentId]:attachments.filter(id=>!templates.includes(id));
+    const chosen=await selectDocument(ids,assignmentCode,verifyFile);
+    if(chosen.file.id!==documentId)
+      fail('CLASSROOM_COPY_OWNER_CHANGED','Chủ Google Drive chưa khớp học viên Classroom.');
+    const fragments=chosen.region.fragments;
+    const ctaUrl=fragments.length&&fragments.every(f=>f.url&&f.url===fragments[0].url)?fragments[0].url:null;
+    if(reopening && (!ctaUrl||issuedCopy.ctaUrl!==ctaUrl||issuedCopy.tabId!==chosen.region.tabId))
+      fail('CLASSROOM_SUBMITTED_LINK_UNVERIFIED','Link Speaking đã xác nhận không còn khớp tài liệu.',403);
     if (!chosen.region.revision)
       fail('CLASSROOM_CTA_REVISION_REQUIRED', 'Chưa xác minh được revision hiện hành của Docs.', 403);
     return { courseId, courseWorkId, assignmentCode, documentId, submissionId: submitted, googleUserId,
