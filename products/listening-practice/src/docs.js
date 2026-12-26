@@ -135,6 +135,10 @@ function linkAt(runs,start,end,url){
 }
 // Chỉ thay ô do Listening quản lý. Revision khóa việc ghi; ô người dùng sửa tay được giữ nguyên.
 export function planDocWrite(document,binding,job){
+  if(job.kind==='status'&&binding.verifiedSharedUrl){
+   const cta=planDocWrite(document,binding,{kind:'cta',payload:{url:binding.verifiedSharedUrl}});
+   if(!cta.verified)fail('DOC_LINK_UNVERIFIED','Liên kết trên tài liệu đã thay đổi.');
+  }
  const tab=checkedTab(document,binding),tabId=binding.tab_id;
  if(job.kind==='cta'){
   const paragraphs=ctaParagraphs(tab.documentTab?.body?.content);
@@ -206,10 +210,17 @@ export function createDocsWorker({pool,docs,resolveSharedHomework,journal=null,c
    }
    if(!b.document_id){
     if(b.owner_proof?.mode!=='shared'||!resolveSharedHomework)fail('DOC_OWNER_UNAVAILABLE','Chưa cấu hình đối chiếu Homework cho link chung.');
-    const target=await resolveSharedHomework(b);
+    let issued;
+    const checkLink=(doc,url,target)=>{
+     const checked=planDocWrite(doc,{...b,document_id:target.documentId,tab_id:target.tabId},
+      {kind:'cta',payload:{url}});
+     if(!checked.verified)fail('DOC_LINK_UNVERIFIED','Liên kết trên tài liệu đã thay đổi.');
+     issued=url;
+    };
+    const target=await resolveSharedHomework(b,{pool,job,checkLink});
     if(!target?.documentId||!target.tabId||target.classId!==b.class_id||target.studentRef!==b.student_ref||target.code!==b.code)fail('DOC_IDENTITY_MISMATCH','Homework tìm được không khớp hồ sơ Listening.');
     await pool.query("UPDATE listening_practice.binding SET owner_proof=jsonb_set(owner_proof,'{homework}',$2::jsonb) WHERE id=$1 AND document_id IS NULL AND owner_proof->>'mode'='shared'",[b.id,JSON.stringify(target)]);
-    b={...b,document_id:target.documentId,tab_id:target.tabId};
+    b={...b,document_id:target.documentId,tab_id:target.tabId,...(issued?{verifiedSharedUrl:issued}:{})};
    }
    observer.target(b);
    const useShared=job.kind==='status'&&sharedDocs?.applies(b.class_id);
