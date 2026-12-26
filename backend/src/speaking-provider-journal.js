@@ -21,7 +21,9 @@ const emptyBranch=()=>({started:0,corrections:0,headers:0,failed:0,outcomeUnknow
 export async function withSpeakingWorkerProviderMetrics(jobKind,job,action){
  const context=requests.getStore();
  if(context?.observeMetrics||!workerKinds.has(jobKind)||typeof job?.job_id!=='string'||!uuid.test(job.job_id))return action();
- const jobId=job.job_id,jobAttempt=job.attempts;
+ const jobId=job.job_id;
+ const claimed=Number.isSafeInteger(job.providerMetricAttempt)&&job.providerMetricAttempt>=1;
+ const jobAttempt=claimed?job.providerMetricAttempt:job.attempts;
  const started=performance.now();
  const branches={evidence:emptyBranch(),completion:emptyBranch(),analysis:emptyBranch()};
  function observeMetrics(branch,event){
@@ -40,6 +42,7 @@ export async function withSpeakingWorkerProviderMetrics(jobKind,job,action){
  }finally{
   try{
    console.info(JSON.stringify({event:'speaking_ai_worker_metrics',version:1,jobKind,jobId,
+    ...(claimed?{attemptBasis:'claimed'}:{}),
     ...(Number.isSafeInteger(jobAttempt)&&jobAttempt>=1?{jobAttempt}:{}),
     workerDurationMs:Math.max(0,Math.round(performance.now()-started)),branches}));
   }catch{}

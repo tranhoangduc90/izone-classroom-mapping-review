@@ -1,3 +1,4 @@
+import {selectionView} from './practice-context.js';
 import {lib,runStep,clipData,readProgress67} from './support67.js';
 import {attemptCode,subset,lessonOf,take} from './support-scope.js';
 function scopedResult(b,a){
@@ -280,15 +281,17 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
  }
  async function lessonRoster({code,classId}){
   await sharedContent(pool,code);
-  const selected=(await enrolled.classes()).find(c=>c.id===classId);
+  const rosterView=await selectionView(enrolled);
+  const selected=(await rosterView.classes()).find(c=>c.id===classId);
   if(!selected)fail('CLASS_NOT_ELIGIBLE','Lớp chưa có danh sách học viên hợp lệ.',403);
-  return{...selected,students:(await enrolled.roster(classId)).map(s=>({id:s.studentRef,name:s.name}))};
+  return{...selected,students:(await rosterView.roster(classId)).map(s=>({id:s.studentRef,name:s.name}))};
  }
  // Giữ cùng binding của link chung dù học viên đã làm trước khi giao Homework.
  // Chỉ gắn đích Classroom đã đối chiếu; không đổi document_id sang chế độ link cá nhân.
  async function registerSharedHomework(input){
-  const selected=(await enrolled.classes()).find(c=>c.id===input.classId&&c.classCode===input.classCode);
-  if(!selected||!await enrolled.student(input.classId,input.studentRef))fail('STUDENT_NOT_ELIGIBLE','Học viên không thuộc lớp đã đối chiếu.',403);
+  const rosterView=await selectionView(enrolled);
+  const selected=(await rosterView.classes()).find(c=>c.id===input.classId&&c.classCode===input.classCode);
+  if(!selected||!await rosterView.student(input.classId,input.studentRef))fail('STUDENT_NOT_ELIGIBLE','Học viên không thuộc lớp đã đối chiếu.',403);
   const proof=await verifyBinding(input);
   return observedTransaction(async(db,record)=>{
    await lockPracticeDocument(db,input.documentId);
@@ -328,8 +331,9 @@ export function createReadingService({pool,context,clock=Date.now,pageBase,resol
    if(expected.entryMode!=='shared'||expected.classId!==classId||expected.selectedStudentRef!==studentRef)
     fail('ENTRY_OWNER_MISMATCH','Người hoặc lớp được chọn khác chủ link cá nhân.',403);
   }
-  const selected=(await enrolled.classes()).find(c=>c.id===classId);
-  if(!selected||!await enrolled.student(classId,studentRef))fail('STUDENT_NOT_ELIGIBLE','Học viên không thuộc danh sách hợp lệ của lớp đã chọn.',403);
+  const rosterView=await selectionView(enrolled);
+  const selected=(await rosterView.classes()).find(c=>c.id===classId);
+  if(!selected||!await rosterView.student(classId,studentRef))fail('STUDENT_NOT_ELIGIBLE','Học viên không thuộc danh sách hợp lệ của lớp đã chọn.',403);
   await verifyAccount({ticket,code,classRef:selected.classCode,classId,studentRef},fail);
   return transaction(pool,async db=>{
    const content=await sharedContent(db,code,{lock:true});

@@ -29,15 +29,28 @@ export function practiceContext({url,key,fetcher,clock,fail}){
  async function rooms(){
   try{return await load();}catch{return unavailable();}
  }
- async function classes(){
-  return Array.from((await rooms()).values(),({id,classCode})=>({id,classCode}));
+ // Mỗi thao tác giữ đúng một bản lớp và học viên, không dùng lại ở thao tác sau.
+ function view(read){
+  async function classes(){
+   return Array.from((await read()).values(),({id,classCode})=>({id,classCode}));
+  }
+  async function roster(id){
+   const row=(await read()).get(String(id));
+   if(!row)return [];
+   if(!row.ready)return unavailable();
+   return row.students;
+  }
+  async function student(id,ref){return(await roster(id)).find(s=>s.studentRef===ref);}
+  return {classes,roster,student};
  }
- async function roster(id){
-  const row=(await rooms()).get(String(id));
-  if(!row)return [];
-  if(!row.ready)return unavailable();
-  return row.students;
+ async function forSelection(){
+  const current=await rooms();
+  return view(()=>current);
  }
- async function student(id,ref){return(await roster(id)).find(s=>s.studentRef===ref);}
- return {classes,roster,student};
+ return {...view(rooms),forSelection};
+}
+
+export async function selectionView(enrolled){
+ // Một số bộ kết nối cũ đã cung cấp trực tiếp danh sách cố định.
+ return enrolled.forSelection ? enrolled.forSelection() : enrolled;
 }
