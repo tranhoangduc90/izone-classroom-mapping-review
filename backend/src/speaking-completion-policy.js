@@ -33,7 +33,11 @@ function intermediateCompletion(messages,quote,index) {
   const text=messages[index]?.text||'',offset=text.indexOf(quote),claim=quote.search(candidate);
   const tailOffset=Math.max(0,offset)+Math.max(0,claim)+4;
   const ownTail=text.slice(tailOffset);
-  const tail=[ownTail,...messages.slice(index+1,index+3).filter(m=>m.role==='assistant').map(m=>m.text)].join('\n\n');
+  // Numbered Markdown headings may spell the dot as "." or "\.".
+  // Keep offsets stable for the summary check and leave the quoted evidence untouched.
+  const tail=[ownTail,...messages.slice(index+1,index+3).filter(m=>m.role==='assistant').map(m=>m.text)].join('\n\n')
+    .replace(/^([ \t]*#{0,6}[ \t]*)(\d{1,3}\\?\.)(?=[ \t]+\*{0,2}(?:bước|phần|part)\s*\d)/gimu,
+      (_,heading,number)=>heading+' '.repeat(number.length));
   const tasks=/(?:bây giờ|tiếp theo|chuyển sang|sang bước).{0,100}?(?:bước\s*\d|phần\s*\d|part\s*[13])|(?:^|\n)\s*#{0,6}\s*\*{0,2}(?:bước|phần|part)\s*\d[^\n]{0,180}(?:thực hành|luyện|practice|fluency|part\s*[13])|hãy\s+(?:ghép|nói lại|trả lời)[^\n]{0,150}(?:toàn bộ|hoàn chỉnh|từ đầu đến cuối)/gimu;
   const namedStageTasks=/(?:bây giờ|tiếp theo)[,\s:]+hãy\s+(?:luyện\s+nói|tự\s+nói|nói\s+lại|ghép|trả\s+lời|viết)\b/gimu;
   const nextTasks=namedOriginStage ? [...tail.matchAll(tasks),...tail.matchAll(namedStageTasks)] : tail.matchAll(tasks);
@@ -42,6 +46,10 @@ function intermediateCompletion(messages,quote,index) {
     // có kết quả quá khứ ngay sau nó trong chính tin này; câu hỏi/bước mới vẫn chặn.
     const headings=[...text.slice(0,tailOffset+Math.min(task.index,ownTail.length)).matchAll(/(?:^|\n)#{1,6}\s+([^\n]+)/g)];
     const inWholeSummary=/tổng\s*kết\s+(?:toàn bộ|cả)\s+(?:buổi|bài)/iu.test(headings.at(-1)?.[1]||'');
+    // A numbered recap may name the exercise, followed by a past-tense result.
+    if(task.index<ownTail.length && inWholeSummary &&
+       /^[^\n?]*\n\s*\**Đã\s+(?:trả lời|thực hành|hoàn thành|luyện tập)\s/iu.test(tail.slice(task.index).trimStart()) &&
+       !/[?]|hãy\s+(?:trả lời|nói|viết)|thử thách cuối cùng/iu.test(tail.slice(task.index).split(/(?:nếu bạn muốn|luyện thêm tùy chọn|optional practice)/iu,1)[0]))continue;
     const afterTask=tail.slice(task.index+task[0].length);
     if(task.index<ownTail.length&&inWholeSummary&&/^\s*#{0,6}\s*\*{0,2}(?:bước|phần|part)/iu.test(task[0])
       && !/[?]|thực hành|luyện|practice|fluency/iu.test(task[0])
