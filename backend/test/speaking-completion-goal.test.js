@@ -64,3 +64,60 @@ test('a real new mandatory question after a recap is still a required task',()=>
   const text=finalSummary.replace('Nếu bạn muốn, tôi có thể tạo thêm câu hỏi luyện tập.','## Bước 5: Thực hành Part 3\nWhy do people shop online?\nHãy trả lời câu hỏi bắt buộc này.');
   assert.throws(()=>validateCompletion([{role:'assistant',text}],{completed:true,matched:true,confidence:.99,scope:'whole_practice',message:1,quote:finalQuote}),/COMPLETION_STEP_ONLY/);
 });
+
+for(const marker of ['4.', '4\\.']) {
+  for(const separate of [false,true]) {
+    test('required numbered step '+marker+' after completion, separate='+separate,async()=>{
+      const quote='Bạn đã hoàn thành Bước 3!';
+      const task='## '+marker+' Bước 4: Thực hành tự do\nGiờ là thử thách cuối cùng.\nWhat would you change?\nHãy trả lời bằng tiếng Anh.';
+      const messages=separate?[{role:'assistant',text:quote},{role:'user',text:'OK'},{role:'assistant',text:task}]:
+        [{role:'assistant',text:quote+'\n\n'+task}];
+      const proof={completed:true,matched:true,confidence:.99,scope:'whole_practice',message:1,quote};
+      assert.throws(()=>validateCompletion(messages,proof),/COMPLETION_STEP_ONLY/);
+      let calls=0;
+      const result=await analyzeChatbotCompletion(messages,'speaking',async()=>{calls++;throw Error('unexpected analysis');});
+      assert.equal(calls,0);
+      assert.equal(result.completed,false);
+    });
+  }
+  test('numbered recap and optional exercise stay valid '+marker,()=>{
+    const quote='Bạn đã hoàn thành Bước 3!';
+    const proof={completed:true,matched:true,confidence:.99,scope:'whole_practice',message:1,quote};
+    for(const text of [
+      quote+'\nNếu bạn muốn luyện thêm:\n## '+marker+' Bước 4: Thực hành tự do\nWhy?',
+      '# Tổng kết toàn bộ buổi học\n'+quote+'\n'+marker+' **Bước 3 — IELTS Speaking Part 1**\nĐã trả lời hai câu.'
+    ]) assert.equal(validateCompletion([{role:'assistant',text}],proof).quote,quote);
+  });
+}
+
+test('numbered past practice inside a whole summary is not a new assignment',()=>{
+  const quote='Bạn đã hoàn thành Bước 4!';
+  const text='# Tổng kết toàn bộ buổi học\n'+quote+'\n## 4. Bước 4: Thực hành tự do\nĐã trả lời đầy đủ.';
+  const proof={completed:true,matched:true,confidence:.99,scope:'whole_practice',message:1,quote};
+  assert.equal(validateCompletion([{role:'assistant',text}],proof).quote,quote);
+  assert.throws(()=>validateCompletion([{role:'assistant',text:text+'\n## 5. Bước 5: Luyện Part 3\nWhy?\nHãy trả lời.'}],proof),/COMPLETION_STEP_ONLY/);
+});
+
+test('a numbered exercise after reading the prompt is still required',()=>{
+  const quote='Bạn đã hoàn thành Bước 3!';
+  const proof={completed:true,matched:true,confidence:.99,scope:'whole_practice',message:1,quote};
+  for(const text of [
+    quote+'\n## 4. Bước 4: Thực hành tự do\nĐã đọc đề.\nWhat would you change?',
+    '# Tổng kết toàn bộ buổi học\n'+quote+'\n## 4. Bước 4: Thực hành tự do\nĐã trả lời câu đầu.\nHãy trả lời câu cuối.'
+  ]) assert.throws(()=>validateCompletion([{role:'assistant',text}],proof),/COMPLETION_STEP_ONLY/);
+});
+
+test('numbered recap cannot mask a remaining task under a note heading',()=>{
+  const quote='Bạn đã hoàn thành Bước 4!';
+  const prefix='# Tổng kết toàn bộ buổi học\n'+quote+'\n## 4. Bước 4: Thực hành tự do\n';
+  const proof={completed:true,matched:true,confidence:.99,scope:'whole_practice',message:1,quote};
+  const verify=suffix=>validateCompletion([{role:'assistant',text:prefix+suffix}],proof);
+  for(const suffix of [
+    'Đề mới\nĐã trả lời đầy đủ.',
+    'Đã trả lời câu đầu.\nHãy   trả lời câu cuối.',
+    'Đã trả lời đầy đủ.\n## Ghi chú\nHãy trả lời câu cuối.',
+    'Đã trả lời đầy đủ.\n# Ghi chú\nHãy trả lời câu cuối.'
+  ]) assert.throws(()=>verify(suffix),/COMPLETION_STEP_ONLY/);
+  assert.equal(verify('Đã   trả lời đầy đủ.').quote,quote);
+  assert.equal(verify('Đã trả lời đầy đủ.\nNếu bạn muốn luyện thêm, hãy trả lời: Why?').quote,quote);
+});
