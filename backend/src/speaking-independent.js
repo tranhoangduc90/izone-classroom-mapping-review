@@ -391,7 +391,7 @@ export function createIndependentSpeaking({pool,accessSecret,source,documents,cl
         JOIN speaking_independent.profile p ON p.id=u.profile_id WHERE u.id=$1`,[j.work_unit_id]);
       const l=j.link_id?(await db.query('SELECT * FROM speaking_independent.link WHERE id=$1',[j.link_id])).rows[0]:null;
       const r=(await db.query('SELECT id FROM speaking_independent.receipt WHERE work_unit_id=$1',[u.id])).rows[0];
-      return {...j,...l,kind:j.kind,link_kind:l?.kind,id:j.id,job_id:j.id,link_id:j.link_id,owner,u,receipt_id:r?.id,
+      return {...j,...l,kind:j.kind,link_kind:l?.kind,id:j.id,job_id:j.id,link_id:j.link_id,owner,providerMetricAttempt:j.attempts+1,u,receipt_id:r?.id,
         min_questions:u.template.parts.find(p=>p.part_key===l?.part)?.min_questions,
         class_id:u.class_id,student_ref:u.student_ref,
         links:Object.fromEntries((await links(u.id,db)).filter(l=>l.kind==='main').map(l=>[l.part,{url:l.share_url,fingerprint:l.fingerprint}]))};
