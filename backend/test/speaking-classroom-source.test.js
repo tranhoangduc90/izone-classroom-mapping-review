@@ -46,7 +46,7 @@ function fixture() {
     student:async (id,userId)=>({courseId:id,userId,profile:{id:userId,emailAddress:'student@example.test',name:{fullName:'Học viên thử'}}}),
     learnerCanRead:async(id,email)=>id===documentId&&email==='student@example.test'&&state.access,
     file:async id=>({id,mimeType:id==='pdf-fixture'?'application/pdf':'application/vnd.google-apps.document',
-      owners:[{emailAddress:state.owner}]}),
+      owners:state.owners?.[id] ?? [{emailAddress:state.owner}]}),
   };
   const catalogue={
     classroomMapping:async()=>({state:state.mapping,classId:'49621',classCode:'QA-MAPPED',assignmentCode:state.legacyCode||assignmentCode}),
@@ -57,6 +57,7 @@ function fixture() {
     context:async({assignmentCode})=>({template:{assignmentCode,digest:state.digest,title:'Speaking Lesson 6'}}),
   };
   const documents={get:async id=>{
+    state.reads?.push(id);
     if(id===documentId && state.copyReadError)throw Object.assign(Error(),{code:state.copyReadError});
     const checked=documentFixture(id,state.code);
     if(id===documentId&&state.link)
@@ -268,4 +269,26 @@ test('Speaking Classroom write scope gates assignment and Docs independently of 
   await post(pilot,'/assignment',{...event,checkOnly:false}).expect(200);
   await post(pilot,'/copy/write',copyInput).expect(200);
   assert.deepEqual(calls,['inspect','register','write']);
+});
+
+test('Mixed Docs pause new registration but allow only the verified existing copy',async()=>{
+  const {source,state}=fixture();
+  const assignment=await source.inspect(event);
+  const issuedCopy={ctaUrl:'https://example.test/issued',tabId:'t.0'};
+  state.link=issuedCopy.ctaUrl;
+  state.owners={'other-copy':[]};
+  for(const ids of [[documentId,'other-copy'],['other-copy',documentId]]){
+    state.copyIds=ids;
+    state.reads=[];
+    await assert.rejects(source.verifyCopy(copyInput,assignment),{code:'CLASSROOM_COPY_OWNER_CHANGED'});
+    assert.deepEqual(state.reads.filter(id=>ids.includes(id)),[]);
+    assert.equal((await source.verifyCopy(copyInput,assignment,{issuedCopy})).ctaUrl,state.link);
+    assert.deepEqual(state.reads.filter(id=>ids.includes(id)),[documentId]);
+  }
+  state.link='https://example.test/changed';
+  await assert.rejects(source.verifyCopy(copyInput,assignment,{issuedCopy}),{code:'CLASSROOM_SUBMITTED_LINK_UNVERIFIED'});
+  state.reads=[];
+  state.owners[documentId]=[];
+  await assert.rejects(source.verifyCopy(copyInput,assignment,{issuedCopy}),{code:'CLASSROOM_COPY_OWNER_CHANGED'});
+  assert.deepEqual(state.reads.filter(id=>state.copyIds.includes(id)),[]);
 });

@@ -63,8 +63,10 @@ export function createIndependentDocuments({pool,source,accessSecret,gateway,sel
   const multiCoursework=multiCourseworkEnabled?createMultiCourseworkEntry({pool,source,gateway,accessSecret,withTransaction}):null;
   const directDocs = new Set(directDocEntryIds.map(id=>id.trim()).filter(Boolean));
   const mint=u=>createHmac('sha256',accessSecret).update(`${u.id}:${u.identity_ref}`).digest('base64url');
-  async function ensure({documentId,assignmentCode}) {
+  async function ensure({documentId,assignmentCode,studentRef}) {
     const {template}=await source.context({assignmentCode});
+    // Reject known conflicts before reading Docs. Keep the checks under lock for changes during the read.
+    await requireSpeakingOwner(pool,documentId,assignmentCode,studentRef);
     const document=await gateway.get(documentId);
     const verified=validateIndependentDocument(document,{documentId,assignmentCode});
     const prepared=await withTransaction(pool,async db=>{
