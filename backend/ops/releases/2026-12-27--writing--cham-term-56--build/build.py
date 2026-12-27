@@ -129,6 +129,10 @@ patch("    if (viewUrl) {",'''    if (viewUrl) {
 patch("mode: 'homework', lmsUrl: viewUrl,", "mode: 'homework', lmsUrl: viewUrl, ...(guidance ? {guidance} : {}),")
 s="import {readMiniReview} from './mini-guidance.js';\n"+s
 patch('lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json)', "reviewTextSha256:typeof run.essay_text==='string' ? crypto.createHash('sha256').update(run.essay_text,'utf8').digest('hex') : null,"+'\n        '+'lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json)')
+patch("    final.status AS final_status,", "    final.status AS final_status,\n    (final.grading_version=run.grading_version AND run.id=CASE run.task_number\n      WHEN 1 THEN final.task_1_run_id WHEN 2 THEN final.task_2_run_id END) AS selected_run,")
+patch("  const runs = result.rows;", "  const runs = result.rows;\n  // A final can point at a different review. Never pair its score with the initial feedback.\n  if (runs[0]?.final_status === 'ready' && runs.some(r=>r.result_json?.policy?.version==='term-final-half-v2')\n      && runs.some(r=>r.selected_run !== true)) {\n    return { ...serializePending(runs.map(r=>({task_number:r.task_number,status:'review_required'}))),\n      reviewReason:'writing_run_mismatch' };\n  }")
+patch("    ready_at = COALESCE(assessment.term_test_writing_grading_final.ready_at, now()),\n    updated_at = now();", "    ready_at = COALESCE(assessment.term_test_writing_grading_final.ready_at, now()),\n    updated_at = now()\n  WHERE NOT $8::boolean OR assessment.term_test_writing_grading_final.status <> 'ready';")
+patch("    writingScore\n  ]);", "    writingScore, Boolean(policy)\n  ]);")
 dest.write_bytes(s.encode())
 (dest.parent/'mini-guidance.js').write_bytes(mini)
 (dest.parent/'writing-evidence.js').write_bytes(evidence)

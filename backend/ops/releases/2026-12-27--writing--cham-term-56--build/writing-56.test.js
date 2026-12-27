@@ -216,6 +216,15 @@ for (const profile of profiles) for(const active of [false,true]) {
       await assert.rejects(receiver.completeResult(changed),{code:'WRITING_GRADING_RECEIPT_CONFLICT'});
       assert.deepEqual(await receiver.getStatus(submission.attemptToken),before);
       if(!profile.homework){
+        // A selected final from another version cannot be combined with this run.
+        await db.query('UPDATE assessment.term_test_writing_grading_final SET grading_version=2 WHERE attempt_id=$1',[submission.attemptToken]);
+        const held=await receiver.getStatus(submission.attemptToken);
+        assert.equal(held.status,'review_required');
+        assert.equal(held.reviewReason,'writing_run_mismatch');
+        assert.equal(held.writingScore,null);
+        assert.deepEqual(held.tasks,[]);
+        await db.query('UPDATE assessment.term_test_writing_grading_final SET grading_version=1 WHERE attempt_id=$1',[submission.attemptToken]);
+        assert.equal((await receiver.getStatus(submission.attemptToken)).ready,true);
         const reportOnly=structuredClone(input);
         reportOnly.result.report='Different overall report, same criteria and scores.';
         await assert.rejects(receiver.completeResult(reportOnly),{code:'WRITING_GRADING_RECEIPT_CONFLICT'});

@@ -233,6 +233,8 @@ function serializePending(runs) {
 async function readStatus(client, attemptToken) {
   const result = await client.query(`SELECT
     final.status AS final_status,
+    (final.grading_version=run.grading_version AND run.id=CASE run.task_number
+      WHEN 1 THEN final.task_1_run_id WHEN 2 THEN final.task_2_run_id END) AS selected_run,
     final.task_1_score,
     final.task_2_score,
     final.writing_score,
@@ -250,6 +252,12 @@ async function readStatus(client, attemptToken) {
     AND run.grading_version = $2
   ORDER BY run.task_number;`, [attemptToken, GRADING_VERSION]);
   const runs = result.rows;
+  // A final can point at a different review. Never pair its score with the initial feedback.
+  if (runs[0]?.final_status === 'ready' && runs.some(r=>r.result_json?.policy?.version==='term-final-half-v2')
+      && runs.some(r=>r.selected_run !== true)) {
+    return { ...serializePending(runs.map(r=>({task_number:r.task_number,status:'review_required'}))),
+      reviewReason:'writing_run_mismatch' };
+  }
   if (!runs.length || runs[0].final_status !== 'ready') return serializePending(runs);
   return {
     status: 'ready',
@@ -318,14 +326,15 @@ async function refreshFinal(client, attemptId) {
     writing_score = EXCLUDED.writing_score,
     status = 'ready',
     ready_at = COALESCE(assessment.term_test_writing_grading_final.ready_at, now()),
-    updated_at = now();`, [
+    updated_at = now()
+  WHERE NOT $8::boolean OR assessment.term_test_writing_grading_final.status <> 'ready';`, [
     attemptId,
     GRADING_VERSION,
     task1?.id || null,
     task2.id,
     task1?.task_score ?? null,
     task2.task_score,
-    writingScore
+    writingScore, Boolean(policy)
   ]);
   return writingScore;
 }
@@ -425,7 +434,9 @@ export function createTermTestWritingGradingService({ pool, syncErpGrades = null
         `${runKey}:dispatch`
       ]);
     }
-    if (!(await readStatus(client,attemptToken)).ready) await refreshFinal(client, attemptToken);
+    const prior = await readStatus(client,attemptToken);
+    if (prior.reviewReason==='writing_run_mismatch') return prior;
+    if (!prior.ready) await refreshFinal(client, attemptToken);
     // Dùng hàng việc hiện có để gửi điểm 0 bền vững, không chuyển bài trắng sang AI.
     // Việc collect có nhãn blank_rule được claimJobs xử lý nội bộ trước khi trả việc cho n8n.
     const localRuns = await client.query(`SELECT id::text,run_key FROM assessment.term_test_writing_grading_run

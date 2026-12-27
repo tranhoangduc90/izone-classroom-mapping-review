@@ -77,6 +77,8 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
     const syncErpGrades=async payload=>{delivered.push(payload);return {status:'synced'};};
     const start=createTermTestWritingGradingService({pool,resolveExam:resolveClassExam});
     const jobs=await collectJobs(db,start,[id]);
+    const initial=(await db.query('select status from assessment.term_test_writing_grading_final where attempt_id=$1',[id])).rows;
+    assert.deepEqual(initial,[{status:'waiting'}]);
     const receiver=createTermTestWritingGradingService({pool,syncErpGrades});
     const exam=await resolveClassExam(db,{test_slug:'term-test-2',definition_version:1,erp_course_class_id:student===900001?1293:8012});
     // This branch exercises a grant strictly after activation, even on a coarse clock.
@@ -238,6 +240,15 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
     }
     assert.deepEqual((await db.query('SELECT * FROM assessment.term_test_writing_grading_final ORDER BY attempt_id')).rows,before);
     if (want===7) {
+      // A selected final from another version cannot be combined with this run.
+      await db.query('UPDATE assessment.term_test_writing_grading_final SET grading_version=2 WHERE attempt_id=$1',[id]);
+      const held=await reopened.getStatus(id);
+      assert.equal(held.status,'review_required');
+      assert.equal(held.reviewReason,'writing_run_mismatch');
+      assert.equal(held.writingScore,null);
+      assert.deepEqual(held.tasks,[]);
+      await db.query('UPDATE assessment.term_test_writing_grading_final SET grading_version=1 WHERE attempt_id=$1',[id]);
+      assert.equal((await reopened.getStatus(id)).ready,true);
       const retake=await seedAttempt(db,student);
       await db.query("UPDATE assessment.term_test_attempt SET writing_scope='lr_only',writing_source_attempt_id=$1,writing_submitted_at=NULL,writing_task_1='',writing_task_2='' WHERE id=$2",[id,retake]);
       const read=async()=>{
