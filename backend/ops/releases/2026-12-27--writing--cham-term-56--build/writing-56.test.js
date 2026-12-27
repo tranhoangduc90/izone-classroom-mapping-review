@@ -51,7 +51,7 @@ function resultFor({task,homework}, score=6) {
     TR:['tr_task_coverage','tr_position','tr_idea_development'],
     CC:['cc_organization','cc_cohesive_devices','cc_referencing'],
     LR:['lr_range','lr_word_choice','lr_word_formation_spelling'],GRA:['gra_detail']};
-  return {taskScore:score,report:'Synthetic report',criteria:[task===1?'TA':'TR','CC','LR','GRA'].map(code=>({
+  return {taskScore:score,report:'Thiếu từ nên áp trần điểm 5.',criteria:[task===1?'TA':'TR','CC','LR','GRA'].map(code=>({
     code,bandScore:score,feedback:'Synthetic feedback',components:components[code].map(id=>({code:id,label:id,feedback:'Synthetic detail'})),
   }))};
 }
@@ -109,7 +109,12 @@ for (const profile of profiles) for(const active of [false,true]) {
       if(active)assert.equal(r.result_json.rawMean,6.25);
       assert.equal(sent.length,1);
       assert.equal(sent[0].grades.writing,want);
-      assert.equal((await receiver.getStatus(submission.attemptToken)).writingScore,want);
+      const status=await receiver.getStatus(submission.attemptToken);
+      assert.equal(status.writingScore,want);
+      assert.equal(status.tasks[0].evidenceReview?.code,active?(status.tasks[0].taskNumber===1?'TA':'TR'):undefined);
+      assert.equal('essay_text' in status.tasks[0],false);
+      assert.deepEqual(status.tasks[0].lengthReview?.possibleCaps,active?['report']:undefined);
+      assert.equal(status.tasks[0].report,'Thiếu từ nên áp trần điểm 5.');
     }
     assert.equal((await receiver.completeResult(input)).status,'duplicate');
     assert.equal(sent.length,profile.homework?0:1);

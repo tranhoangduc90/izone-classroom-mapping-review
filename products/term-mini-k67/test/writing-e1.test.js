@@ -89,6 +89,7 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
         await assert.rejects(receiver.completeResult({...job.input,runKey:'other'}));
       }
       const api=makeApi(receiver);
+      job.input.result.criteria[0].feedback='Thiếu từ nên áp trần điểm 5.';
       const send=()=>api.post('/api/term-tests/writing-grading/jobs/result');
       await send().send(job.input).expect(401);
       const bad=structuredClone(job.input);
@@ -130,6 +131,11 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
     for (let n=0;n<2;n++){
       const learner=await api.post('/api/term-tests/result').send({attemptToken:id}).expect(200);
       assert.equal(learner.body.writing.grading.writingScore,want);
+      for(const task of learner.body.writing.grading.tasks){
+        assert.equal(task.evidenceReview?.code,want===7?(task.taskNumber===1?'TA':'TR'):undefined);
+        assert.equal('essay_text' in task,false);
+        assert.deepEqual(task.lengthReview?.possibleCaps,want===7?['criteria.0.feedback']:undefined);
+      }
       const teacher=await api.get(url).set('x-review-token','fixture-only-key').expect(200);
       assert.equal(teacher.body.students.find(s=>s.ref===ref)?.writing.writingScore,want);
     }
@@ -147,6 +153,30 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
       assert.equal(inherited.writingScore,7);
       assert.equal(inherited.verificationRequired,false);
       assert.deepEqual(inherited.tasks,[]);
+      assert.deepEqual(await read(),inherited);
+      // A newer unapproved submission cannot replace an already returned result.
+      const competing=await seedAttempt(db,student);
+      const disputed=await read();
+      assert.equal(disputed.writingScore,7);
+      assert.equal(disputed.verificationRequired,true);
+      await db.query('UPDATE assessment.term_test_attempt SET superseded_at=now() WHERE id=$1',[competing]);
+      assert.deepEqual(await read(),inherited);
+      const invalid=async()=>{
+        const held=await read();
+        assert.equal(held.ready,false);
+        assert.equal(held.status,'verifying');
+        assert.equal(held.writingScore,null);
+        assert.equal(held.verificationRequired,true);
+      };
+      await db.query('UPDATE assessment.term_test_attempt SET superseded_at=now() WHERE id=$1',[id]);
+      await invalid();
+      await db.query('UPDATE assessment.term_test_attempt SET superseded_at=null WHERE id=$1',[id]);
+      const tamper=async version=>db.query(
+        "UPDATE assessment.term_test_writing_grading_run SET result_json=jsonb_set(result_json,'{policy,version}',to_jsonb($2::text)) WHERE attempt_id=$1 AND task_number=1",
+        [id,version]);
+      await tamper('unknown');
+      await invalid();
+      await tamper('term-final-half-v2');
       assert.deepEqual(await read(),inherited);
       for(const other of [ids[0],null]){
         await db.query('UPDATE assessment.term_test_attempt SET writing_source_attempt_id=$1 WHERE id=$2',[other,retake]);

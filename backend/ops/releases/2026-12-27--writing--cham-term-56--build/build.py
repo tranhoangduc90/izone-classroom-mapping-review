@@ -52,6 +52,19 @@ patch("      for (const criterion of normalized.criteria || []) {","""      if(j
         normalized.rawMean=normalized.halfSum/8;
       }
       for (const criterion of normalized.criteria || []) {""")
+review=policy.with_name('writing-length.js').read_bytes()
+if sha256(review).hexdigest()!='9cbf45f954b0d1f2b761ec8d987e0188d64255df58e061e47163af19454d5fc5':
+ raise ValueError('Unexpected length review revision')
+patch('      ...(run.result_json || {}),',"      ...(run.result_json || {}),\n      ...(run.result_json?.policy?.version==='term-final-half-v2' ? {\n        lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json)\n      } : {}),")
+s="import {reviewLength} from './writing-length.js';\n"+s
+evidence=policy.with_name('writing-evidence.js').read_bytes()
+if sha256(evidence).hexdigest()!='8c81bd71a7521388f458606151d3729e6ec47f99ea08fc6ec4f78b8f0d9d0ab4':
+ raise ValueError('Unexpected evidence revision')
+patch('    run.word_count,\r\n    run.result_json,' if '\r\n    run.result_json,' in s else '    run.word_count,\n    run.result_json,','    run.prompt_text, run.essay_text, run.word_count,\n    run.result_json,')
+patch('lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json)','lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json),\n        evidenceReview:reviewEvidence(Number(run.task_number),run.prompt_text,run.essay_text,run.result_json)')
+s="import {reviewEvidence} from './writing-evidence.js';\n"+s
 dest.write_bytes(s.encode())
+(dest.parent/'writing-evidence.js').write_bytes(evidence)
+(dest.parent/'writing-length.js').write_bytes(review)
 (dest.parent/'writing-policy.js').write_bytes(policy.read_bytes())
 print('receiver',sha256(dest.read_bytes()).hexdigest())

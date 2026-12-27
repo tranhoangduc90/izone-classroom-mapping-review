@@ -15,18 +15,22 @@ export async function inheritedWriting(pool,token) {
       ON s.id=a.writing_source_attempt_id AND s.test_slug=a.test_slug AND s.definition_version=a.definition_version
       AND s.erp_course_class_id=a.erp_course_class_id AND s.erp_student_contact_id=a.erp_student_contact_id
       AND s.writing_scope='exam' AND s.superseded_at IS NULL AND s.completed_at IS NOT NULL
-      AND s.writing_submitted_at IS NOT NULL AND s.created_at<=a.created_at
+      AND s.writing_submitted_at IS NOT NULL AND s.created_at<=a.created_at AND s.writing_submitted_at<=a.created_at
     LEFT JOIN assessment.term_test_writing_grading_final f ON f.attempt_id=s.id
       AND f.ready_at IS NOT NULL
       AND EXISTS (SELECT 1 FROM assessment.term_test_writing_grading_run r
           WHERE r.id=f.task_2_run_id AND r.attempt_id=s.id AND r.task_number=2
           AND r.grading_version=f.grading_version AND r.status='complete'
-          AND r.result_json->'policy'->>'examId'=p.id::text)
+          AND r.result_json->'policy'->>'version'='term-final-half-v2'
+          AND r.result_json->'policy'->'required'=CASE WHEN a.test_slug='term-test-1' THEN '[2]'::jsonb ELSE '[1,2]'::jsonb END
+          AND r.result_json->'policy'->'examId'=to_jsonb(p.id))
       AND ((a.test_slug='term-test-1' AND f.task_1_run_id IS NULL) OR
           (a.test_slug='term-test-2' AND EXISTS (SELECT 1 FROM assessment.term_test_writing_grading_run r
           WHERE r.id=f.task_1_run_id AND r.attempt_id=s.id AND r.task_number=1
           AND r.grading_version=f.grading_version AND r.status='complete'
-          AND r.result_json->'policy'->>'examId'=p.id::text)))
+          AND r.result_json->'policy'->>'version'='term-final-half-v2'
+          AND r.result_json->'policy'->'required'=CASE WHEN a.test_slug='term-test-1' THEN '[2]'::jsonb ELSE '[1,2]'::jsonb END
+          AND r.result_json->'policy'->'examId'=to_jsonb(p.id))))
     WHERE a.id=$1::uuid AND a.writing_scope='lr_only' AND a.superseded_at IS NULL
       AND a.completed_at IS NOT NULL AND a.test_slug IN ('term-test-1','term-test-2')`,[token]);
   if(rows.length!==1 || rows[0].enabled!==true)return null;

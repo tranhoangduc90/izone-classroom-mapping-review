@@ -1,3 +1,5 @@
+import {reviewEvidence} from './writing-evidence.js';
+import {reviewLength} from './writing-length.js';
 import { inheritedWriting } from './writing-inherited.js';
 // Module này điều phối việc chấm Writing của bài thi máy bằng PostgreSQL.
 // Dữ liệu nhận vào: bài Task 1/2 đã nộp, việc n8n nhận xử lý và kết quả chấm có cấu trúc.
@@ -237,7 +239,7 @@ async function readStatus(client, attemptToken) {
     run.task_number,
     run.status,
     run.task_score,
-    run.word_count,
+    run.prompt_text, run.essay_text, run.word_count,
     run.result_json,
     run.completed_at
   FROM assessment.term_test_writing_grading_run AS run
@@ -258,6 +260,10 @@ async function readStatus(client, attemptToken) {
     readyAt: runs[0].ready_at,
     tasks: runs.map(run => ({
       ...(run.result_json || {}),
+      ...(run.result_json?.policy?.version==='term-final-half-v2' ? {
+        lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json),
+        evidenceReview:reviewEvidence(Number(run.task_number),run.prompt_text,run.essay_text,run.result_json)
+      } : {}),
       taskNumber: Number(run.task_number),
       taskScore: numericOrNull(run.task_score),
       wordCount: Number(run.word_count || 0),
