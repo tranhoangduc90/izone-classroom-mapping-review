@@ -1,3 +1,4 @@
+import { teacherWritingReview } from './teacher-writing-review.js';
 // Ứng dụng K67 chỉ phục vụ thi, chấm Term/Mini và đăng nhập giảng viên.
 import { mountSubmissionStatus } from './submission-status.mjs';
 import { closeExpiredTerm1TimerSessions, mountTerm1ListeningTimer, mountTerm1TimerTeacher, readTerm1TimerRoom, useSharedTerm1AudioClock } from './term1-listening-timer.js';
@@ -1844,7 +1845,7 @@ export function createApp({
     return res.json({
       ok: true,
       studentName: row.student_name,
-      writing: row.writing_detail
+      writing: teacherWritingReview(row.writing_detail)
     });
   }));
 

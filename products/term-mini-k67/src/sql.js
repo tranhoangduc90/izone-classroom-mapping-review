@@ -1295,7 +1295,11 @@ detail AS (
       'criteria', coalesce(run.result_json->'criteria', '[]'::jsonb),
       'report', coalesce(run.result_json->>'report', ''),
       'completedAt', run.completed_at
-    ) AS writing_detail
+    ) || CASE WHEN run.result_json#>>'{policy,version}' = 'term-final-half-v2'
+      THEN jsonb_build_object('reviewSourceMatches',
+        run.essay_text IS NOT NULL AND run.essay_text =
+        CASE WHEN run.task_number = 1 THEN attempt.writing_task_1 ELSE attempt.writing_task_2 END)
+      ELSE '{}'::jsonb END AS writing_detail
   FROM latest_attempt AS attempt
   JOIN assessment.term_test_writing_grading_final AS final
     ON final.attempt_id = attempt.id

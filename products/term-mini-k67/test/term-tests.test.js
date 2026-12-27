@@ -1262,3 +1262,34 @@ test('lớp CODEXDEMO806 không bao giờ ghi điểm vào Portal', async () => 
   assert.equal(response.body.portalSyncStatus, 'not_applicable');
   assert.equal(syncPayloads.length, 0);
 });
+
+test('Writing review is scoped to authorized class, selected final task and matching essay', async () => {
+  const detail={taskNumber:1,wordCount:87,taskScore:3,prompt:'Compare figures.',essay:'Sales rose in 2010.',
+    criteria:[{code:'TA',feedback:'Bài có 87 từ nên áp trần TA 3. Bỏ sót năm 2010.',components:[]}],report:''};
+  const row={class_count:1,authorized_class_count:1,student_name:'Demo',writing_detail:detail};
+  const pool=makePool(async()=>({rowCount:1,rows:[row]}));
+  const app=createApp({config:makeConfig(),pool});
+  const read=()=>request(app).get('/api/term-tests/teacher/writing-detail?class=IC2172&test=term-test-2&student=00000000-0000-4000-8000-000000000001&task=1').set('x-review-token','a-valid-test-token');
+  assert.deepEqual((await read()).body.writing,detail);
+  detail.reviewSourceMatches=true;
+  const yearOnly=(await read()).body.writing;
+  assert.equal(yearOnly.evidenceReview.checks.length,0);
+  detail.essay='Sales rose to 10 million in 2010.';
+  const first=(await read()).body.writing;
+  assert.equal(first.taskScore,3);
+  assert.equal(first.lengthReview.short,true);
+  assert.deepEqual(first.lengthReview.possibleCaps,['criteria.0.feedback']);
+  assert.equal(first.evidenceReview.code,'TA');
+  assert.equal(first.evidenceReview.checks.length,1);
+  assert.equal(Object.hasOwn(first,'reviewSourceMatches'),false);
+  assert.deepEqual((await read()).body.writing,first);
+  detail.reviewSourceMatches=false;
+  const other=(await read()).body.writing;
+  assert.equal(other.reviewUnavailable,'source');
+  assert.equal(other.evidenceReview,undefined);
+  assert.equal(other.lengthReview,undefined);
+  row.authorized_class_count=0;
+  const denied=await read();
+  assert.equal(denied.status,403);
+  assert.equal(denied.body.writing,undefined);
+});
