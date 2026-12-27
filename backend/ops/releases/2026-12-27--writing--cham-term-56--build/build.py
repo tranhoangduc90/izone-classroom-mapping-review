@@ -59,7 +59,24 @@ patch("      if (job.status === 'complete') {", """      if (job.policy && job.r
         }
       }
       if (job.status === 'complete') {""")
-patch("      for (const criterion of normalized.criteria || []) {","""      if(isMini && job.policy) {
+patch("      for (const criterion of normalized.criteria || []) {","""      // A response may arrive after the original Writing was replaced or withdrawn.
+      // Compare every Task of this grading version, including a previously received sibling.
+      if (job.policy && job.run_status !== 'complete') {
+        const source = await client.query(`SELECT r.task_number,
+            r.essay_text = CASE r.task_number WHEN 1 THEN a.writing_task_1 WHEN 2 THEN a.writing_task_2 END AS matches
+          FROM assessment.term_test_writing_grading_run r
+          JOIN assessment.term_test_attempt a ON a.id=r.attempt_id
+          WHERE r.attempt_id=$1 AND r.grading_version=$2 AND a.writing_submitted_at IS NOT NULL
+            AND a.superseded_at IS NULL
+          ORDER BY r.task_number`,[job.attempt_id,GRADING_VERSION]);
+        const required = [job.policy.task];
+        if (!Array.isArray(required) || source.rows.length !== required.length ||
+            source.rows.some((r,i)=>r.matches !== true || Number(r.task_number) !== required[i])) {
+          throw new TermTestWritingGradingError('WRITING_SOURCE_CHANGED',
+            'Bài đã nộp không còn khớp với bài được chấm. Cần đối chiếu trước khi trả kết quả.',409);
+        }
+      }
+      if(isMini && job.policy) {
         if (!isMiniHomework || job.policy.version!=='mini-guided-v1' ||
             job.policy.slug!==job.test_slug || job.policy.task!==2 || Number(job.task_number)!==2 ||
             !/^[1-9][0-9]*$/.test(job.policy.examId) || new URL(normalized.lmsUrl).searchParams.getAll('v').length!==1)

@@ -102,6 +102,15 @@ for (const profile of profiles) for(const active of [false,true]) {
       bad.result.lmsUrl+='&v=2';
       await assert.rejects(receiver.completeResult(bad),{code:'WRITING_POLICY_MISMATCH'});
     }
+    if(active){
+      const field='writing_task_'+profile.task;
+      const set=value=>db.query('UPDATE assessment.term_test_attempt SET '+field+'=$1 WHERE id=$2',[value,submission.attemptToken]);
+      await set('');
+      await assert.rejects(receiver.completeResult(input),{code:'WRITING_SOURCE_CHANGED'});
+      assert.equal(sent.length,0);
+      assert.equal((await receiver.getStatus(submission.attemptToken)).ready,false);
+      await set(submission['task'+profile.task]);
+    }
     await receiver.completeResult(input);
     const r=await readResult(db,submission);
     if(profile.homework){

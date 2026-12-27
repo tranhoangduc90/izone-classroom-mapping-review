@@ -639,6 +639,23 @@ export function createTermTestWritingGradingService({ pool, syncErpGrades = null
         const grading = await readStatus(client, job.attempt_id);
         if (grading.ready) return { status: 'accepted', grading, portalSyncRequired: true, attemptId: job.attempt_id };
       }
+      // A response may arrive after the original Writing was replaced or withdrawn.
+      // Compare every Task of this grading version, including a previously received sibling.
+      if (job.policy && job.run_status !== 'complete') {
+        const source = await client.query(`SELECT r.task_number,
+            r.essay_text = CASE r.task_number WHEN 1 THEN a.writing_task_1 WHEN 2 THEN a.writing_task_2 END AS matches
+          FROM assessment.term_test_writing_grading_run r
+          JOIN assessment.term_test_attempt a ON a.id=r.attempt_id
+          WHERE r.attempt_id=$1 AND r.grading_version=$2 AND a.writing_submitted_at IS NOT NULL
+            AND a.superseded_at IS NULL
+          ORDER BY r.task_number`,[job.attempt_id,GRADING_VERSION]);
+        const required = job.policy.required;
+        if (!Array.isArray(required) || source.rows.length !== required.length ||
+            source.rows.some((r,i)=>r.matches !== true || Number(r.task_number) !== required[i])) {
+          throw new TermTestWritingGradingError('WRITING_SOURCE_CHANGED',
+            'Bài đã nộp không còn khớp với bài được chấm. Cần đối chiếu trước khi trả kết quả.',409);
+        }
+      }
       const normalized = normalizeTaskResult(Number(job.task_number), result);
       if (job.policy) {
         if ((result.protocol !== undefined && !['legacy-v1','criteria-v2'].includes(result.protocol))

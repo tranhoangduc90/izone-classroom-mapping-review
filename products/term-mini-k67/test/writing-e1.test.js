@@ -109,6 +109,17 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
       if(!exam)await submit(packet).expect(409);
       assert.equal((await receiver.getStatus(id)).ready,false);
       const sent=exam && mode==='v2'?packet:job.input;
+      if (exam) {
+        const prior=await receiver.getStatus(id);
+        for(const n of [1,2]) {
+          const change=value=>db.query('UPDATE assessment.term_test_attempt SET writing_task_'+n+'=$1 WHERE id=$2',[value,id]);
+          await change(n===1?'':'A later answer');
+          await submit(sent).expect(409);
+          assert.deepEqual(await receiver.getStatus(id),prior);
+          assert.equal(delivered.length,0);
+          await change('Synthetic Task '+n);
+        }
+      }
       await submit(sent).expect(200);
       const confirmed=await receiver.getStatus(id);
       const count=delivered.length;
