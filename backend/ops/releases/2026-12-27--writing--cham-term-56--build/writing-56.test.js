@@ -79,7 +79,7 @@ async function readResult(db, submission) {
   const {rows:[row]}=await db.query(`SELECT final.writing_score::float AS score,run.task_number,
     run.result_json,job.status,job.attempt_count
     FROM assessment.term_test_writing_grading_final final
-    JOIN assessment.term_test_writing_grading_run run ON run.attempt_id=final.attempt_id
+    JOIN assessment.term_test_writing_grading_run run ON run.attempt_id=final.attempt_id AND run.grading_version=final.grading_version
     JOIN assessment.term_test_writing_grading_job job ON job.run_id=run.id AND job.job_type='collect'
     WHERE final.attempt_id=$1 AND final.status='ready' `,[submission.attemptToken]);
   return row;
@@ -93,6 +93,36 @@ for (const profile of profiles) for(const active of [false,true]) {
     const syncErpGrades=async data=>{sent.push(data);return {status:'synced'};};
     const service=createTermTestWritingGradingService({pool,syncErpGrades,classPolicyReader:true,miniReader:true});
     const {input,submission}=await startCollect(db,service,profile,900001,'synthetic-worker');
+    {
+      // A second run must not borrow the first run's approved source, even if it has no policy.
+      const extra=await db.query(`SELECT r.id FROM assessment.term_test_writing_grading_run r
+        JOIN assessment.term_test_writing_grading_job j ON j.run_id=r.id WHERE j.id=$1`,[input.jobId]);
+      const runId=extra.rows[0].id;
+      for (const inherited of active ? [true,false] : [false]) {
+        const shadow=randomUUID(), jobId=randomUUID(), runKey=input.runKey+'-other-'+inherited;
+        const data={id:shadow,run_key:runKey,grading_version:inherited?2:3,essay_text:'',word_count:0};
+        if(!inherited)data.result_json={};
+        if(!active)Object.assign(data,{status:'complete',task_score:2.5,completed_at:new Date().toISOString()});
+        await db.query(`INSERT INTO assessment.term_test_writing_grading_run
+          SELECT (jsonb_populate_record(null::assessment.term_test_writing_grading_run,to_jsonb(r)||$1::jsonb)).*
+          FROM assessment.term_test_writing_grading_run r WHERE id=$2`,[JSON.stringify(data),runId]);
+        await db.query(`INSERT INTO assessment.term_test_writing_grading_job
+          SELECT (jsonb_populate_record(null::assessment.term_test_writing_grading_job,to_jsonb(j)||$1::jsonb)).*
+          FROM assessment.term_test_writing_grading_job j WHERE id=$2`,
+          [JSON.stringify({id:jobId,run_id:shadow,idempotency_key:runKey+':collect',...(active?{}:{status:'complete',completed_at:new Date().toISOString(),lease_until:null})}),input.jobId]);
+        if(!active){
+          // A completed legacy receipt is still idempotent. It must not publish a second score.
+          const replay=await service.completeResult({...input,jobId,runKey});
+          assert.equal(replay.status,'duplicate');
+          assert.equal(sent.length,0);
+          continue;
+        }
+        await assert.rejects(service.completeResult({...input,jobId,runKey}),{code:'WRITING_POLICY_MISMATCH'});
+        const other=await db.query('SELECT task_score,status FROM assessment.term_test_writing_grading_run WHERE id=$1',[shadow]);
+        assert.equal(other.rows[0].task_score,null);
+        assert.notEqual(other.rows[0].status,'complete');
+      }
+    }
     if(!profile.homework){
       input.result.criteria[0].bandScore=7;
       await assert.rejects(service.completeResult({...input,result:{...input.result,taskScore:7}}),{code:'WRITING_GRADING_SCORE_MISMATCH'});
@@ -132,7 +162,7 @@ for (const profile of profiles) for(const active of [false,true]) {
         await db.query(`INSERT INTO assessment.term_test_writing_grading_run
           (attempt_id,task_number,grading_version,run_key,prompt_text,essay_text)
           SELECT attempt_id,1,grading_version,$2,'Synthetic','' FROM assessment.term_test_writing_grading_run
-          WHERE attempt_id=$1 AND task_number=2`,[submission.attemptToken,randomUUID()]);
+          WHERE attempt_id=$1 AND task_number=2 AND grading_version=1`,[submission.attemptToken,randomUUID()]);
         const mixed=await read();
         assert.equal(mixed.reviewReason,'submission_mismatch');
         assert.equal(mixed.lmsUrl,undefined);

@@ -43,9 +43,18 @@ patch("      for (const taskNumber of taskNumbers) {","""      let policy=null;
 patch('prompt_image_url, essay_text, word_count, status','prompt_image_url, essay_text, word_count, status, result_json')
 patch("$7, $8, 'queued')","$7, $8, 'queued', $9::jsonb)")
 patch('countWords(essays[taskNumber])','countWords(essays[taskNumber]), policy ? JSON.stringify({policy}) : null')
-patch('run.status AS run_status, attempt.test_slug',"run.status AS run_status, run.result_json AS saved_result, run.result_json->'policy' AS policy, attempt.test_slug")
+patch('run.status AS run_status, attempt.test_slug',"run.status AS run_status, run.grading_version, run.result_json AS saved_result, run.result_json->'policy' AS policy, attempt.test_slug")
 s="import {isDeepStrictEqual} from 'node:util';\n"+s
-patch("      if (job.status === 'complete') {", """      if (job.policy && job.run_status === 'complete') {
+patch("      if (job.status === 'complete') {", """      // Never validate a different grading run against the primary run's essay.
+      if (Number(job.grading_version) !== GRADING_VERSION) {
+        const primary = await client.query(`SELECT 1 FROM assessment.term_test_writing_grading_run
+          WHERE attempt_id=$1 AND grading_version=$2 AND result_json->>'policy' IS NOT NULL
+          LIMIT 1`,[job.attempt_id,GRADING_VERSION]);
+        if (job.policy || primary.rows.length) {
+          throw new TermTestWritingGradingError('WRITING_POLICY_MISMATCH','Cần đối chiếu phiên chấm Writing.',409);
+        }
+      }
+      if (job.policy && job.run_status === 'complete') {
         const mini = job.test_slug === 'mini-test-k56';
         const saved = job.saved_result;
         const replay = mini ? normalizeMiniHomeworkResult(result)

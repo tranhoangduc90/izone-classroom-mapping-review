@@ -88,6 +88,36 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
       const taskIndex=job.taskNumber-1;
       result.criteria.forEach((c,k)=>c.bandScore=[[8,7,8,8],[6,6,6,7]][taskIndex][k]);
       result.taskScore=taskIndex===0?7.5:6;
+      if (i===0) {
+        // A second run must not borrow the first run's approved source, even if it has no policy.
+        const extra=await db.query(`SELECT r.id FROM assessment.term_test_writing_grading_run r
+          JOIN assessment.term_test_writing_grading_job j ON j.run_id=r.id WHERE j.id=$1`,[job.input.jobId]);
+        const runId=extra.rows[0].id;
+        for (const inherited of exam ? [true,false] : [false]) {
+          const shadow=randomUUID(), jobId=randomUUID(), runKey=job.input.runKey+'-other-'+inherited;
+          const data={id:shadow,run_key:runKey,grading_version:inherited?2:3,essay_text:'',word_count:0};
+          if(!inherited)data.result_json={};
+          if(!exam)Object.assign(data,{status:'complete',task_score:2.5,completed_at:new Date().toISOString()});
+          await db.query(`INSERT INTO assessment.term_test_writing_grading_run
+            SELECT (jsonb_populate_record(null::assessment.term_test_writing_grading_run,to_jsonb(r)||$1::jsonb)).*
+            FROM assessment.term_test_writing_grading_run r WHERE id=$2`,[JSON.stringify(data),runId]);
+          await db.query(`INSERT INTO assessment.term_test_writing_grading_job
+            SELECT (jsonb_populate_record(null::assessment.term_test_writing_grading_job,to_jsonb(j)||$1::jsonb)).*
+            FROM assessment.term_test_writing_grading_job j WHERE id=$2`,
+            [JSON.stringify({id:jobId,run_id:shadow,idempotency_key:runKey+':collect',...(exam?{}:{status:'complete',completed_at:new Date().toISOString(),lease_until:null})}),job.input.jobId]);
+          if(!exam){
+            // A completed legacy receipt is still idempotent. It must not publish a second score.
+            const replay=await receiver.completeResult({...job.input,jobId,runKey});
+            assert.equal(replay.status,'duplicate');
+            assert.equal(delivered.length,0);
+            continue;
+          }
+          await assert.rejects(receiver.completeResult({...job.input,jobId,runKey}),{code:'WRITING_POLICY_MISMATCH'});
+          const other=await db.query('SELECT task_score,status FROM assessment.term_test_writing_grading_run WHERE id=$1',[shadow]);
+          assert.equal(other.rows[0].task_score,null);
+          assert.notEqual(other.rows[0].status,'complete');
+        }
+      }
       if(i===0) {
         await assert.rejects(receiver.completeResult({...job.input,result:{...result,taskScore:8}}),{code:'WRITING_GRADING_SCORE_MISMATCH'});
         await assert.rejects(receiver.completeResult({...job.input,runKey:'other'}));
