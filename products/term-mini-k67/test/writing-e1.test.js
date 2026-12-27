@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import { resolveClassExam } from '../src/writing-class-policy.js';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
@@ -112,6 +113,10 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
     }
     const reopened=createTermTestWritingGradingService({pool});
     const receipt=await reopened.getStatus(id);
+      for(const t of receipt.tasks){
+        const expected=createHash('sha256').update('Synthetic Task '+t.taskNumber,'utf8').digest('hex');
+        assert.equal(t.reviewTextSha256,want===7?expected:undefined);
+      }
     assert.equal(receipt.writingScore,want);
     if(want===7)assert.deepEqual(receipt.tasks.map(r=>r.protocol),Array(2).fill(mode==='v2'?'criteria-v2':'legacy-v1'));
     if(want===7)assert.deepEqual(receipt.tasks.map(r=>r.rawMean),[7.75,6.25]);

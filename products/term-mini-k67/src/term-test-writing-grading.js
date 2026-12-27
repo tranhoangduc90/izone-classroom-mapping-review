@@ -261,6 +261,7 @@ async function readStatus(client, attemptToken) {
     tasks: runs.map(run => ({
       ...(run.result_json || {}),
       ...(run.result_json?.policy?.version==='term-final-half-v2' ? {
+        reviewTextSha256:typeof run.essay_text==='string' ? crypto.createHash('sha256').update(run.essay_text,'utf8').digest('hex') : null,
         lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json),
         evidenceReview:reviewEvidence(Number(run.task_number),run.prompt_text,run.essay_text,run.result_json)
       } : {}),

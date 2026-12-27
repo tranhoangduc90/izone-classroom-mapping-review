@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {studentWritingGrading} from '../src/k56-live/k56-student-writing-release.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -134,6 +135,10 @@ for (const profile of profiles) for(const active of [false,true]) {
       assert.equal(status.writingScore,want);
       assert.equal(status.tasks[0].evidenceReview?.code,active?(status.tasks[0].taskNumber===1?'TA':'TR'):undefined);
       assert.equal('essay_text' in status.tasks[0],false);
+      for(const t of status.tasks){
+        const expected=createHash('sha256').update('Synthetic Task '+t.taskNumber,'utf8').digest('hex');
+        assert.equal(t.reviewTextSha256,active?expected:undefined);
+      }
       assert.deepEqual(status.tasks[0].lengthReview?.possibleCaps,active?['report']:undefined);
       assert.equal(status.tasks[0].report,'Thiếu từ nên áp trần điểm 5.');
     }

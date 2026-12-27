@@ -83,6 +83,7 @@ patch("    if (viewUrl) {",'''    if (viewUrl) {
         ? readMiniReview(source.essay_text,binding,viewUrl) : null;''')
 patch("mode: 'homework', lmsUrl: viewUrl,", "mode: 'homework', lmsUrl: viewUrl, ...(guidance ? {guidance} : {}),")
 s="import {readMiniReview} from './mini-guidance.js';\n"+s
+patch('lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json)', "reviewTextSha256:typeof run.essay_text==='string' ? crypto.createHash('sha256').update(run.essay_text,'utf8').digest('hex') : null,"+'\n        '+'lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json)')
 dest.write_bytes(s.encode())
 (dest.parent/'mini-guidance.js').write_bytes(mini)
 (dest.parent/'writing-evidence.js').write_bytes(evidence)
