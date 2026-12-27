@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+const cutoff='2026-11-30T10:45:26Z';
+const delivery = {course:'pilot-course',coursework:'pilot-new-work',classCode:'PILOT-A',code:'67-speaking-freestyle_on_tap',contentVersion:'assignment-r1',state:'PUBLISHED',releasedAt:'2026-12-01T00:00:00Z'};
+const pilot={...delivery,promptSet:'doctor-v2'};
+const catalog=Object.freeze({exerciseId:'same-exercise-id',v1:'original-target',v2:'new-version-target'});
+const fields=['course','coursework','classCode','code','contentVersion'];
+
+function view(scope, published) {
+  const matches=published.filter(row=>row.state==='PUBLISHED' && row.releasedAt>=cutoff &&
+    fields.every(key=>row[key]===scope[key]));
+  const version=matches.length===1 && matches[0].promptSet==='doctor-v2'?'v2':'v1';
+  return {exerciseId:catalog.exerciseId,version,target:catalog[version]};
+}
+
+for (const route of ['independent-docs','legacy-direct']) {
+  test(route+' distinguishes deliveries of the same code without changing the exercise ID', () => {
+    assert.deepEqual(view(delivery,[pilot]),{exerciseId:catalog.exerciseId,version:'v2',target:catalog.v2});
+    const old={...delivery,coursework:'pilot-old-work'};
+    assert.deepEqual(view(old,[pilot]),{exerciseId:catalog.exerciseId,version:'v1',target:catalog.v1});
+    assert.equal(view({...delivery,contentVersion:'assignment-r2'},[pilot]).version,'v1');
+    assert.equal(view({...delivery,classCode:'PILOT-B'},[pilot]).version,'v1');
+    assert.equal(view({...delivery,coursework:null},[pilot]).version,'v1');
+    assert.equal(view(delivery,[{...pilot,state:'DRAFT'}]).version,'v1');
+    assert.equal(view(delivery,[{...pilot,releasedAt:'2026-11-20T00:00:00Z'}]).version,'v1');
+    assert.equal(view(delivery,[pilot,pilot]).version,'v1');
+    assert.deepEqual(view(delivery,[pilot]),view(delivery,[pilot]));
+  });
+}
