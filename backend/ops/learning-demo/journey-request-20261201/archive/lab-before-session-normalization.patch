@@ -1,0 +1,27 @@
+--- a/backend/ops/learning-demo/journey-request-20261201/README.md
++++ b/backend/ops/learning-demo/journey-request-20261201/README.md
+@@ -5 +5 @@
+-Gói này chỉ dùng cho hai module demo cũ có SHA-256 ghi trong script. Chạy `node add-journey-skills-option.mjs /path/to/copy/learning-routes.js` để mở tùy chọn boolean ở `POST /student/course-journey` và khai báo `portalSessionNumber: null` khi buổi thử thiếu số buổi Portal. Hai cách định danh cũ vẫn được kiểm theo kiểu và trường lạ vẫn bị từ chối. Chạy `node restrict-journey-to-active-run.mjs /path/to/copy/learning-demo.js` để kiểm mã phiếu thuộc lượt thử còn hiệu lực, cùng quy tắc khóa lượt cũ đã có cho access token. Router tiếp tục đọc Hành trình và bài chi tiết trong PGlite demo.
++Gói này chỉ dùng cho router demo cũ có SHA-256 được ghi trong script. Lấy bản sao `learning-routes.js` khớp hash rồi chạy `node add-journey-skills-option.mjs /path/to/copy/learning-routes.js`. Script chỉ thay schema được dùng tại `POST /student/course-journey`. Hai cách định danh cũ vẫn được kiểm theo kiểu và trường lạ vẫn bị từ chối. Router tiếp tục đọc Hành trình và bài chi tiết trong PGlite demo.
+--- a/backend/ops/learning-demo/journey-request-20261201/add-journey-skills-option.mjs
++++ b/backend/ops/learning-demo/journey-request-20261201/add-journey-skills-option.mjs
+@@ -26,14 +25,0 @@
+-const response = "    return res.json({ ok: true, journey });";
+-const currentHandler = handler + newline + [
+-  "    if (!input) return;",
+-  "    const journey = await service.getStudentCourseJourney(input);",
+-  "    res.set('Cache-Control', 'no-store');",
+-  response,
+-].join(newline);
+-assert.equal(source.split(currentHandler).length, 2, 'Expected one legacy Journey response');
+-const normalized = [
+-  "    const sessions = journey.sessions.map(session => ({",
+-  "      ...session, portalSessionNumber: session.portalSessionNumber ?? null",
+-  "    }));",
+-  "    return res.json({ ok: true, journey: { ...journey, sessions } });",
+-].join(newline);
+@@ -41,3 +27 @@
+-  .replace(currentHandler, currentHandler
+-    .replace('parseOrReply(studentJourneySchema', 'parseOrReply(demoCourseJourneySchema')
+-    .replace(response, () => normalized));
++  .replace(handler, handler.replace('parseOrReply(studentJourneySchema', 'parseOrReply(demoCourseJourneySchema'));
