@@ -175,6 +175,11 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
       }
       const teacher=await api.get(url).set('x-review-token','fixture-only-key').expect(200);
       assert.equal(teacher.body.students.find(s=>s.ref===ref)?.writing.writingScore,want);
+      const basis=teacher.body.students.find(s=>s.ref===ref).writing.scoreBasis;
+      assert.deepEqual(basis,want===7?{version:'term-final-half-v2',task1Mean:7.75,task2Mean:6.25}:undefined);
+      if(basis)for(const task of learner.body.writing.grading.tasks){
+        assert.equal(basis['task'+task.taskNumber+'Mean'],task.rawMean);
+      }
     }
     assert.deepEqual((await db.query('SELECT * FROM assessment.term_test_writing_grading_final ORDER BY attempt_id')).rows,before);
     if (want===7) {

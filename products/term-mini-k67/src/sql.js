@@ -1128,7 +1128,7 @@ SELECT
           'task2Score', grading.task_2_score,
           'writingScore', grading.writing_score,
           'updatedAt', grading.updated_at
-        )
+        ) || coalesce(grading.score_basis, '{}'::jsonb)
       )
       ORDER BY student.student_name
     )
@@ -1191,6 +1191,29 @@ SELECT
     ) AS writing_attempt ON true
     LEFT JOIN LATERAL (
       SELECT
+        -- Display the actual inputs of the published formula, never a later unselected run.
+        (SELECT jsonb_build_object('scoreBasis', jsonb_build_object(
+             'version', 'term-final-half-v2',
+             'task1Mean', (r1.result_json->>'halfSum')::numeric / 8,
+             'task2Mean', (r2.result_json->>'halfSum')::numeric / 8))
+         FROM assessment.term_test_writing_grading_final f
+         JOIN assessment.term_test_writing_grading_run r2 ON r2.id=f.task_2_run_id
+           AND r2.attempt_id=f.attempt_id AND r2.grading_version=f.grading_version
+           AND r2.task_number=2 AND r2.status='complete'
+         LEFT JOIN assessment.term_test_writing_grading_run r1 ON r1.id=f.task_1_run_id
+           AND r1.attempt_id=f.attempt_id AND r1.grading_version=f.grading_version
+           AND r1.task_number=1 AND r1.status='complete'
+         WHERE f.attempt_id=writing_attempt.id AND f.status='ready'
+           AND r2.result_json#>>'{policy,version}'='term-final-half-v2'
+           AND jsonb_typeof(r2.result_json->'halfSum')='number'
+           AND r2.result_json->>'halfSum' ~ '^([0-9]|[1-6][0-9]|7[0-2])$'
+           AND ((definition.slug='term-test-1' AND f.task_1_run_id IS NULL
+                 AND r2.result_json#>'{policy,required}'='[2]'::jsonb)
+             OR (definition.slug='term-test-2' AND r1.result_json->'policy'=r2.result_json->'policy'
+                 AND r2.result_json#>'{policy,required}'='[1,2]'::jsonb
+                 AND jsonb_typeof(r1.result_json->'halfSum')='number'
+                 AND r1.result_json->>'halfSum' ~ '^([0-9]|[1-6][0-9]|7[0-2])$'))
+        ) AS score_basis,
         (SELECT final.status
          FROM assessment.term_test_writing_grading_final AS final
          WHERE final.attempt_id = writing_attempt.id) AS final_status,
