@@ -28,7 +28,7 @@ async function setup(t, profile, active) {
     FROM assessment.test_definition WHERE slug='mini-test-lesson-5' `,[profile.slug]);
   await db.exec('CREATE ROLE k56_shared_api');
   await db.exec('BEGIN;'+await readFile(new URL('../db/class-policy.sql',import.meta.url),'utf8')+'COMMIT;');
-  if (active) await db.exec("UPDATE assessment_k56.writing_activation SET activated_at=clock_timestamp()");
+  if (active) await db.exec("UPDATE assessment_k56.writing_activation SET activated_at=clock_timestamp()-interval '1 second'");
   await db.query('INSERT INTO assessment_k56.term_test_class_access VALUES ($1,1293,true)',[profile.slug]);
   return {db,pool};
 }
@@ -54,7 +54,11 @@ function resultFor({task,homework}, score=6) {
     CC:['cc_organization','cc_cohesive_devices','cc_referencing'],
     LR:['lr_range','lr_word_choice','lr_word_formation_spelling'],GRA:['gra_detail']};
   return {taskScore:score,report:'Thiếu từ nên áp trần điểm 5.',criteria:[task===1?'TA':'TR','CC','LR','GRA'].map(code=>({
-    code,bandScore:score,feedback:'Synthetic feedback',components:components[code].map(id=>({code:id,label:id,feedback:'Synthetic detail'})),
+    code,bandScore:score,feedback:({
+      CC:'Bài đủ 260 từ, không mắc các lỗi giới hạn điểm số.',
+      LR:'Điểm bị giới hạn ở 5 do nhiều yếu tố. Thứ nhất, chỉ có 173 từ. Thứ hai, bài thiếu ví dụ.',
+      GRA:'Độ dài đạt yêu cầu, nhưng sai số liệu nên không thể vượt 5.'
+    })[code]??'Synthetic feedback',components:components[code].map(id=>({code:id,label:id,feedback:'Synthetic detail'})),
   }))};
 }
 
@@ -148,7 +152,7 @@ for (const profile of profiles) for(const active of [false,true]) {
         const expected=createHash('sha256').update('Synthetic Task '+t.taskNumber,'utf8').digest('hex');
         assert.equal(t.reviewTextSha256,active?expected:undefined);
       }
-      assert.deepEqual(status.tasks[0].lengthReview?.possibleCaps,active?['report']:undefined);
+      assert.deepEqual(status.tasks[0].lengthReview?.possibleCaps,active?['report','criteria.2.feedback']:undefined);
       assert.equal(status.tasks[0].report,'Thiếu từ nên áp trần điểm 5.');
     }
     assert.equal((await receiver.completeResult(input)).status,'duplicate');

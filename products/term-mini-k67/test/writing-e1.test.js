@@ -54,7 +54,7 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
   const ids=[];
   const ddl=await readFile(new URL('../db/writing-class-policy.sql',import.meta.url),'utf8');
   await db.exec('BEGIN;'+ddl+'COMMIT;');
-  await db.exec("UPDATE assessment.writing_activation SET activated_at=clock_timestamp() WHERE slug='term-test-2'");
+  await db.exec("UPDATE assessment.writing_activation SET activated_at=clock_timestamp()-interval '1 second' WHERE slug='term-test-2'");
   await db.exec("INSERT INTO mapping.classroom_course_mapping VALUES(8012,'IC8012'); UPDATE mapping.student_mapping_review SET erp_course_class_id=8012 WHERE erp_student_contact_id=900002");
   await db.exec("UPDATE assessment.writing_activation SET activated_at=NULL");
   const context=await readFile(new URL('../db/001-context.sql',import.meta.url),'utf8');
@@ -79,6 +79,9 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
     const jobs=await collectJobs(db,start,[id]);
     const receiver=createTermTestWritingGradingService({pool,syncErpGrades});
     const exam=await resolveClassExam(db,{test_slug:'term-test-2',definition_version:1,erp_course_class_id:student===900001?1293:8012});
+    // This branch exercises a grant strictly after activation, even on a coarse clock.
+    if(student===900002)assert.ok(exam.createdMs>exam.activatedMs);
+    else assert.equal(exam,null);
     if(mode==='v2')jobs.reverse();
     for (const [i,job] of jobs.entries()) {
       const result=job.input.result;
@@ -90,7 +93,19 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
         await assert.rejects(receiver.completeResult({...job.input,runKey:'other'}));
       }
       const api=makeApi(receiver);
-      job.input.result.criteria[0].feedback='Thiếu từ nên áp trần điểm 5.';
+      // Length statements must be connected to an actual cap, not just nearby.
+      const feedback = [
+        taskIndex ? 'Điểm bị giới hạn ở 5 do nhiều yếu tố. Bài viết chỉ có 173từ.'
+                  : 'Điểm bị giới hạn ở 5 vì hai lý do. 1) Chỉ có 173 từ. 2) Ví dụ chưa đủ.',
+        'Bài đủ 260 từ, không mắc các lỗi giới hạn điểm số. Không có giới hạn điểm theo số từ. '
+          + 'Không có yếu tố giới hạn điểm về độ dài. Không có mức giới hạn điểm theo số từ.',
+        taskIndex ? 'Điểm bị giới hạn ở 5 vì hai lý do. Thứ nhất, chỉ có 173 từ. Thứ hai, bài thiếu ví dụ.'
+                  : 'Điểm bị giới hạn ở 5 do nhiều yếu tố. Bài viết chỉ có 173 từ.',
+        'Độ dài đạt yêu cầu, nhưng sai số liệu nên không thể vượt 5. '
+          + 'Điểm bị giới hạn ở 5 do hai lý do. Ví dụ thứ nhất có 20 từ. '
+          + 'Điểm bị giới hạn ở 5 do lỗi ngữ pháp. Bài viết chỉ có 173 từ.'
+      ];
+      job.input.result.criteria.forEach((criterion,k)=>{criterion.feedback=feedback[k];});
       const send=()=>api.post('/api/term-tests/writing-grading/jobs/result');
       await send().send(job.input).expect(401);
       const bad=structuredClone(job.input);
@@ -171,10 +186,20 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
       for(const task of learner.body.writing.grading.tasks){
         assert.equal(task.evidenceReview?.code,want===7?(task.taskNumber===1?'TA':'TR'):undefined);
         assert.equal('essay_text' in task,false);
-        assert.deepEqual(task.lengthReview?.possibleCaps,want===7?['criteria.0.feedback']:undefined);
+        assert.deepEqual(task.lengthReview?.possibleCaps,want===7?['criteria.0.feedback','criteria.2.feedback']:undefined);
       }
       const teacher=await api.get(url).set('x-review-token','fixture-only-key').expect(200);
       assert.equal(teacher.body.students.find(s=>s.ref===ref)?.writing.writingScore,want);
+      if(mode==='v2' && n===0) {
+        for(const task of [1,2]) {
+          const endpoint='/api/term-tests/teacher/writing-detail?class='+classCode+'&test=term-test-2&student='+ref+'&task='+task;
+          await api.get(endpoint).expect(401);
+          const get=()=>api.get(endpoint).set('x-review-token','fixture-only-key').expect(200);
+          const first=(await get()).body.writing;
+          assert.deepEqual((await get()).body.writing,first);
+          assert.deepEqual(first.lengthReview?.possibleCaps,want===7?['criteria.0.feedback','criteria.2.feedback']:undefined);
+        }
+      }
       const basis=teacher.body.students.find(s=>s.ref===ref).writing.scoreBasis;
       assert.deepEqual(basis,want===7?{version:'term-final-half-v2',task1Mean:7.75,task2Mean:6.25}:undefined);
       if(basis)for(const task of learner.body.writing.grading.tasks){

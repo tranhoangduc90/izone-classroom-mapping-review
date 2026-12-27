@@ -93,7 +93,7 @@ patch("      for (const criterion of normalized.criteria || []) {","""      // A
       }
       for (const criterion of normalized.criteria || []) {""")
 review=policy.with_name('writing-length.js').read_bytes()
-if sha256(review).hexdigest()!='9cbf45f954b0d1f2b761ec8d987e0188d64255df58e061e47163af19454d5fc5':
+if sha256(review).hexdigest()!='2ce72b8130b3264257154b80558096890421dcf40325f8005eee2ded5050bb25':
  raise ValueError('Unexpected length review revision')
 patch('      ...(run.result_json || {}),',"      ...(run.result_json || {}),\n      ...(run.result_json?.policy?.version==='term-final-half-v2' ? {\n        lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json)\n      } : {}),")
 s="import {reviewLength} from './writing-length.js';\n"+s
