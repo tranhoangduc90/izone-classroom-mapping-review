@@ -1,0 +1,41 @@
+// Never send the source attempt token, essay, or its score to the retake publisher.
+// Read the linked finalized source in one database snapshot. Do not rank by score.
+export async function inheritedWriting(pool,token) {
+  const {rows}=await pool.query(`SELECT p.assigned_at>p.activation_snapshot AS enabled,
+      s.id IS NOT NULL AS linked, f.status, f.writing_score,
+      CASE WHEN s.id IS NULL THEN false ELSE EXISTS (
+        SELECT 1 FROM assessment.term_test_attempt x
+        WHERE x.id<>s.id AND x.test_slug=s.test_slug AND x.definition_version=s.definition_version
+        AND x.erp_course_class_id=s.erp_course_class_id AND x.erp_student_contact_id=s.erp_student_contact_id
+        AND x.superseded_at IS NULL AND x.writing_scope='exam' AND x.writing_submitted_at>=s.writing_submitted_at
+      ) END AS conflict
+    FROM assessment.term_test_attempt a
+    JOIN assessment.writing_class_policy p ON p.test_slug=a.test_slug AND p.class_id=a.erp_course_class_id
+    LEFT JOIN assessment.term_test_attempt s
+      ON s.id=a.writing_source_attempt_id AND s.test_slug=a.test_slug AND s.definition_version=a.definition_version
+      AND s.erp_course_class_id=a.erp_course_class_id AND s.erp_student_contact_id=a.erp_student_contact_id
+      AND s.writing_scope='exam' AND s.superseded_at IS NULL AND s.completed_at IS NOT NULL
+      AND s.writing_submitted_at IS NOT NULL AND s.created_at<=a.created_at
+    LEFT JOIN assessment.term_test_writing_grading_final f ON f.attempt_id=s.id
+      AND f.ready_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM assessment.term_test_writing_grading_run r
+          WHERE r.id=f.task_2_run_id AND r.attempt_id=s.id AND r.task_number=2
+          AND r.grading_version=f.grading_version AND r.status='complete'
+          AND r.result_json->'policy'->>'examId'=p.id::text)
+      AND ((a.test_slug='term-test-1' AND f.task_1_run_id IS NULL) OR
+          (a.test_slug='term-test-2' AND EXISTS (SELECT 1 FROM assessment.term_test_writing_grading_run r
+          WHERE r.id=f.task_1_run_id AND r.attempt_id=s.id AND r.task_number=1
+          AND r.grading_version=f.grading_version AND r.status='complete'
+          AND r.result_json->'policy'->>'examId'=p.id::text)))
+    WHERE a.id=$1::uuid AND a.writing_scope='lr_only' AND a.superseded_at IS NULL
+      AND a.completed_at IS NOT NULL AND a.test_slug IN ('term-test-1','term-test-2')`,[token]);
+  if(rows.length!==1 || rows[0].enabled!==true)return null;
+  const r=rows[0];
+  const score=Number(r.writing_score);
+  const ready=r.linked && r.status==='ready' && r.writing_score!=null &&
+    String(r.writing_score).trim()!=='' && Number.isInteger(score*2) && score>=0 && score<=9;
+  return {status:ready?'ready':'verifying',ready,writingScore:ready?score:null,
+    inherited:true,verificationRequired:!ready || r.conflict,
+    message:!ready?'Đang xác minh bài Writing đã nộp. Bạn không cần nộp lại.':'Điểm Writing từ kỳ thi gốc.',
+    taskStates:{},tasks:[]};
+}

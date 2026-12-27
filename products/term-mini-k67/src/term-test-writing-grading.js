@@ -1,3 +1,4 @@
+import { inheritedWriting } from './writing-inherited.js';
 // Module này điều phối việc chấm Writing của bài thi máy bằng PostgreSQL.
 // Dữ liệu nhận vào: bài Task 1/2 đã nộp, việc n8n nhận xử lý và kết quả chấm có cấu trúc.
 // Việc chính: tạo việc chống trùng, cho worker thuê việc có thời hạn, lưu từng tiêu chí và chỉ mở điểm khi đủ hai Task.
@@ -599,6 +600,10 @@ export function createTermTestWritingGradingService({ pool, syncErpGrades = null
       if (job.job_type !== 'collect' || job.run_key !== runKey) {
         throw new TermTestWritingGradingError('WRITING_GRADING_JOB_TYPE_MISMATCH', 'Kết quả không khớp lượt chấm.', 409);
       }
+      if (result?.protocol==='criteria-v2' && (!job.policy || result.examId!==job.policy.examId ||
+          result.taskNumber!==Number(job.task_number) || result.halfSum!==sumBands(result.taskNumber,result.criteria))) {
+        throw new TermTestWritingGradingError('WRITING_GRADING_RESULT_MISMATCH','Gói chấm khác kỳ, Task hoặc tổng mức.',409);
+      }
       if (job.status === 'complete') {
         return { status: 'duplicate', grading: await readStatus(client, job.attempt_id), portalSyncRequired: false };
       }
@@ -615,12 +620,12 @@ export function createTermTestWritingGradingService({ pool, syncErpGrades = null
       }
       const normalized = normalizeTaskResult(Number(job.task_number), result);
       if (job.policy) {
-        if ((result.protocol !== undefined && result.protocol !== 'legacy-v1')
+        if ((result.protocol !== undefined && !['legacy-v1','criteria-v2'].includes(result.protocol))
           || (result.taskNumber !== undefined && result.taskNumber !== Number(job.task_number))) {
           throw new TermTestWritingGradingError('WRITING_GRADING_RESULT_MISMATCH','Gói chấm không khớp.',409);
         }
         normalized.policy = job.policy;
-        normalized.protocol = 'legacy-v1';
+        normalized.protocol = result.protocol ?? 'legacy-v1';
         normalized.halfSum = sumBands(Number(job.task_number),result.criteria);
         normalized.rawMean = normalized.halfSum / 8;
       }
@@ -814,5 +819,5 @@ export function createTermTestWritingGradingService({ pool, syncErpGrades = null
     return result.rows[0]?.prompt_image_url || null;
   }
 
-  return { ensureSubmission, ensureSubmissionInTransaction, claimJobs, completeDispatch, completeResult, failJob, getStatus, getJobImage };
+  return { getInheritedStatus: resolveExam ? token => inheritedWriting(pool,token) : undefined, ensureSubmission, ensureSubmissionInTransaction, claimJobs, completeDispatch, completeResult, failJob, getStatus, getJobImage };
 }

@@ -3,6 +3,7 @@ import { loadConfig } from './config.js';
 import { createDatabasePool, verifyDatabaseBoundary } from './db.js';
 import { createRuntimeErpGradeSync } from './erp-sync.js';
 import { createTermTestAssetService } from './term-test-assets.js';
+import { resolveClassExam } from './writing-class-policy.js';
 import { createTermTestWritingGradingService } from './term-test-writing-grading.js';
 import { createTermTestWritingNotifier, withTermTestWritingNotifications } from './term-test-writing-notifier.js';
 import { pruneExpiredLrHolds, pruneExpiredWritingHolds } from './mini-cbt-journey.js';
@@ -25,7 +26,8 @@ const notifier = createTermTestWritingNotifier({
   pool, url: config.termTestNotifyUrl, secret: config.termTestNotifySecret
 });
 const termTestWritingGradingService = withTermTestWritingNotifications(
-  config.writingTestSyncSecret ? createTermTestWritingGradingService({ pool, syncErpGrades }) : null,
+  config.writingTestSyncSecret ? createTermTestWritingGradingService({ pool, syncErpGrades,
+    resolveExam: process.env.TERM_WRITING_CLASS_READER==='1' ? resolveClassExam : null }) : null,
   notifier
 );
 const app = createApp({ config, pool, syncErpGrades, termTestAssetService, termTestWritingGradingService });

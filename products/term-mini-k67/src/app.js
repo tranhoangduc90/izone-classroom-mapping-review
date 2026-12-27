@@ -223,6 +223,16 @@ const writingGradingResultSchema = z.object({
   })
 });
 
+// A new envelope deliberately omits result. An old receiver must reject it.
+const writingGradingV2Schema = writingGradingResultSchema.omit({result:true}).extend({
+  resultV2: writingGradingResultSchema.shape.result.omit({taskScore:true}).extend({
+    protocol:z.literal('criteria-v2'),
+    taskNumber:z.union([z.literal(1),z.literal(2)]),
+    examId:z.number().int().positive().safe(),
+    halfSum:z.number().int().min(0).max(72)
+  }).strict()
+}).strict();
+
 const writingGradingFailSchema = z.object({
   jobId: z.string().uuid(),
   workerId: writingGradingWorkerSchema,
@@ -1496,12 +1506,15 @@ export function createApp({
     }
     const row = result.rows[0];
     const termTestResult = row.combined_result || buildListeningResult(row, row.listening_result);
-    const grading = official ? await termTestWritingGradingService?.getStatus?.(row.attempt_token) : await ensureTermTestWritingGrading(row);
+    const lrOnly = row.writing_scope==='lr_only' && ['term-test-1','term-test-2'].includes(row.test_slug);
+    const grading = lrOnly ? await termTestWritingGradingService?.getInheritedStatus?.(row.attempt_token) ?? null
+      : official ? await termTestWritingGradingService?.getStatus?.(row.attempt_token) : await ensureTermTestWritingGrading(row);
+    if(lrOnly) delete row.writing_source_attempt_id;
     const portalSyncStatus = official ? null : await trySyncErpGrades(
       syncErpGrades,
       row,
       termTestResult,
-      grading?.ready ? grading.writingScore : null
+      !lrOnly && grading?.ready ? grading.writingScore : null
     );
     if (official) {
       if (req.body.includeContent === true && !requireTermTestAssets(res)) return;
@@ -1731,12 +1744,18 @@ export function createApp({
 
   app.post('/api/term-tests/writing-grading/jobs/result', testWriteLimiter, asyncRoute(async (req, res) => {
     if (!authenticateWritingSync(req, res) || !requireTermTestWritingGrading(res)) return;
-    const parsed = writingGradingResultSchema.safeParse(req.body);
+    const v2=Object.hasOwn(req.body??{},'resultV2');
+    if (!v2 && req.body?.result?.protocol!==undefined && req.body.result.protocol!=='legacy-v1') {
+      return res.status(400).json({ok:false,error:'INVALID_GRADING_PROTOCOL'});
+    }
+    const parsed = (v2 ? writingGradingV2Schema : writingGradingResultSchema).safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ ok: false, error: 'INVALID_GRADING_RESULT', message: 'Bài chấm Writing không đủ dữ liệu bắt buộc.' });
     }
-    const result = await termTestWritingGradingService.completeResult(parsed.data);
-    try { termJournal?.job('job_completed', parsed.data, result); } catch {}
+    const input=v2 ? {...parsed.data,result:parsed.data.resultV2} : parsed.data;
+    if (v2) delete input.resultV2;
+    const result = await termTestWritingGradingService.completeResult(input);
+    try { termJournal?.job('job_completed', input, result); } catch {}
     return res.json({ ok: true, ...result });
   }));
 

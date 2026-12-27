@@ -45,7 +45,7 @@ async function collectJobs(db, service, attempts, slug = 'term-test-2') {
     input: { jobId: row.id, runKey: row.run_key, workerId, result: taskResult(row.task_number) } }));
 }
 
-test('Term 67: immutable exam policy through both callbacks, service recreation and receipt readback', async t=>{
+for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service recreation and receipt readback', async t=>{
   const {db,pool}=await createMiniFixture({completeSchema:true,examOrder:true});
   t.after(()=>db.close());
   await db.exec(await readFile(new URL('../db/017-writing-scope.sql',import.meta.url),'utf8'));
@@ -77,10 +77,13 @@ test('Term 67: immutable exam policy through both callbacks, service recreation 
     const start=createTermTestWritingGradingService({pool,resolveExam:resolveClassExam});
     const jobs=await collectJobs(db,start,[id]);
     const receiver=createTermTestWritingGradingService({pool,syncErpGrades});
+    const exam=await resolveClassExam(db,{test_slug:'term-test-2',definition_version:1,erp_course_class_id:student===900001?1293:8012});
+    if(mode==='v2')jobs.reverse();
     for (const [i,job] of jobs.entries()) {
       const result=job.input.result;
-      result.criteria.forEach((c,k)=>c.bandScore=[[8,7,8,8],[6,6,6,7]][i][k]);
-      result.taskScore=i===0?7.5:6;
+      const taskIndex=job.taskNumber-1;
+      result.criteria.forEach((c,k)=>c.bandScore=[[8,7,8,8],[6,6,6,7]][taskIndex][k]);
+      result.taskScore=taskIndex===0?7.5:6;
       if(i===0) {
         await assert.rejects(receiver.completeResult({...job.input,result:{...result,taskScore:8}}),{code:'WRITING_GRADING_SCORE_MISMATCH'});
         await assert.rejects(receiver.completeResult({...job.input,runKey:'other'}));
@@ -91,12 +94,25 @@ test('Term 67: immutable exam policy through both callbacks, service recreation 
       const bad=structuredClone(job.input);
       bad.result.criteria[0].bandScore=null;
       await send().set('x-writing-test-sync','fixture-only-writer').send(bad).expect(400);
-      await send().set('x-writing-test-sync','fixture-only-writer').send(job.input).expect(200);
+      const {result:ignored,...identity}=job.input;
+      const v2={protocol:'criteria-v2',taskNumber:job.taskNumber,examId:exam?.id??999,
+        halfSum:taskIndex===0?62:50,criteria:result.criteria};
+      const submit=body=>send().set('x-writing-test-sync','fixture-only-writer').send(body);
+      const packet={...identity,resultV2:v2};
+      await submit({...packet,result}).expect(400);
+      await submit({...job.input,result:{...result,protocol:'unknown'}}).expect(400);
+      await submit({...packet,resultV2:{...v2,examId:v2.examId+1}}).expect(409);
+      await submit({...packet,resultV2:{...v2,halfSum:1}}).expect(409);
+      await submit({...packet,resultV2:{...v2,taskNumber:3-job.taskNumber}}).expect(409);
+      if(!exam)await submit(packet).expect(409);
+      assert.equal((await receiver.getStatus(id)).ready,false);
+      await submit(exam && mode==='v2'?packet:job.input).expect(200);
       assert.equal((await receiver.getStatus(id)).ready,i===1);
     }
     const reopened=createTermTestWritingGradingService({pool});
     const receipt=await reopened.getStatus(id);
     assert.equal(receipt.writingScore,want);
+    if(want===7)assert.deepEqual(receipt.tasks.map(r=>r.protocol),Array(2).fill(mode==='v2'?'criteria-v2':'legacy-v1'));
     if(want===7)assert.deepEqual(receipt.tasks.map(r=>r.rawMean),[7.75,6.25]);
     assert.equal(delivered.length,1);
     assert.equal((await receiver.completeResult(jobs[1].input)).status,'duplicate');
@@ -118,6 +134,29 @@ test('Term 67: immutable exam policy through both callbacks, service recreation 
       assert.equal(teacher.body.students.find(s=>s.ref===ref)?.writing.writingScore,want);
     }
     assert.deepEqual((await db.query('SELECT * FROM assessment.term_test_writing_grading_final ORDER BY attempt_id')).rows,before);
+    if (want===7) {
+      const retake=await seedAttempt(db,student);
+      await db.query("UPDATE assessment.term_test_attempt SET writing_scope='lr_only',writing_source_attempt_id=$1,writing_submitted_at=NULL,writing_task_1='',writing_task_2='' WHERE id=$2",[id,retake]);
+      const read=async()=>{
+        const response=await makeApi(start).post('/api/term-tests/result').send({attemptToken:retake}).expect(200);
+        assert.equal(response.body.writing.sourceAttemptId,null);
+        assert.equal(response.body.writing.task2,'');
+        return response.body.writing.grading;
+      };
+      const inherited=await read();
+      assert.equal(inherited.writingScore,7);
+      assert.equal(inherited.verificationRequired,false);
+      assert.deepEqual(inherited.tasks,[]);
+      assert.deepEqual(await read(),inherited);
+      for(const other of [ids[0],null]){
+        await db.query('UPDATE assessment.term_test_attempt SET writing_source_attempt_id=$1 WHERE id=$2',[other,retake]);
+        const held=await read();
+        assert.equal(held.status,'verifying');
+        assert.equal(held.writingScore,null);
+      }
+      const query='SELECT count(*)::integer AS n FROM assessment.term_test_writing_grading_run WHERE attempt_id=$1';
+      assert.equal((await db.query(query,[retake])).rows[0].n,0);
+    }
     console.log({classCode,score:receipt.writingScore,deliveries:delivered.length});
   }
   assert.equal((await createTermTestWritingGradingService({pool}).getStatus(ids[0])).writingScore,6.5);
