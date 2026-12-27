@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {registerHooks} from 'node:module';
+import {readdir,readFile} from 'node:fs/promises';
+import {pathToFileURL} from 'node:url';
+import path from 'node:path';
+
+const directory=path.resolve('test');
+const testPrefix=pathToFileURL(directory).href+'/';
+const sourceFiles=(await readdir(directory)).filter(name=>name.endsWith('.test.js')).sort();
+const tests=[];
+let current;
+globalThis.collectNativeTest=(name,options)=>{
+ assert.equal(typeof name,'string');
+ tests.push({file:current,name,skip:typeof options==='object'&&Boolean(options.skip),todo:typeof options==='object'&&Boolean(options.todo)});
+};
+const shimSource='export const test=globalThis.collectNativeTest; export default test;';
+const shim='data:text/javascript,'+encodeURIComponent(shimSource);
+const hook=registerHooks({resolve(specifier,context,nextResolve){
+ if(specifier==='node:test'&&context.parentURL?.startsWith(testPrefix))return {url:shim,shortCircuit:true};
+ return nextResolve(specifier,context);
+}});
+for(const name of sourceFiles){
+ current=path.join(directory,name);
+ const content=await readFile(current,'utf8');
+ assert.match(content,/import test from 'node:test'/);
+ assert.doesNotMatch(content,/\b(?:test)\.(?:skip|only|todo)|\bt\.test\(/);
+ const previous=tests.length;
+ await import(pathToFileURL(current).href);
+ assert.ok(tests.length>previous,name);
+}
+hook.deregister();
+assert.ok(new Set(tests.map(row=>row.file+'\0'+row.name)).size===tests.length,'Test names must be unique per file.');
+console.log(JSON.stringify({type:'inventory',files:sourceFiles.length,cases:tests.length}));
+const rank=['recovery.test.js','http.test.js','attempts.test.js','pulse-clock.test.js','draft-scroll.test.js'];
+const order=test=>{const i=rank.indexOf(path.basename(test.file));return i<0?rank.length:i;};
+tests.sort((a,b)=>order(a)-order(b));
+const filter=process.argv[2];
+const selected=filter?tests.filter(test=>path.basename(test.file).includes(filter)):tests;
+assert.ok(selected.length);
+let passed=0,failed=0,skipped=0;
+for(const test of selected){
+ const safeName=test.name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+ const args=['--test','--test-reporter=tap','--test-name-pattern=^'+safeName+'$',test.file];
+ const result=spawnSync(process.execPath,args,{encoding:'utf8',timeout:45000,maxBuffer:4*1024*1024});
+ const stdout=result.stdout??'';
+ const confirmed=result.status===0&&(test.skip||test.todo?/^# (?:skipped|todo) 1$/m.test(stdout):/^# pass 1$/m.test(stdout));
+ if(!confirmed){failed++;console.error(stdout.slice(-3500));console.error(result.stderr?.slice(-1000));}
+ else if(test.skip||test.todo)skipped++;else passed++;
+ console.log(JSON.stringify({type:'case',file:path.basename(test.file),name:test.name,passed:confirmed,milliseconds:Date.now(),exit:result.status,signal:result.signal}));
+}
+console.log(JSON.stringify({type:'summary',passed,failed,skipped,total:selected.length}));
+if(failed)process.exitCode=1;
