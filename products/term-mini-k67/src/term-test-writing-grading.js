@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {reviewEvidence} from './writing-evidence.js';
 import {reviewLength} from './writing-length.js';
 import { inheritedWriting } from './writing-inherited.js';
@@ -594,7 +595,7 @@ export function createTermTestWritingGradingService({ pool, syncErpGrades = null
         job.id::text, job.status, job.job_type, job.worker_id,
         COALESCE(job.lease_until > clock_timestamp(), false) AS lease_live,
         run.id::text AS run_id, run.run_key, run.task_number, run.attempt_id::text AS attempt_id,
-        run.result_json->'policy' AS policy,attempt.writing_scope,run.status AS run_status,run.result_json->>'gradingMethod' AS grading_method
+        run.result_json->'policy' AS policy,run.result_json AS saved_result,attempt.writing_scope,run.status AS run_status,run.result_json->>'gradingMethod' AS grading_method
       FROM assessment.term_test_writing_grading_job AS job
       JOIN assessment.term_test_writing_grading_run AS run ON run.id = job.run_id
       JOIN assessment.term_test_attempt AS attempt ON attempt.id=run.attempt_id
@@ -610,6 +611,19 @@ export function createTermTestWritingGradingService({ pool, syncErpGrades = null
       if (result?.protocol==='criteria-v2' && (!job.policy || result.examId!==job.policy.examId ||
           result.taskNumber!==Number(job.task_number) || result.halfSum!==sumBands(result.taskNumber,result.criteria))) {
         throw new TermTestWritingGradingError('WRITING_GRADING_RESULT_MISMATCH','Gói chấm khác kỳ, Task hoặc tổng mức.',409);
+      }
+      // Check the canonical result before acknowledging a retry, including pending delivery.
+      // Old classes and blank-rule receipts retain their original callback behavior.
+      if (job.policy && job.run_status === 'complete' && job.grading_method !== 'blank_rule' &&
+          job.writing_scope !== 'lr_only') {
+        const replay = normalizeTaskResult(Number(job.task_number), result);
+        const saved = job.saved_result;
+        if (saved.taskNumber !== replay.taskNumber || saved.taskScore !== replay.taskScore ||
+            saved.report !== replay.report || !isDeepStrictEqual(saved.criteria, replay.criteria) ||
+            saved.halfSum !== sumBands(replay.taskNumber, replay.criteria)) {
+          throw new TermTestWritingGradingError('WRITING_GRADING_RECEIPT_CONFLICT',
+            'Đã nhận kết quả khác cho Task này. Giữ bản đã lưu để đối chiếu.', 409);
+        }
       }
       if (job.status === 'complete') {
         return { status: 'duplicate', grading: await readStatus(client, job.attempt_id), portalSyncRequired: false };

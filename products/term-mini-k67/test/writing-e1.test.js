@@ -108,7 +108,28 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
       await submit({...packet,resultV2:{...v2,taskNumber:3-job.taskNumber}}).expect(409);
       if(!exam)await submit(packet).expect(409);
       assert.equal((await receiver.getStatus(id)).ready,false);
-      await submit(exam && mode==='v2'?packet:job.input).expect(200);
+      const sent=exam && mode==='v2'?packet:job.input;
+      await submit(sent).expect(200);
+      const confirmed=await receiver.getStatus(id);
+      const count=delivered.length;
+      const duplicate=await submit(sent).expect(200);
+      assert.equal(duplicate.body.status,'duplicate');
+      if(exam) {
+        for(const mutation of ['feedback','band','report']){
+          const changed=structuredClone(sent);
+          const data=changed.resultV2??changed.result;
+          if(mutation==='feedback')data.criteria[0].feedback='Different feedback';
+          if(mutation==='report')data.report='Different report';
+          if(mutation==='band'){
+            const a=data.criteria[0],b=data.criteria[3];
+            a.bandScore-=1;
+            b.bandScore+=1;
+          }
+          await submit(changed).expect(409);
+        }
+        assert.deepEqual(await receiver.getStatus(id),confirmed);
+        assert.equal(delivered.length,count);
+      }
       assert.equal((await receiver.getStatus(id)).ready,i===1);
     }
     const reopened=createTermTestWritingGradingService({pool});
