@@ -112,7 +112,11 @@ patch("    if (viewUrl) {",'''    if (viewUrl) {
       const binding=source.result_json?.policy;
       const guidance=runs.length===1 && source.exact_submission && Number(source.task_number)===2 &&
         binding?.slug==='mini-test-k56' && binding.task===2 && source.status==='complete'
-        ? readMiniReview(source.essay_text,binding,viewUrl) : null;''')
+        ? readMiniReview(source.essay_text,binding,viewUrl) : null;
+      if (!guidance && runs.some(run=>run.result_json?.policy)) {
+        return { status:'review_required', reviewReason:'submission_mismatch',
+          ready:true, mode:'homework', readyAt:source.ready_at };
+      }''')
 patch("mode: 'homework', lmsUrl: viewUrl,", "mode: 'homework', lmsUrl: viewUrl, ...(guidance ? {guidance} : {}),")
 s="import {readMiniReview} from './mini-guidance.js';\n"+s
 patch('lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json)', "reviewTextSha256:typeof run.essay_text==='string' ? crypto.createHash('sha256').update(run.essay_text,'utf8').digest('hex') : null,"+'\n        '+'lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json)')

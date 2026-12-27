@@ -127,6 +127,18 @@ for (const profile of profiles) for(const active of [false,true]) {
       assert.deepEqual(await read(),ready);
       if(active){
         assert.equal(ready.guidance.revision,1);
+        // A stray pending row sorts before Task 2 and has no result_json.
+        // It must neither crash status nor let a versioned receipt fall back to legacy.
+        await db.query(`INSERT INTO assessment.term_test_writing_grading_run
+          (attempt_id,task_number,grading_version,run_key,prompt_text,essay_text)
+          SELECT attempt_id,1,grading_version,$2,'Synthetic','' FROM assessment.term_test_writing_grading_run
+          WHERE attempt_id=$1 AND task_number=2`,[submission.attemptToken,randomUUID()]);
+        const mixed=await read();
+        assert.equal(mixed.reviewReason,'submission_mismatch');
+        assert.equal(mixed.lmsUrl,undefined);
+        assert.equal(mixed.guidance,undefined);
+        await db.query('DELETE FROM assessment.term_test_writing_grading_run WHERE attempt_id=$1 AND task_number=1',[submission.attemptToken]);
+        assert.deepEqual(await read(),ready);
         assert.deepEqual(ready.guidance.notes.map(n=>[n.kind,n.value]),[['correction','get'],['question',null]]);
         const released=new Date(ready.readyAt).getTime()+7200000;
         for(const when of [released-1,released]){
@@ -135,8 +147,18 @@ for (const profile of profiles) for(const active of [false,true]) {
           assert.equal(!!view.lmsUrl,when===released);
         }
         await db.query("UPDATE assessment.term_test_attempt SET writing_task_2='Another draft' WHERE id=$1",[submission.attemptToken]);
-        assert.equal((await read()).guidance,undefined);
-      }else assert.equal(ready.guidance,undefined);
+        const mismatch=await read();
+        assert.equal(mismatch.guidance,undefined);
+        assert.equal(mismatch.lmsUrl,undefined,'Do not expose a different essay');
+        assert.equal(mismatch.status,'review_required');
+        assert.equal(mismatch.reviewReason,'submission_mismatch');
+        assert.equal(studentWritingGrading(profile.slug,mismatch,released-1).reviewReason,undefined);
+        assert.equal(studentWritingGrading(profile.slug,mismatch,released).reviewReason,'submission_mismatch');
+      }else {
+        assert.equal(ready.guidance,undefined);
+        assert.equal(ready.lmsUrl,homeworkUrl);
+        assert.equal(ready.reviewReason,undefined);
+      }
     }else{
       const want=active?6.5:6;
       assert.equal(r.score,want);
