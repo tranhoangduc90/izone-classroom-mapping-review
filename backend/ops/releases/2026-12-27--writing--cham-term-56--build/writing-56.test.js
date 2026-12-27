@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {test} from 'node:test';
+import {createMiniFixture} from './helpers/mini-answer-sheet-fixture.js';
+import {createTermTestWritingGradingService} from '../src/k56-live/term-test-writing-grading.js';
+import {createExamPublisher} from '../src/k56-live/portal-sync/client/exam-source.mjs';
+
+const profiles = [
+  {slug:'term-test-1-k56', task:2},
+  {slug:'term-test-2-k56', task:1},
+  {slug:'mini-test-k56', task:2, homework:true},
+];
+const homeworkUrl = 'https://ducizone.ddns.net/writing/shared/writing-essays/'+'a'.repeat(48)+'/view?v=1';
+
+async function setup(t, profile, active) {
+  const {db,pool}=await createMiniFixture({completeSchema:true,examOrder:true});
+  t.after(()=>db.close());
+  if (!process.env.K67_ORDER_NATIVE_URL) {
+    await db.exec('ALTER TABLE assessment.term_test_attempt ADD PRIMARY KEY (id)');
+  }
+  await db.exec(await readFile(new URL('../db/k56-offline-fixture.sql',import.meta.url),'utf8'));
+  await db.query(`INSERT INTO assessment.test_definition
+    (slug,title,version,listening_definition,reading_definition,is_active)
+    SELECT $1,$1,1,listening_definition,reading_definition,true
+    FROM assessment.test_definition WHERE slug='mini-test-lesson-5' `,[profile.slug]);
+  await db.exec('CREATE ROLE k56_shared_api');
+  await db.exec('BEGIN;'+await readFile(new URL('../db/class-policy.sql',import.meta.url),'utf8')+'COMMIT;');
+  if (active) await db.exec("UPDATE assessment_k56.writing_activation SET activated_at=clock_timestamp()");
+  await db.query('INSERT INTO assessment_k56.term_test_class_access VALUES ($1,1293,true)',[profile.slug]);
+  return {db,pool};
+}
+
+async function insertAttempt(db, {slug,task}, student) {
+  const {rows:[attempt]}=await db.query(`INSERT INTO assessment.term_test_attempt
+    (client_submission_id,test_slug,definition_version,erp_course_class_id,class_name_snapshot,
+    erp_student_contact_id,student_name_snapshot,listening_answers,listening_result,listening_submitted_at,
+    reading_answers,reading_result,reading_submitted_at,completed_at,combined_result,
+    writing_task_1,writing_task_2,writing_started_at,writing_updated_at,writing_submitted_at,exam_mode,attempt_mode)
+    VALUES ($1,$2,1,1293,'IC2304',$3,'Synthetic learner','{}','{}',now(),
+      '{}','{}',now(),now(),'{}',$4,$5,now(),now(),now(),'lis_first','cbt') RETURNING id `,
+    [randomUUID(),slug,student,task===1?'Synthetic Task 1':'',task===2?'Synthetic Task 2':'']);
+  await db.query('INSERT INTO assessment_k56.term_test_roster VALUES ($1,1293,$2,true)',[slug,student]);
+  return {attemptToken:attempt.id,testSlug:slug,task1:'Synthetic Task 1',task2:'Synthetic Task 2',
+    taskDefinitions:[{id:'task'+task,prompt:'Synthetic prompt'}]};
+}
+
+function resultFor({task,homework}, score=6) {
+  if(homework)return {mode:'homework',lmsUrl:homeworkUrl};
+  const components={TA:['ta_key_features_overview','ta_data_support'],
+    TR:['tr_task_coverage','tr_position','tr_idea_development'],
+    CC:['cc_organization','cc_cohesive_devices','cc_referencing'],
+    LR:['lr_range','lr_word_choice','lr_word_formation_spelling'],GRA:['gra_detail']};
+  return {taskScore:score,report:'Synthetic report',criteria:[task===1?'TA':'TR','CC','LR','GRA'].map(code=>({
+    code,bandScore:score,feedback:'Synthetic feedback',components:components[code].map(id=>({code:id,label:id,feedback:'Synthetic detail'})),
+  }))};
+}
+
+async function startCollect(db, service, profile, student, workerId) {
+  const submission=await insertAttempt(db,profile,student);
+  await service.ensureSubmission(submission);
+  const [dispatch]=await service.claimJobs({workerId,limit:1,testSlug:profile.slug});
+  assert.equal(dispatch.jobType,'dispatch');
+  await service.completeDispatch({jobId:dispatch.jobId,workerId,sourceRecordId:'synthetic-record'});
+  await db.query(`UPDATE assessment.term_test_writing_grading_job
+    SET next_attempt_at=now() WHERE idempotency_key=$1 `,[dispatch.runKey+':collect']);
+  const [collect]=await service.claimJobs({workerId,limit:1,testSlug:profile.slug});
+  assert.equal(collect.jobType,'collect');
+  return {submission,input:{jobId:collect.jobId,workerId,runKey:collect.runKey,result:resultFor(profile)}};
+}
+
+async function readResult(db, submission) {
+  const {rows:[row]}=await db.query(`SELECT final.writing_score::float AS score,run.task_number,
+    run.result_json,job.status,job.attempt_count
+    FROM assessment.term_test_writing_grading_final final
+    JOIN assessment.term_test_writing_grading_run run ON run.attempt_id=final.attempt_id
+    JOIN assessment.term_test_writing_grading_job job ON job.run_id=run.id AND job.job_type='collect'
+    WHERE final.attempt_id=$1 AND final.status='ready' `,[submission.attemptToken]);
+  return row;
+}
+
+for (const profile of profiles) for(const active of [false,true]) {
+  test(profile.slug+' first grant '+(active?'after':'before')+' activation',async t=>{
+    const {db,pool}=await setup(t,profile,active);
+    await db.exec("UPDATE assessment_k56.writing_activation SET activated_at=clock_timestamp(); UPDATE assessment_k56.term_test_class_access SET enabled=false; UPDATE assessment_k56.term_test_class_access SET enabled=true");
+    const sent=[];
+    const syncErpGrades=async data=>{sent.push(data);return {status:'synced'};};
+    const service=createTermTestWritingGradingService({pool,syncErpGrades,classPolicyReader:true});
+    const {input,submission}=await startCollect(db,service,profile,900001,'synthetic-worker');
+    if(!profile.homework){
+      input.result.criteria[0].bandScore=7;
+      await assert.rejects(service.completeResult({...input,result:{...input.result,taskScore:7}}),{code:'WRITING_GRADING_SCORE_MISMATCH'});
+      const missing=structuredClone(input);
+      missing.result.criteria[1].components.pop();
+      await assert.rejects(service.completeResult(missing),{code:'WRITING_GRADING_INCOMPLETE_COMPONENTS'});
+    }
+    const receiver=createTermTestWritingGradingService({pool,syncErpGrades,classPolicyReader:false});
+    await receiver.completeResult(input);
+    const r=await readResult(db,submission);
+    if(profile.homework){
+      assert.equal(r.score,null);
+      assert.equal(r.result_json.mode,'homework');
+      assert.equal(r.result_json.lmsUrl,homeworkUrl);
+      assert.equal(sent.length,0);
+    }else{
+      const want=active?6.5:6;
+      assert.equal(r.score,want);
+      assert.equal(r.result_json.taskScore,6);
+      if(active)assert.equal(r.result_json.rawMean,6.25);
+      assert.equal(sent.length,1);
+      assert.equal(sent[0].grades.writing,want);
+      assert.equal((await receiver.getStatus(submission.attemptToken)).writingScore,want);
+    }
+    assert.equal((await receiver.completeResult(input)).status,'duplicate');
+    assert.equal(sent.length,profile.homework?0:1);
+  });
+}
