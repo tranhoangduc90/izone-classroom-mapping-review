@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { speakingProviderCall, withSpeakingProviderPart, withSpeakingWorkerProviderMetrics } from './speaking-provider-journal.js';
+import { observeSpeakingUsage, speakingProviderCall, withSpeakingProviderPart, withSpeakingWorkerProviderMetrics } from './speaking-provider-journal.js';
 import { MAX_SPEAKING_CONVERSATION_CHARS } from './speaking-conversation-snapshot.js';
 import { createSpeakingHomeworkService } from './speaking-homework.js';
 import { readSpeakingShare } from './speaking-share-reader.js';
@@ -93,7 +93,9 @@ export async function analyzeDoctorConversation(part, conversation, catalog,
       signal: AbortSignal.timeout(45_000),
     });
     if (!response.ok) throw new Error(`DOCTOR_AI_HTTP_${response.status}`);
-    return parseAiBody(await response.json());
+    const body = await response.json();
+    observeSpeakingUsage('analysis',body);
+    return parseAiBody(body);
   }
 
   const resolve = match => {

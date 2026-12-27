@@ -3,7 +3,7 @@
 // Không thay ngưỡng, tự công nhận, đổi provider hoặc ghi trạng thái bài.
 import {createHash} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
-import {speakingProviderCall} from './speaking-provider-journal.js';
+import {speakingProviderCall,observeSpeakingUsage} from './speaking-provider-journal.js';
 
 function failure(code,cause){
   const error=new Error(code,{cause});error.code=code;error.stage='ai_verification';return error;
@@ -199,7 +199,7 @@ export async function fetchSpeakingEvidence(endpoint,options,{
       const response=await speakingProviderCall('check_ai',call,{attempt:attempt+1,reason:attempt?'correction':'initial',branch})(endpoint,{...options,body:JSON.stringify({...input,prompt:prompt+correction}),signal:AbortSignal.timeout(Math.min(45_000,remaining))});
       if(!response.ok){const e=failure(`AI_HTTP_${response.status}`);e.permanent=response.status<500&&![408,409,429].includes(response.status);throw e;}
       let data;
-      try{data=await response.json();}catch(cause){throw failure('AI_RESPONSE_JSON_INVALID',cause);}
+      try{data=await response.json();observeSpeakingUsage(branch==='completion'?'completion':'evidence',data);}catch(cause){throw failure('AI_RESPONSE_JSON_INVALID',cause);}
       const raw=data?.candidates?.[0]?.content?.parts?.map(p=>p?.text||'').join('')||data?.text;
       if(typeof raw!=='string'||!raw.trim())throw failure('AI_EMPTY');
       lastRaw=raw;
