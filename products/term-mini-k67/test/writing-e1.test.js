@@ -1,0 +1,147 @@
+import { resolveClassExam } from '../src/writing-class-policy.js';
+import request from 'supertest';
+import { createApp } from '../src/app.js';
+import { calculateWritingTaskScore, calculateTermTestWritingOverall } from '../src/term-test-writing-grading.js';
+import { finalHalf, sumBands } from '../src/writing-policy.js';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { createMiniFixture } from './helpers/mini-answer-sheet-fixture.js';
+import { createTermTestWritingGradingService } from '../src/term-test-writing-grading.js';
+const workerId = 'synthetic-writer';
+async function seedAttempt(db, studentId, slug = 'term-test-2') {
+  const { rows: [row] } = await db.query(`INSERT INTO assessment.term_test_attempt
+    (client_submission_id,test_slug,definition_version,erp_course_class_id,class_name_snapshot,
+    erp_student_contact_id,student_name_snapshot,listening_answers,listening_result,listening_submitted_at,
+    reading_answers,reading_result,reading_submitted_at,completed_at,combined_result,
+    writing_task_1,writing_task_2,writing_started_at,writing_updated_at,writing_submitted_at,exam_mode,exam_delivery)
+    VALUES ($1,$2,1,$4,$5,$3,'Synthetic learner','{}','{}',now(),
+    '{}','{}',now(),now(),'{}','Synthetic Task 1','Synthetic Task 2',now(),now(),now(),'lis_first','cbt')
+    RETURNING id`, [randomUUID(), slug, studentId,studentId===900001?1293:8012,studentId===900001?'IC2304':'IC8012']);
+  return row.id;
+}
+
+function taskResult(taskNumber) {
+  return { taskScore: 6, criteria: [taskNumber === 1 ? 'TA' : 'TR', 'CC', 'LR', 'GRA']
+    .map(code => ({ code, bandScore: 6, feedback: 'Synthetic feedback' })) };
+}
+
+async function collectJobs(db, service, attempts, slug = 'term-test-2') {
+  const taskNumbers = slug === 'term-test-1' ? [2] : [1, 2];
+  for (const attemptToken of attempts) {
+    await service.ensureSubmission({ attemptToken, testSlug: slug,
+      taskDefinitions: taskNumbers.map(n => ({ id: `task${n}`, prompt: 'Synthetic writing prompt' })) });
+  }
+  await db.query(`INSERT INTO assessment.term_test_writing_grading_job
+    (run_id,job_type,idempotency_key,status,worker_id,leased_at,lease_until)
+    SELECT id,'collect',run_key||':collect','processing',$1,now(),now()+interval '10 minutes'
+    FROM assessment.term_test_writing_grading_run WHERE attempt_id=ANY($2::uuid[])`, [workerId, attempts]);
+  const { rows } = await db.query(`SELECT job.id,run.run_key,run.attempt_id,run.task_number
+    FROM assessment.term_test_writing_grading_job AS job
+    JOIN assessment.term_test_writing_grading_run AS run ON run.id=job.run_id
+    WHERE job.job_type='collect' AND run.attempt_id=ANY($1::uuid[]) ORDER BY run.task_number`, [attempts]);
+  return rows.map(row => ({ attemptId: row.attempt_id, taskNumber: row.task_number,
+    input: { jobId: row.id, runKey: row.run_key, workerId, result: taskResult(row.task_number) } }));
+}
+
+test('Term 67: immutable exam policy through both callbacks, service recreation and receipt readback', async t=>{
+  const {db,pool}=await createMiniFixture({completeSchema:true,examOrder:true});
+  t.after(()=>db.close());
+  await db.exec(await readFile(new URL('../db/017-writing-scope.sql',import.meta.url),'utf8'));
+  await db.query("INSERT INTO assessment.test_definition (slug,title,version,listening_definition,reading_definition,is_active) SELECT 'term-test-2','Demo',1,listening_definition,reading_definition,true FROM assessment.test_definition WHERE slug='mini-test-lesson-5'");
+  const ids=[];
+  const ddl=await readFile(new URL('../db/writing-class-policy.sql',import.meta.url),'utf8');
+  await db.exec('BEGIN;'+ddl+'COMMIT;');
+  await db.exec("UPDATE assessment.writing_activation SET activated_at=clock_timestamp() WHERE slug='term-test-2'");
+  await db.exec("INSERT INTO mapping.classroom_course_mapping VALUES(8012,'IC8012'); UPDATE mapping.student_mapping_review SET erp_course_class_id=8012 WHERE erp_student_contact_id=900002");
+  await db.exec("UPDATE assessment.writing_activation SET activated_at=NULL");
+  const context=await readFile(new URL('../db/001-context.sql',import.meta.url),'utf8');
+  for (const name of ['reviewer_account','reviewer_session','reviewer_class_access']) {
+    if (!(await db.query('SELECT to_regclass($1) AS present',['mapping.'+name])).rows[0].present) {
+      const from=context.indexOf('CREATE TABLE mapping.'+name+' (');
+      assert.ok(from>=0);
+      await db.exec(context.slice(from,context.indexOf(');',from)+2));
+    }
+  }
+  const makeApi=service=>request(createApp({pool,config:{authMode:'legacy',legacyReviewToken:'fixture-only-key',
+    allowedOrigins:new Set(),trustProxyHops:0,writingTestSyncSecret:'fixture-only-writer',term2ParallelEntryMode:'on'},
+    termTestWritingGradingService:service,
+    termTestAssetService:{supports:()=>true,getTiming:()=>({writingDurationMinutes:60}),
+      getContent:async()=>({writing:{tasks:[1,2].map(n=>({id:'task'+n,prompt:'Synthetic writing prompt'}))}})}}));
+  for(const [student,classCode,want] of [[900001,'IC2304',6.5],[900002,'IC8012',7]]) {
+    const id=await seedAttempt(db,student);
+    ids.push(id);
+    const delivered=[];
+    const syncErpGrades=async payload=>{delivered.push(payload);return {status:'synced'};};
+    const start=createTermTestWritingGradingService({pool,resolveExam:resolveClassExam});
+    const jobs=await collectJobs(db,start,[id]);
+    const receiver=createTermTestWritingGradingService({pool,syncErpGrades});
+    for (const [i,job] of jobs.entries()) {
+      const result=job.input.result;
+      result.criteria.forEach((c,k)=>c.bandScore=[[8,7,8,8],[6,6,6,7]][i][k]);
+      result.taskScore=i===0?7.5:6;
+      if(i===0) {
+        await assert.rejects(receiver.completeResult({...job.input,result:{...result,taskScore:8}}),{code:'WRITING_GRADING_SCORE_MISMATCH'});
+        await assert.rejects(receiver.completeResult({...job.input,runKey:'other'}));
+      }
+      const api=makeApi(receiver);
+      const send=()=>api.post('/api/term-tests/writing-grading/jobs/result');
+      await send().send(job.input).expect(401);
+      const bad=structuredClone(job.input);
+      bad.result.criteria[0].bandScore=null;
+      await send().set('x-writing-test-sync','fixture-only-writer').send(bad).expect(400);
+      await send().set('x-writing-test-sync','fixture-only-writer').send(job.input).expect(200);
+      assert.equal((await receiver.getStatus(id)).ready,i===1);
+    }
+    const reopened=createTermTestWritingGradingService({pool});
+    const receipt=await reopened.getStatus(id);
+    assert.equal(receipt.writingScore,want);
+    if(want===7)assert.deepEqual(receipt.tasks.map(r=>r.rawMean),[7.75,6.25]);
+    assert.equal(delivered.length,1);
+    assert.equal((await receiver.completeResult(jobs[1].input)).status,'duplicate');
+    assert.equal(delivered.length,1);
+    assert.deepEqual(await reopened.getStatus(id),receipt);
+    assert.equal(delivered[0].grades.writing,want);
+    assert.equal(delivered[0].attemptToken,id);
+    assert.equal(delivered[0].studentId,String(student));
+    assert.equal(delivered[0].classId,student===900001?'1293':'8012');
+    const api=makeApi(reopened);
+    const ref=student===900001?'11111111-1111-4111-8111-111111111111':'44444444-4444-4444-8444-444444444444';
+    const url='/api/term-tests/teacher/results?class='+classCode+'&test=term-test-2';
+    await api.get(url).expect(401);
+    const before=(await db.query('SELECT * FROM assessment.term_test_writing_grading_final ORDER BY attempt_id')).rows;
+    for (let n=0;n<2;n++){
+      const learner=await api.post('/api/term-tests/result').send({attemptToken:id}).expect(200);
+      assert.equal(learner.body.writing.grading.writingScore,want);
+      const teacher=await api.get(url).set('x-review-token','fixture-only-key').expect(200);
+      assert.equal(teacher.body.students.find(s=>s.ref===ref)?.writing.writingScore,want);
+    }
+    assert.deepEqual((await db.query('SELECT * FROM assessment.term_test_writing_grading_final ORDER BY attempt_id')).rows,before);
+    console.log({classCode,score:receipt.writingScore,deliveries:delivered.length});
+  }
+  assert.equal((await createTermTestWritingGradingService({pool}).getStatus(ids[0])).writingScore,6.5);
+});
+test('Twenty synthetic examples with the same means, legacy and final-only rounding',()=>{
+  const rows=[
+    [[6],6,6],[[4.75],4.5,5],[[6.25],6,6.5],[[7],7,7],[[6],6,6],
+    [[7],7,7],[[6.25],6,6.5],[[6.25],6,6.5],[[6.5],6.5,6.5],[[6.75],6.5,7],
+    [[5.25],5,5.5],[[5.25],5,5.5],[[6.5],6.5,6.5],[[5.5],5.5,5.5],[[5.25],5,5.5],
+    [[7.75,6.25],6.5,7],[[5.25,5.25],5,5.5],[[6,6],6,6],[[6.25,4.75],5,5.5],[[5.25,5.5],5.5,5.5]
+  ];
+  let changed=0;
+  for(const [index,[means,old,want]] of rows.entries()){
+    const sums=[],tasks=[];
+    means.forEach((mean,i)=>{
+      const task=means.length===2?i+1:index<10?2:1;
+      const bands=[task===1?'TA':'TR','CC','LR','GRA'].map((code,k)=>({code,
+        bandScore:(Math.floor(mean*2)+(k<mean*8%4?1:0))/2}));
+      tasks.push(calculateWritingTaskScore(bands));
+      sums.push(sumBands(task,bands));
+    });
+    assert.equal(tasks.length===1?tasks[0]:calculateTermTestWritingOverall(...tasks),old);
+    assert.equal(finalHalf(sums),want);
+    if(finalHalf(sums)!==old) changed++;
+  }
+  assert.equal(changed,11);
+});

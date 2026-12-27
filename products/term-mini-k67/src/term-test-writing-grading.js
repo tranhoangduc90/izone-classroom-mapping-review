@@ -4,6 +4,7 @@
 // Kết quả: giao diện học viên chỉ đọc một bản kết quả hoàn chỉnh; việc lỗi được giữ lại để thử lại hoặc giáo viên kiểm tra.
 // Khi lỗi: transaction rollback toàn bộ thay đổi của bước hiện tại và trả mã lỗi không chứa nội dung bài viết.
 
+import { examPolicy, sumBands, finalHalf } from './writing-policy.js';
 import crypto from 'node:crypto';
 import { buildErpGradePayload, deliverErpGrades } from './erp-sync.js';
 
@@ -265,7 +266,7 @@ async function readStatus(client, attemptToken) {
 }
 
 async function refreshFinal(client, attemptId) {
-  const runsResult = await client.query(`SELECT id::text, task_number, task_score, status
+  const runsResult = await client.query(`SELECT id::text, task_number, task_score, status, result_json
   FROM assessment.term_test_writing_grading_run
   WHERE attempt_id = $1::uuid
     AND grading_version = $2
@@ -286,7 +287,13 @@ async function refreshFinal(client, attemptId) {
     ON CONFLICT (attempt_id) DO NOTHING;`, [attemptId, GRADING_VERSION]);
     return null;
   }
-  const writingScore = task1
+  const policy = runsResult.rows.find(r=>r.result_json?.policy)?.result_json.policy;
+  if (policy && (policy.version !== 'term-final-half-v2' || runsResult.rows.length !== policy.required.length ||
+      runsResult.rows.some((r,i)=>Number(r.task_number)!==policy.required[i] ||
+        r.result_json.policy?.examId!==policy.examId || r.result_json.policy?.version!==policy.version))) {
+    throw new TermTestWritingGradingError('WRITING_EXAM_MISMATCH','Cần xác minh kỳ thi và các Task.',409);
+  }
+  const writingScore = policy ? finalHalf(runsResult.rows.map(r=>r.result_json.halfSum)) : task1
     ? calculateTermTestWritingOverall(task1.task_score, task2.task_score)
     : validateBand(task2.task_score, 'Task 2');
   await client.query(`INSERT INTO assessment.term_test_writing_grading_final (
@@ -314,7 +321,7 @@ async function refreshFinal(client, attemptId) {
   return writingScore;
 }
 
-export function createTermTestWritingGradingService({ pool, syncErpGrades = null }) {
+export function createTermTestWritingGradingService({ pool, syncErpGrades = null, resolveExam = null }) {
   async function lockAttemptForJob(client, jobId) {
     // Lock the attempt before any job/run rows. The final result references both
     // Task runs, so taking a Task lock first can deadlock with a duplicate callback.
@@ -334,7 +341,7 @@ export function createTermTestWritingGradingService({ pool, syncErpGrades = null
   }
 
   async function ensureSubmissionInTransaction(client, {attemptToken,testSlug,taskDefinitions}) {
-    const attemptResult = await client.query(`SELECT id::text, test_slug, writing_scope,
+    const attemptResult = await client.query(`SELECT id::text, test_slug, writing_scope, definition_version, erp_course_class_id,
       writing_task_1, writing_task_2, writing_submitted_at
     FROM assessment.term_test_attempt
     WHERE id = $1::uuid
@@ -366,6 +373,10 @@ export function createTermTestWritingGradingService({ pool, syncErpGrades = null
         500
       );
     }
+    const policy = resolveExam ? examPolicy(await resolveExam(client, attempt), attempt) : null;
+    if (policy && (taskNumbers.length !== policy.required.length || policy.required.some(n=>!taskNumbers.includes(n)))) {
+      throw new TermTestWritingGradingError('WRITING_GRADING_TASKS_INVALID','Thiếu Task của kỳ thi.',409);
+    }
     for (const taskNumber of taskNumbers) {
       const source = taskSource(taskDefinitions, taskNumber);
       const runKey = buildRunKey(testSlug, attemptToken, taskNumber);
@@ -388,7 +399,7 @@ export function createTermTestWritingGradingService({ pool, syncErpGrades = null
         source.prompt,
         source.imageUrl,
         essays[taskNumber],
-        countWords(essays[taskNumber]),blank?'complete':'queued',blank?0:null,ruleResult?JSON.stringify(ruleResult):null
+        countWords(essays[taskNumber]),blank?'complete':'queued',blank?0:null,policy ? JSON.stringify({...ruleResult,policy, ...(blank ? {halfSum:0} : {})}) : ruleResult?JSON.stringify(ruleResult):null
       ]);
       const runResult = await client.query(`SELECT id::text,status
       FROM assessment.term_test_writing_grading_run
@@ -575,7 +586,7 @@ export function createTermTestWritingGradingService({ pool, syncErpGrades = null
         job.id::text, job.status, job.job_type, job.worker_id,
         COALESCE(job.lease_until > clock_timestamp(), false) AS lease_live,
         run.id::text AS run_id, run.run_key, run.task_number, run.attempt_id::text AS attempt_id,
-        attempt.writing_scope,run.status AS run_status,run.result_json->>'gradingMethod' AS grading_method
+        run.result_json->'policy' AS policy,attempt.writing_scope,run.status AS run_status,run.result_json->>'gradingMethod' AS grading_method
       FROM assessment.term_test_writing_grading_job AS job
       JOIN assessment.term_test_writing_grading_run AS run ON run.id = job.run_id
       JOIN assessment.term_test_attempt AS attempt ON attempt.id=run.attempt_id
@@ -603,6 +614,16 @@ export function createTermTestWritingGradingService({ pool, syncErpGrades = null
         if (grading.ready) return { status: 'accepted', grading, portalSyncRequired: true, attemptId: job.attempt_id };
       }
       const normalized = normalizeTaskResult(Number(job.task_number), result);
+      if (job.policy) {
+        if ((result.protocol !== undefined && result.protocol !== 'legacy-v1')
+          || (result.taskNumber !== undefined && result.taskNumber !== Number(job.task_number))) {
+          throw new TermTestWritingGradingError('WRITING_GRADING_RESULT_MISMATCH','Gói chấm không khớp.',409);
+        }
+        normalized.policy = job.policy;
+        normalized.protocol = 'legacy-v1';
+        normalized.halfSum = sumBands(Number(job.task_number),result.criteria);
+        normalized.rawMean = normalized.halfSum / 8;
+      }
 
       for (const criterion of normalized.criteria) {
         await client.query(`INSERT INTO assessment.term_test_writing_grading_criterion (
