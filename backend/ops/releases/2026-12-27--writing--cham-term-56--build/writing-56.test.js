@@ -143,6 +143,14 @@ for (const profile of profiles) for(const active of [false,true]) {
       assert.equal(status.tasks[0].report,'Thiếu từ nên áp trần điểm 5.');
     }
     assert.equal((await receiver.completeResult(input)).status,'duplicate');
+    if(active){
+      const changed=structuredClone(input);
+      if(profile.homework)changed.result.lmsUrl=homeworkUrl.replace('?v=1','?v=2');
+      else changed.result.criteria[0].components[0].feedback='Different explanation';
+      const before=await receiver.getStatus(submission.attemptToken);
+      await assert.rejects(receiver.completeResult(changed),{code:'WRITING_GRADING_RECEIPT_CONFLICT'});
+      assert.deepEqual(await receiver.getStatus(submission.attemptToken),before);
+    }
     assert.equal(sent.length,profile.homework?0:1);
   });
 }

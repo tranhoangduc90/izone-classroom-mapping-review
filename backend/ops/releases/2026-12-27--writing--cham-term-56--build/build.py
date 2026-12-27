@@ -43,7 +43,22 @@ patch("      for (const taskNumber of taskNumbers) {","""      let policy=null;
 patch('prompt_image_url, essay_text, word_count, status','prompt_image_url, essay_text, word_count, status, result_json')
 patch("$7, $8, 'queued')","$7, $8, 'queued', $9::jsonb)")
 patch('countWords(essays[taskNumber])','countWords(essays[taskNumber]), policy ? JSON.stringify({policy}) : null')
-patch('run.status AS run_status, attempt.test_slug',"run.status AS run_status, run.result_json->'policy' AS policy, attempt.test_slug")
+patch('run.status AS run_status, attempt.test_slug',"run.status AS run_status, run.result_json AS saved_result, run.result_json->'policy' AS policy, attempt.test_slug")
+s="import {isDeepStrictEqual} from 'node:util';\n"+s
+patch("      if (job.status === 'complete') {", """      if (job.policy && job.run_status === 'complete') {
+        const mini = job.test_slug === 'mini-test-k56';
+        const saved = job.saved_result;
+        const replay = mini ? normalizeMiniHomeworkResult(result)
+          : normalizeTaskResult(Number(job.task_number), result, true, job.test_slug === 'term-test-2-k56' ? 1 : 2);
+        if (mini ? result?.mode !== 'homework' || replay.lmsUrl !== saved.lmsUrl
+          : (result.protocol !== undefined && result.protocol !== 'legacy-v1') ||
+            !isDeepStrictEqual(replay.criteria, saved.criteria) || replay.report !== saved.report ||
+            replay.taskScore !== saved.taskScore || saved.halfSum !== sumBands(job.policy.task,replay.criteria)) {
+          throw new TermTestWritingGradingError('WRITING_GRADING_RECEIPT_CONFLICT',
+            'Đã nhận kết quả khác cho bài này. Giữ bản đã lưu để đối chiếu.',409);
+        }
+      }
+      if (job.status === 'complete') {""")
 patch("      for (const criterion of normalized.criteria || []) {","""      if(isMini && job.policy) {
         if (!isMiniHomework || job.policy.version!=='mini-guided-v1' ||
             job.policy.slug!==job.test_slug || job.policy.task!==2 || Number(job.task_number)!==2 ||
