@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import {setTimeout as delay} from 'node:timers/promises';
+import {createScheduleMonitor} from './backend/src/learning-schedule-reconciliation.js';
+
+const TTL_MS = 30_000;
+const scenarios = [
+  {name: '80_same_class', readers: 80, classes: 1, replicas: 2},
+  {name: '100_four_classes', readers: 100, classes: 4, replicas: 2},
+  {name: '100_distinct_classes', readers: 100, classes: 100, replicas: 2},
+];
+
+function p95(results) {
+  const times = results.map(result => result.elapsed).sort((first, second) => first - second);
+  return Number(times[Math.ceil(times.length * 0.95) - 1].toFixed(2));
+}
+
+async function exercise(scenario, mode) {
+  let time = 1_000;
+  let revision = 1;
+  let fail = false;
+  let reads = 0;
+  const source = async classId => {
+    reads += 1;
+    const snapshotRevision = revision;
+    await delay(20);
+    if (fail) throw new Error('synthetic Portal outage');
+    return {classId, sessions: [{erpSessionId: String(Number(classId) * 100)}],
+      revision: snapshotRevision};
+  };
+  const newMonitor = () => createScheduleMonitor(source, {
+    now: () => time, cacheFromStart: true, cacheMs: TTL_MS, displayCacheMs: TTL_MS, maxClasses: 512,
+  });
+  const replicas = Array.from({length: scenario.replicas}, newMonitor);
+  let sharedDisplay = mode === 'shared_display_model' ? newMonitor() : null;
+  const readOnly = {displayOnly: true, allowStale: true};
+  const roll = [];
+
+  async function burst(stage, batchRevision) {
+    const before = reads;
+    const outcomes = await Promise.all(Array.from({length: scenario.readers}, async (_, index) => {
+      const classIndex = index % scenario.classes;
+      const replica = replicas[Math.floor(index / scenario.classes) % replicas.length];
+      const classId = String(7000 + classIndex);
+      const start = performance.now();
+      const value = await (sharedDisplay ?? replica)(classId, readOnly);
+      assert.equal(value.classId, classId);
+      assert.equal(value.revision, batchRevision);
+      return {elapsed: performance.now() - start};
+    }));
+    roll.push({stage, requests: outcomes.length, source_reads: reads - before, p95_ms: p95(outcomes)});
+  }
+
+  await burst('cold', revision);
+  time += 499;
+  await burst('warm', revision);
+  assert.equal(roll.at(-1).source_reads, 0);
+  time = 31_000;
+  revision += 1;
+  await burst('aligned_expiry', revision);
+  replicas[0] = newMonitor();
+  time += 499;
+  await burst('one_replica_restart', revision);
+
+  const beforeFresh = reads;
+  revision += 1;
+  assert.equal((await replicas[0]('7000', {fresh: true})).revision, revision);
+  assert.equal(reads - beforeFresh, 1);
+
+  time += TTL_MS;
+  fail = true;
+  const [reading, delivery] = await Promise.allSettled([
+    (sharedDisplay ?? replicas[0])('7000', readOnly),
+    replicas[0]('7000', {fresh: true}),
+  ]);
+  assert.equal(reading.value?.scheduleStale, true);
+  assert.equal(delivery.reason?.message, 'synthetic Portal outage');
+
+  fail = false;
+  revision += 1;
+  assert.equal((await replicas[0]('7000', {fresh: true})).revision, revision);
+  if (sharedDisplay) {
+    // Model a shared cache falling out of rotation during failure recovery.
+    sharedDisplay = newMonitor();
+    assert.equal((await sharedDisplay('7000', readOnly)).revision, revision);
+  }
+  return {
+    scenario: scenario.name, mode, roll,
+    sent_to_source_on_fresh: true, stale_display_when_offline: true,
+    write_denied_when_offline: true, recovered_after_source_restored: true,
+  };
+}
+
+const pairs = [];
+for (const scenario of scenarios) {
+  for (let pair = 1; pair <= 3; pair += 1) {
+    const modes = ['per_replica', 'shared_display_model'];
+    if (pair % 2 === 0) modes.reverse();
+    const results = [];
+    for (const mode of modes) results.push(await exercise(scenario, mode));
+    pairs.push({pair, results});
+  }
+}
+console.log(JSON.stringify({
+  resource: 'Progress Log Portal schedule monitor', fake_portal_delay_ms: 20,
+  modeled_shared_cache: 'One shared read monitor for display only, no network or Redis overhead',
+  pairs,
+}, null, 2));
