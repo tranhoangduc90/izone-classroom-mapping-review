@@ -1,3 +1,4 @@
+import {studentWritingGrading} from '../src/k56-live/k56-student-writing-release.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
@@ -39,9 +40,9 @@ async function insertAttempt(db, {slug,task}, student) {
     writing_task_1,writing_task_2,writing_started_at,writing_updated_at,writing_submitted_at,exam_mode,attempt_mode)
     VALUES ($1,$2,1,1293,'IC2304',$3,'Synthetic learner','{}','{}',now(),
       '{}','{}',now(),now(),'{}',$4,$5,now(),now(),now(),'lis_first','cbt') RETURNING id `,
-    [randomUUID(),slug,student,task===1?'Synthetic Task 1':'',task===2?'Synthetic Task 2':'']);
+    [randomUUID(),slug,student,task===1?'Synthetic Task 1':'',task===2?(slug==='mini-test-k56'?'I gett ready. They can feel':'Synthetic Task 2'):'']);
   await db.query('INSERT INTO assessment_k56.term_test_roster VALUES ($1,1293,$2,true)',[slug,student]);
-  return {attemptToken:attempt.id,testSlug:slug,task1:'Synthetic Task 1',task2:'Synthetic Task 2',
+  return {attemptToken:attempt.id,testSlug:slug,task1:'Synthetic Task 1',task2:slug==='mini-test-k56'?'I gett ready. They can feel':'Synthetic Task 2',
     taskDefinitions:[{id:'task'+task,prompt:'Synthetic prompt'}]};
 }
 
@@ -85,7 +86,7 @@ for (const profile of profiles) for(const active of [false,true]) {
     await db.exec("UPDATE assessment_k56.writing_activation SET activated_at=clock_timestamp(); UPDATE assessment_k56.term_test_class_access SET enabled=false; UPDATE assessment_k56.term_test_class_access SET enabled=true");
     const sent=[];
     const syncErpGrades=async data=>{sent.push(data);return {status:'synced'};};
-    const service=createTermTestWritingGradingService({pool,syncErpGrades,classPolicyReader:true});
+    const service=createTermTestWritingGradingService({pool,syncErpGrades,classPolicyReader:true,miniReader:true});
     const {input,submission}=await startCollect(db,service,profile,900001,'synthetic-worker');
     if(!profile.homework){
       input.result.criteria[0].bandScore=7;
@@ -94,7 +95,12 @@ for (const profile of profiles) for(const active of [false,true]) {
       missing.result.criteria[1].components.pop();
       await assert.rejects(service.completeResult(missing),{code:'WRITING_GRADING_INCOMPLETE_COMPONENTS'});
     }
-    const receiver=createTermTestWritingGradingService({pool,syncErpGrades,classPolicyReader:false});
+    const receiver=createTermTestWritingGradingService({pool,syncErpGrades,classPolicyReader:false,miniReader:false});
+    if(profile.homework && active){
+      const bad=structuredClone(input);
+      bad.result.lmsUrl+='&v=2';
+      await assert.rejects(receiver.completeResult(bad),{code:'WRITING_POLICY_MISMATCH'});
+    }
     await receiver.completeResult(input);
     const r=await readResult(db,submission);
     if(profile.homework){
@@ -102,6 +108,21 @@ for (const profile of profiles) for(const active of [false,true]) {
       assert.equal(r.result_json.mode,'homework');
       assert.equal(r.result_json.lmsUrl,homeworkUrl);
       assert.equal(sent.length,0);
+      const read=()=>receiver.getStatus(submission.attemptToken);
+      const ready=await read();
+      assert.deepEqual(await read(),ready);
+      if(active){
+        assert.equal(ready.guidance.revision,1);
+        assert.deepEqual(ready.guidance.notes.map(n=>[n.kind,n.value]),[['correction','get'],['question',null]]);
+        const released=new Date(ready.readyAt).getTime()+7200000;
+        for(const when of [released-1,released]){
+          const view=studentWritingGrading(profile.slug,ready,when);
+          assert.equal(!!view.guidance,when===released);
+          assert.equal(!!view.lmsUrl,when===released);
+        }
+        await db.query("UPDATE assessment.term_test_attempt SET writing_task_2='Another draft' WHERE id=$1",[submission.attemptToken]);
+        assert.equal((await read()).guidance,undefined);
+      }else assert.equal(ready.guidance,undefined);
     }else{
       const want=active?6.5:6;
       assert.equal(r.score,want);

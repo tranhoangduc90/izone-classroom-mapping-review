@@ -22,19 +22,21 @@ patch("  const writingScore = task1Only ?", """  const scored = task1Only ? task
     throw new TermTestWritingGradingError('WRITING_POLICY_MISMATCH','Cần đối chiếu kỳ thi.',409);
   }
   const writingScore = policy ? finalHalf([scored.result_json.halfSum]) : task1Only ?""")
-patch("  onResultStored = null,", """  classPolicyReader = process.env.K56_WRITING_CLASS_READER==='1',
+patch("  onResultStored = null,", """  miniReader = process.env.K56_MINI_GUIDANCE_READER==='1',
+  classPolicyReader = process.env.K56_WRITING_CLASS_READER==='1',
   onResultStored = null,""")
 patch("      for (const taskNumber of taskNumbers) {","""      let policy=null;
-      if (classPolicyReader && ['term-test-1-k56','term-test-2-k56'].includes(testSlug)) {
+      const mini=testSlug==='mini-test-k56';
+      if ((miniReader && mini) || (classPolicyReader && ['term-test-1-k56','term-test-2-k56'].includes(testSlug))) {
         const {rows}=await client.query(`SELECT id::text, assigned_at>activation_snapshot AS active
           FROM assessment_k56.writing_class_policy WHERE class_id=$1 AND test_slug=$2`,
           [attemptResult.rows[0].erp_course_class_id,testSlug]);
         if(rows.length!==1) throw new TermTestWritingGradingError('WRITING_CLASS_UNVERIFIED','Cần đối chiếu lớp.',409);
         if(rows[0].active===true){
-          const task=testSlug==='term-test-1-k56'?2:1;
+          const task=testSlug==='term-test-2-k56'?1:2;
           if(taskNumbers.length!==1 || taskNumbers[0]!==task)
             throw new TermTestWritingGradingError('WRITING_TASK_MISMATCH','Cần đối chiếu Task.',409);
-          policy={version:'term-final-half-v2',examId:rows[0].id,slug:testSlug,task};
+          policy={version:mini?'mini-guided-v1':'term-final-half-v2',examId:rows[0].id,slug:testSlug,task};
         }
       }
       for (const taskNumber of taskNumbers) {""")
@@ -42,7 +44,13 @@ patch('prompt_image_url, essay_text, word_count, status','prompt_image_url, essa
 patch("$7, $8, 'queued')","$7, $8, 'queued', $9::jsonb)")
 patch('countWords(essays[taskNumber])','countWords(essays[taskNumber]), policy ? JSON.stringify({policy}) : null')
 patch('run.status AS run_status, attempt.test_slug',"run.status AS run_status, run.result_json->'policy' AS policy, attempt.test_slug")
-patch("      for (const criterion of normalized.criteria || []) {","""      if(job.policy) {
+patch("      for (const criterion of normalized.criteria || []) {","""      if(isMini && job.policy) {
+        if (!isMiniHomework || job.policy.version!=='mini-guided-v1' ||
+            job.policy.slug!==job.test_slug || job.policy.task!==2 || Number(job.task_number)!==2 ||
+            !/^[1-9][0-9]*$/.test(job.policy.examId) || new URL(normalized.lmsUrl).searchParams.getAll('v').length!==1)
+          throw new TermTestWritingGradingError('WRITING_POLICY_MISMATCH','Cần đối chiếu phiên Mini.',409);
+        normalized.policy=job.policy;
+      } else if(job.policy) {
         if (job.policy.slug!==job.test_slug || job.policy.task!==Number(job.task_number) ||
             job.policy.version!=='term-final-half-v2' || isMini || (result.protocol!==undefined && result.protocol!=='legacy-v1'))
           throw new TermTestWritingGradingError('WRITING_POLICY_MISMATCH','Gói khác phiên.',409);
@@ -63,7 +71,20 @@ if sha256(evidence).hexdigest()!='8c81bd71a7521388f458606151d3729e6ec47f99ea08fc
 patch('    run.word_count,\r\n    run.result_json,' if '\r\n    run.result_json,' in s else '    run.word_count,\n    run.result_json,','    run.prompt_text, run.essay_text, run.word_count,\n    run.result_json,')
 patch('lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json)','lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json),\n        evidenceReview:reviewEvidence(Number(run.task_number),run.prompt_text,run.essay_text,run.result_json)')
 s="import {reviewEvidence} from './writing-evidence.js';\n"+s
+mini=Path(__file__).with_name('mini-guidance.js').read_bytes()
+if sha256(mini).hexdigest()!='80d8cb8c5983e587f64e93d3d855586c623dbec1c4d2297f0d1e6922d783e2df':
+ raise ValueError('Unexpected Mini guidance revision')
+patch("    run.prompt_text, run.essay_text, run.word_count,", "    run.prompt_text, run.essay_text, run.word_count, attempt.writing_task_2=run.essay_text AS exact_submission,")
+patch("    if (viewUrl) {",'''    if (viewUrl) {
+      const source=runs[0];
+      const binding=source.result_json?.policy;
+      const guidance=runs.length===1 && source.exact_submission && Number(source.task_number)===2 &&
+        binding?.slug==='mini-test-k56' && binding.task===2 && source.status==='complete'
+        ? readMiniReview(source.essay_text,binding,viewUrl) : null;''')
+patch("mode: 'homework', lmsUrl: viewUrl,", "mode: 'homework', lmsUrl: viewUrl, ...(guidance ? {guidance} : {}),")
+s="import {readMiniReview} from './mini-guidance.js';\n"+s
 dest.write_bytes(s.encode())
+(dest.parent/'mini-guidance.js').write_bytes(mini)
 (dest.parent/'writing-evidence.js').write_bytes(evidence)
 (dest.parent/'writing-length.js').write_bytes(review)
 (dest.parent/'writing-policy.js').write_bytes(policy.read_bytes())
