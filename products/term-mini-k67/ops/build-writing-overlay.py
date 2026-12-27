@@ -11,7 +11,7 @@ LIVE = {
     'sql.js': 'c2619d2e0498e76346d106bfc197b882a1c7fb3ffdfbe42ea5aa49dd3c065dd2',
     'term-test-writing-grading.js': '797d037b9bdaeb46f7bb62a7bb3cb72029a5a0e7acfa19503fde441a6efb8cdb',
 }
-MERGED = '4718450c47c4784c250960713c6faa6f58cd1e7bc91da15e247c1f8ccb16c347'
+MERGED = '645ee4bf63df51b2db611dbd72f5055e09b928c464656f2155d39325b6e4a5c3'
 NEW = ('teacher-writing-review.js', 'writing-class-policy.js', 'writing-evidence.js',
        'writing-inherited.js', 'writing-length.js', 'writing-policy.js')
 

@@ -216,7 +216,24 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
         assert.equal(response.body.writing.task2,'');
         return response.body.writing.grading;
       };
+      const legacyView=await api.get(url).set('x-review-token','fixture-only-key').expect(200);
+      assert.equal(legacyView.body.students.find(s=>s.ref===ref).writing.listeningReadingRetake,undefined);
+      const activeReader=makeApi(start);
+      await activeReader.get(url).expect(401);
+      const teacherRetake=async()=>{
+        const teacher=await activeReader.get(url).set('x-review-token','fixture-only-key').expect(200);
+        const target=teacher.body.students.find(s=>s.ref===ref);
+        const info=target.writing.listeningReadingRetake;
+        assert.deepEqual(Object.keys(info).sort(),['completedAt','sourceAt','verificationRequired','writingScore']);
+        assert.ok(info.completedAt);
+        assert.ok(!JSON.stringify(info).includes(retake));
+        return info;
+      };
       const inherited=await read();
+      const teacherOriginal=await teacherRetake();
+      assert.ok(teacherOriginal.sourceAt);
+      assert.equal(teacherOriginal.writingScore,7);
+      assert.equal(teacherOriginal.verificationRequired,false);
       assert.equal(inherited.writingScore,7);
       assert.equal(inherited.verificationRequired,false);
       assert.deepEqual(inherited.tasks,[]);
@@ -226,11 +243,15 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
       const disputed=await read();
       assert.equal(disputed.writingScore,7);
       assert.equal(disputed.verificationRequired,true);
+      assert.deepEqual(await teacherRetake(),{...teacherOriginal,verificationRequired:true});
       await db.query('UPDATE assessment.term_test_attempt SET superseded_at=now() WHERE id=$1',[competing]);
       assert.deepEqual(await read(),inherited);
       const invalid=async()=>{
         const held=await read();
         assert.equal(held.ready,false);
+        const waiting=await teacherRetake();
+        assert.equal(waiting.writingScore,null);
+        assert.equal(waiting.verificationRequired,true);
         assert.equal(held.status,'verifying');
         assert.equal(held.writingScore,null);
         assert.equal(held.verificationRequired,true);

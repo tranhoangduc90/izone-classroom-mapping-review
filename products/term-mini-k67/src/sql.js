@@ -1,3 +1,4 @@
+import {teacherRetakeJoin} from './writing-inherited.js';
 // SQL Term/Mini được ghim từ bản chạy; mapping ở đây phải là ngữ cảnh trong DB K67 riêng.
 // Quyền và dữ liệu được đọc trong cùng snapshot SQL. Không dùng cờ admin đã giữ từ request cũ.
 // Các đối số dưới đây là vị trí tham số/tên cột cố định trong source, không nhận chuỗi từ người dùng.
@@ -981,7 +982,9 @@ SELECT jsonb_build_object(
 
 export const listTermTestTeacherOptionsSql = termTestTeacherOptionsSql();
 
-export const listTermTestTeacherResultsSql = `WITH definition AS (
+export const listTermTestTeacherResultsSql = teacherResultsQuery(false);
+export function teacherResultsQuery(withRetakes) {
+  return `WITH definition AS (
   SELECT slug, title, version
   FROM assessment.test_definition
   WHERE slug = $2
@@ -1129,6 +1132,8 @@ SELECT
           'writingScore', grading.writing_score,
           'updatedAt', grading.updated_at
         ) || coalesce(grading.score_basis, '{}'::jsonb)
+          ${withRetakes ? `|| CASE WHEN retake.review IS NULL THEN '{}'::jsonb
+            ELSE jsonb_build_object('listeningReadingRetake',retake.review) END` : ''}
       )
       ORDER BY student.student_name
     )
@@ -1240,8 +1245,10 @@ SELECT
          FROM assessment.term_test_writing_grading_run AS run
          WHERE run.attempt_id = writing_attempt.id) AS updated_at
     ) AS grading ON true
+    ${withRetakes ? teacherRetakeJoin : ''}
   ), '[]'::jsonb) AS students
 FROM definition;`;
+}
 
 export const fetchTermTestTeacherWritingDetailSql = `WITH definition AS (
   SELECT slug, title, version

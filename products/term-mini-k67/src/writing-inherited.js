@@ -1,7 +1,8 @@
 // Never send the source attempt token, essay, or its score to the retake publisher.
 // Read the linked finalized source in one database snapshot. Do not rank by score.
-export async function inheritedWriting(pool,token) {
-  const {rows}=await pool.query(`SELECT p.assigned_at>p.activation_snapshot AS enabled,
+// Only the fixed teacher query below may refer to the authorized outer roster.
+function inheritedQuery(forTeacher) {
+  return `SELECT a.completed_at AS retake_at, s.writing_submitted_at AS source_at, p.assigned_at>p.activation_snapshot AS enabled,
       s.id IS NOT NULL AS linked, f.status, f.writing_score,
       CASE WHEN s.id IS NULL THEN false ELSE EXISTS (
         SELECT 1 FROM assessment.term_test_attempt x
@@ -41,8 +42,28 @@ export async function inheritedWriting(pool,token) {
           AND r.result_json->'policy'->>'version'='term-final-half-v2'
           AND r.result_json->'policy'->'required'=CASE WHEN a.test_slug='term-test-1' THEN '[2]'::jsonb ELSE '[1,2]'::jsonb END
           AND r.result_json->'policy'->'examId'=to_jsonb(p.id))))
-    WHERE a.id=$1::uuid AND a.writing_scope='lr_only' AND a.superseded_at IS NULL
-      AND a.completed_at IS NOT NULL AND a.test_slug IN ('term-test-1','term-test-2')`,[token]);
+    WHERE ${forTeacher ? `a.test_slug=definition.slug AND a.definition_version=definition.version
+        AND a.erp_course_class_id=student.erp_course_class_id AND a.erp_student_contact_id=student.erp_student_contact_id` : 'a.id=$1::uuid'}
+      AND a.writing_scope='lr_only' AND a.superseded_at IS NULL
+      AND a.completed_at IS NOT NULL AND a.test_slug IN ('term-test-1','term-test-2')`;
+}
+
+export const teacherRetakeJoin = `LEFT JOIN LATERAL (
+  SELECT jsonb_build_object('completedAt', r.retake_at, 'sourceAt', r.source_at,
+    'writingScore', CASE WHEN valid.ok THEN r.writing_score ELSE NULL END,
+    'verificationRequired', NOT valid.ok OR r.conflict) AS review
+  FROM (
+    SELECT match.*,count(*) OVER (PARTITION BY match.retake_at) AS same_time
+    FROM (${inheritedQuery(true)}) AS match
+    WHERE match.enabled IS TRUE
+    ORDER BY match.retake_at DESC LIMIT 1
+  ) r
+  CROSS JOIN LATERAL (SELECT (r.same_time=1 AND r.linked AND r.status='ready'
+    AND r.writing_score BETWEEN 0 AND 9 AND r.writing_score*2=trunc(r.writing_score*2)) IS TRUE AS ok) valid
+) retake ON true`;
+
+export async function inheritedWriting(pool,token) {
+  const {rows}=await pool.query(inheritedQuery(false),[token]);
   if(rows.length!==1 || rows[0].enabled!==true)return null;
   const r=rows[0];
   const score=Number(r.writing_score);
