@@ -179,6 +179,19 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
       const tamper=async version=>db.query(
         "UPDATE assessment.term_test_writing_grading_run SET result_json=jsonb_set(result_json,'{policy,version}',to_jsonb($2::text)) WHERE attempt_id=$1 AND task_number=1",
         [id,version]);
+      // A finalized score alone is not enough if the linked submission has changed.
+      for (const n of [1,2]) {
+        const update=async value=>db.query('UPDATE assessment.term_test_attempt SET writing_task_'+n+'=$1 WHERE id=$2',[value,id]);
+        for (const replacement of ['', 'Different writing']) {
+          await update(replacement);
+          await invalid();
+          await invalid();
+        }
+        await update('Synthetic Task '+n);
+        assert.deepEqual(await read(),inherited);
+      }
+      assert.equal(delivered.length,1);
+      assert.deepEqual((await db.query('SELECT * FROM assessment.term_test_writing_grading_final ORDER BY attempt_id')).rows,before);
       await tamper('unknown');
       await invalid();
       await tamper('term-final-half-v2');

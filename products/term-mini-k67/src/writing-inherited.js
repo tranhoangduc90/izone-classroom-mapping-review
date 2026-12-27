@@ -20,6 +20,11 @@ export async function inheritedWriting(pool,token) {
       AND f.ready_at IS NOT NULL
       AND EXISTS (SELECT 1 FROM assessment.term_test_writing_grading_run r
           WHERE r.id=f.task_2_run_id AND r.attempt_id=s.id AND r.task_number=2
+          AND r.essay_text=s.writing_task_2
+          AND ((r.word_count>0 AND length(btrim(r.essay_text))>0
+                AND coalesce(r.result_json->>'gradingMethod','')<>'blank_rule')
+            OR (r.word_count=0 AND r.result_json->>'gradingMethod'='blank_rule'
+                AND r.task_score=0 AND r.result_json->'halfSum'='0'::jsonb))
           AND r.grading_version=f.grading_version AND r.status='complete'
           AND r.result_json->'policy'->>'version'='term-final-half-v2'
           AND r.result_json->'policy'->'required'=CASE WHEN a.test_slug='term-test-1' THEN '[2]'::jsonb ELSE '[1,2]'::jsonb END
@@ -27,6 +32,11 @@ export async function inheritedWriting(pool,token) {
       AND ((a.test_slug='term-test-1' AND f.task_1_run_id IS NULL) OR
           (a.test_slug='term-test-2' AND EXISTS (SELECT 1 FROM assessment.term_test_writing_grading_run r
           WHERE r.id=f.task_1_run_id AND r.attempt_id=s.id AND r.task_number=1
+          AND r.essay_text=s.writing_task_1
+          AND ((r.word_count>0 AND length(btrim(r.essay_text))>0
+                AND coalesce(r.result_json->>'gradingMethod','')<>'blank_rule')
+            OR (r.word_count=0 AND r.result_json->>'gradingMethod'='blank_rule'
+                AND r.task_score=0 AND r.result_json->'halfSum'='0'::jsonb))
           AND r.grading_version=f.grading_version AND r.status='complete'
           AND r.result_json->'policy'->>'version'='term-final-half-v2'
           AND r.result_json->'policy'->'required'=CASE WHEN a.test_slug='term-test-1' THEN '[2]'::jsonb ELSE '[1,2]'::jsonb END
