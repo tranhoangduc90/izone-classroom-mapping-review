@@ -159,6 +159,12 @@ for (const profile of profiles) for(const active of [false,true]) {
       const before=await receiver.getStatus(submission.attemptToken);
       await assert.rejects(receiver.completeResult(changed),{code:'WRITING_GRADING_RECEIPT_CONFLICT'});
       assert.deepEqual(await receiver.getStatus(submission.attemptToken),before);
+      if(!profile.homework){
+        const reportOnly=structuredClone(input);
+        reportOnly.result.report='Different overall report, same criteria and scores.';
+        await assert.rejects(receiver.completeResult(reportOnly),{code:'WRITING_GRADING_RECEIPT_CONFLICT'});
+        assert.deepEqual(await receiver.getStatus(submission.attemptToken),before);
+      }
     }
     assert.equal(sent.length,profile.homework?0:1);
   });
