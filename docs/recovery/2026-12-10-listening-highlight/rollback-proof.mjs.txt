@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {emptyDraft,validateSnapshot} from './src/rollback-domain.mjs';
+const draft=emptyDraft();
+draft.answers={'21':'fixture A','26':'fixture B'};
+draft.audioPosition=253.6;
+draft.activeMs=253600;
+draft.sequence=10;
+draft.annotations=Array.from({length:200},(_,i)=>({id:'ann-'+i,kind:'highlight',rootKey:'fixture-root',skill:'reading',
+ start:2*i,end:2*i+1,quote:'text',questionRef:'21'}));
+assert.deepEqual(validateSnapshot(draft),draft);
+console.log(JSON.stringify({rollbackModule:'production-prepared',retainedAnnotations:200,answersPreserved:true,audioPositionPreserved:true}));
