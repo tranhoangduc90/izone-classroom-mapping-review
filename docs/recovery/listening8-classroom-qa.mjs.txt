@@ -1,0 +1,40 @@
+import {chromium} from 'playwright-core';
+import chrome from '@sparticuz/chromium';
+import {createListeningService} from '../listening-practice/src/service.js';
+import {CODE} from '../listening-practice/src/domain.js';
+import fs from 'node:fs';
+const b={id:'10203040-1020-4020-8420-123456789abc',student_ref:'fixture',code:CODE,version:'demo',owner_proof:{name:'Học viên QA'},class_code:'QA',document_id:'fixture',tab_id:'t.0',classroom_delivery_id:'fixture',cta_verified_at:true,assignment_status:'open'};
+const pool={query:async sql=>({rows:sql.includes('FROM listening_practice.binding b')?[b]:[]})};
+const service=createListeningService({pool,context:{},pageBase:'https://example.invalid/'});
+const result={...await service.read({token:'fixture'}),token:'x'.repeat(43)};
+import {brotliDecompressSync} from 'node:zlib';
+if(!fs.existsSync('ui/chromium'))fs.writeFileSync(process.cwd()+'/ui/chromium',brotliDecompressSync(fs.readFileSync('ui/node_modules/@sparticuz/chromium/bin/chromium.br')),{mode:0o755});
+import {execFileSync} from 'node:child_process';
+execFileSync('tar',['--no-same-owner','-xf','-','-C','ui'],{input:brotliDecompressSync(fs.readFileSync('ui/node_modules/@sparticuz/chromium/bin/al2023.tar.br'))});
+for(const pack of ['fonts'])execFileSync('tar',['--no-same-owner','-xf','-','-C','ui'],{input:brotliDecompressSync(fs.readFileSync('ui/node_modules/@sparticuz/chromium/bin/'+pack+'.tar.br'))});
+fs.writeFileSync('ui/fonts.conf','<fontconfig><dir>'+process.cwd()+'/ui/fonts</dir><cachedir>/tmp/fonts-cache</cachedir></fontconfig>');
+const browser=await chromium.launch({env:{...process.env,FONTCONFIG_PATH:process.cwd()+'/ui',LD_LIBRARY_PATH:process.cwd()+'/ui/al2023/lib:'+process.cwd()+'/ui/lib'},args:chrome.args,executablePath:process.cwd()+'/ui/chromium',headless:true});
+try{
+const page=await browser.newPage();
+page.setDefaultTimeout(3500);
+page.on('pageerror',e=>console.log('error',e.message));
+await page.route('**/*',r=>{
+const u=new URL(r.request().url()),p=u.pathname;
+if(u.host!=='localhost')return r.abort();
+if(p==='/api/config')return r.fulfill({json:{googleClientId:'QA'}});
+if(['/api/classroom-login','/api/state'].includes(p))return r.fulfill({json:result});
+const file='ui'+p+(p.endsWith('/')?'index.html':'');
+if(fs.existsSync(file))return r.fulfill({path:file});
+console.log('missing',p);return r.abort()
+});
+await page.addInitScript(()=>{window.google={accounts:{id:{initialize(x){this.cb=x.callback},renderButton(){this.cb({credential:'fixture'})}}}}});
+for(const [width,height] of [[1440,900],[390,844]]){
+await page.setViewportSize({width,height});
+await page.goto('http://localhost/listening-practice/?width='+width+'&fresh=1&lesson='+CODE+'#classroom='+b.id);
+console.log((await page.locator('body').innerText()).slice(0,120));for(const name of ['Xác minh để hiện tên','Xác nhận và vào bài']){
+const button=page.getByText(name,{exact:true});await button.waitFor();console.log(width,name,await button.boundingBox());await button.click()
+}
+const start=page.locator('[data-action="begin"]');await start.waitFor();
+console.log(width,await start.boundingBox(),await start.isEnabled(),(await page.locator('#app').innerText()).slice(0,220));
+}
+}finally{await browser.close()}
