@@ -14,6 +14,14 @@ export function withSpeakingProviderJournal(observe,action){
  return requests.run({observe,counter:{next:0}},action);
 }
 
+// Only count totals supplied by the provider. Missing usage is not zero.
+export function observeSpeakingUsage(branch,body){
+ try{
+  const count=body?.usageMetadata?.totalTokenCount;
+  if(Number.isSafeInteger(count)&&count>=0)requests.getStore()?.observeUsage?.(branch,count);
+ }catch{} // Telemetry must never affect grading.
+}
+
 const workerKinds=new Set(['check_main','check_practice','analyze_homework','analyze_practice']);
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const emptyBranch=()=>({started:0,corrections:0,headers:0,failed:0,outcomeUnknown:0,headerDurationMs:0});
@@ -26,6 +34,14 @@ export async function withSpeakingWorkerProviderMetrics(jobKind,job,action){
  const jobAttempt=claimed?job.providerMetricAttempt:job.attempts;
  const started=performance.now();
  const branches={evidence:emptyBranch(),completion:emptyBranch(),analysis:emptyBranch()};
+ function observeUsage(branch,count){
+  const metrics=branches[branch];
+  if(!metrics||!Object.hasOwn(branches,branch))return;
+  const usage=metrics.usage??{reported:0,totalTokens:0};
+  const totalTokens=usage.totalTokens+count;
+  if(usage.reported<metrics.headers&&Number.isSafeInteger(totalTokens))
+   metrics.usage={reported:usage.reported+1,totalTokens};
+ }
  function observeMetrics(branch,event){
   const metrics=branches[branch];
   if(event.phase==='started'){
@@ -38,7 +54,7 @@ export async function withSpeakingWorkerProviderMetrics(jobKind,job,action){
   else metrics.outcomeUnknown++;
  }
  try{
-  return await requests.run({...context,counter:context?.counter??{next:0},observeMetrics},action);
+  return await requests.run({...context,counter:context?.counter??{next:0},observeMetrics,observeUsage},action);
  }finally{
   try{
    console.info(JSON.stringify({event:'speaking_ai_worker_metrics',version:1,jobKind,jobId,
