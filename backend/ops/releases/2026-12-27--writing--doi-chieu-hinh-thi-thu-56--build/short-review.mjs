@@ -1,7 +1,7 @@
 import {reviewLength} from './short-length.mjs';
 // Lab trial only. Match observable support, never infer a replacement band.
 function normalize(text) {
-  return text.normalize('NFC').replace(/[\u200b-\u200d\ufeff]/gu,'').toLowerCase().trim().replace(/\s+/gu,' ');
+  return text.normalize('NFC').replace(/[\u200b-\u200d\u2060\ufeff]/gu,'').toLowerCase().trim().replace(/\s+/gu,' ');
 }
 function bounded(essay,words) {
   for(let i=essay.indexOf(words);i>=0;i=essay.indexOf(words,i+1)) {
@@ -28,7 +28,7 @@ export function publication(allocation, input, status, result) {
   }
   if (words>=150) return {status,result};
   const caps=reviewLength(1,words,result).possibleCaps;
-  if (caps.length) return hold('rationale',[...new Set(caps.map(path=>result.criteria[Number(path.split('.')[1])].code))]);
+  if (caps.length) return hold('rationale',[...new Set(caps.filter(path=>path!=='report').map(path=>result.criteria[Number(path.split('.')[1])].code))]);
   const missing=[], reasons=new Set(), anchors=new Set();
   for (const code of ['TA','CC','LR','GRA']) {
     const row=result.criteria.find(c=>c.code===code);

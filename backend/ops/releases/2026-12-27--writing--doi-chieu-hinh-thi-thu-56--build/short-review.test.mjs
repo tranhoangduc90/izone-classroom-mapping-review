@@ -142,3 +142,9 @@ test('short high scores stay internal even when every citation is exact',()=>{
  held(run(padded(74),{...high,band:7}),'short_high',codes);
  assert.deepEqual(publication(null,input,'ready',high),{status:'ready',result:high});
 });
+
+test('word joiner cannot complete a word and overall caps do not name a criterion',()=>{
+ const essay='Rose slowly. It was higher. '+'high '.repeat(69);
+ held(run({essay:essay+'\u2060'},{...result,band:6}),'short_high');
+ held(run({essay:essay+'high'},{...result,report:'75 words capped at 5.'}),'rationale');
+});
