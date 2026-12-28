@@ -17,7 +17,8 @@ export function publication(allocation, input, status, result) {
   if (input.figurePolicy?.examId!==allocation.examId || input.figurePolicy.version!=='figure-1' ||
       input.writingVersion!==allocation.writingVersion || typeof input.essay!=='string') return hold('source');
   const essay=normalize(input.essay);
-  if (!essay) return input.essay==='' && result?.blank===true && result.band===0 ?
+  if (!essay) return input.essay==='' && result?.blank===true && result.band===0 &&
+    Array.isArray(result.criteria) && result.criteria.length===0 ?
     {status,result} : hold('source');
   if (result?.blank || !Array.isArray(result?.criteria)) return hold('source');
   const words=essay.split(' ').length;

@@ -2,7 +2,7 @@
 const spelling=new Map(Object.entries({
   moring:'morning',uniformm:'uniform',conlusion:'conclusion',enviroment:'environment',
   gett:'get',oufit:'outfit',waering:'wearing',presure:'pressure',reognize:'recognize',
-  beautifull:'beautiful',classmaste:'classmates',expecially:'especially',apperance:'appearance',inaddition:'in addition'
+  beautifull:'beautiful',expecially:'especially',apperance:'appearance',inaddition:'in addition'
 }));
 
 export function readMiniReview(essay,binding,link) {
@@ -27,12 +27,16 @@ export function readMiniReview(essay,binding,link) {
   for(const m of essay.matchAll(/(?<=\p{L})[ \t]+(?=[,.](?:\s|$))/gu))
     put('correction',m,'Viết dấu câu sát chữ đứng trước.','');
   const rules=[
+    [/\bclassmaste(?=\s+(?:is|was|has)\b)/giu,'correction','Động từ số ít cho thấy em đang nói đến một bạn cùng lớp.','classmate'],
+    [/\bclassmaste(?=\s+(?:are|were|have)\b)/giu,'correction','Động từ số nhiều cho thấy em đang nói đến nhiều bạn cùng lớp.','classmates'],
+    [/\bclassmaste\b(?!\s+(?:is|was|has|are|were|have)\b)/giu,'question','Em muốn nói một bạn cùng lớp (classmate) hay nhiều bạn cùng lớp (classmates)?'],
+    [/\ba equality(?=\s+officer\b)/giu,'correction','Trước cụm “equality officer”, dùng “an” vì “equality” bắt đầu bằng âm nguyên âm.','an equality'],
     [/\bdo not buy\b/giu,'question','Em muốn nói không mua hay không cần mua? Nếu ý em liên quan đến số lượng, hãy nói rõ số lượng nào.'],
     [/\bdo have to\b/giu,'question','Em muốn nhấn mạnh là phải làm việc này hay muốn nói không cần làm? Hai ý trái ngược nhau.'],
     [/\bspend time to deciding\b/giu,'correction','Sau “spend time”, dùng động từ đuôi -ing, không thêm “to”.','spend time deciding'],
     [/\b(?:wide variety of|many)\s+(?:costly\s+)?outfit\b/giu,'option','Nếu nói về nhiều bộ trang phục, em có thể dùng “outfits”.'],
-    [/\b(?:an?\s+)?equal(?=[.!?]?\s*$)/giu,'question','“Equal” bổ nghĩa cho danh từ nào? Em hãy tự hoàn thành ý.'],
-    [/\b(?:an?\s+)?equal(?=[.!?]?\s*$)/giu,'example','“Environment” là một ví dụ về danh từ. Chỉ dùng khi đúng ý em.'],
+    [/\b(?:builds?|creates?|provides?)\s+an\s+equal(?=[.!?]?\s*$)/giu,'question','“Equal” bổ nghĩa cho danh từ nào? Em hãy tự hoàn thành ý.'],
+    [/\b(?:builds?|creates?|provides?)\s+an\s+equal(?=[.!?]?\s*$)/giu,'example','“Environment” là một ví dụ về danh từ. Chỉ dùng khi đúng ý em.'],
     [/\b(?:can|could|may|might)\s+feel(?=[.!?]?\s*$)/giu,'question','Em muốn diễn tả cảm xúc nào? Vì sao người trong câu cảm thấy như vậy?'],
     [/\bbuilds?\s+(?:a\s+)?more comfortable (?:environment|enviroment)\b/giu,'option','Trong ngữ cảnh này, em có thể dùng “create a more comfortable environment”. “Build” vẫn dùng được ở ngữ cảnh khác.'],
     [/\bwill exciting\b/giu,'question','Em muốn nói ai thấy hào hứng hay điều gì gây hứng thú? Người cảm thấy hào hứng có thể dùng “will feel excited”. Điều gây hứng thú có thể là “exciting”. “Sad” cũng tả cảm xúc nhưng không có đuôi -ed.'],
@@ -40,11 +44,11 @@ export function readMiniReview(essay,binding,link) {
     [/\blook seat\b/giu,'question','Em muốn nói trông gọn gàng phải không? Nếu đúng, hãy cân nhắc “look neat”.'],
     [/\b(?:In )?(?:conclusion|conlusion)(?:\s*,)?(?=\s*$)/giu,'question','Kết luận của em là gì? Hãy tự viết tiếp ý chính sau cụm “In conclusion,”.'],
     [/\bwearing uniforms are\b/giu,'option','Khi cả cụm “wearing uniforms” làm chủ ngữ, dùng “is”. Em hãy hoàn thành vị ngữ.'],
-    [/\ba equality\b/gu,'correction','“Equality” ở đây chỉ một khái niệm chung, không dùng mạo từ “a”.','equality'],
+    [/\ba equality(?=\s+(?:among|between|all of)\b|[.!?]|$)/gu,'correction','“Equality” ở đây chỉ một khái niệm chung, không dùng mạo từ “a”.','equality'],
     [/\bIn my personality\b/gu,'option','Nếu muốn nêu quan điểm, em có thể viết “In my opinion”.'],
     [/\bIn the every morning\b/gu,'correction','Cụm chỉ thời gian “every morning” không cần “in the”.','Every morning'],
-    [/\beveryone wear\b/gu,'correction','“Everyone” là chủ ngữ số ít, dùng “wears”.','everyone wears'],
-    [/\bfeel connect to\b/gu,'correction','Dùng tính từ “connected” sau “feel” để tả trạng thái.','feel connected to'],
+    [/\b(?<=^|[.!?,] |because |when )everyone wear\b/giu,'correction','“Everyone” là chủ ngữ số ít, dùng “wears”.','everyone wears'],
+    [/\b(?<=(?:may|can|might|could) |^(?:i|they|we) |[.!?,] (?:i|they|we) )feel connect to\b/giu,'correction','Dùng tính từ “connected” sau “feel” để tả trạng thái.','feel connected to'],
     [/\bdo not need to expensive\b/giu,'question','Sau “need to” còn thiếu một hành động. Em muốn nói không cần làm gì?'],
     [/\btime to choose\b/giu,'option','Nếu động từ chính là “spend”, hãy dùng “spend time choosing”.'],
     [/\buniform help\b/giu,'option','Kiểm tra chủ ngữ. Có thể dùng “uniforms help” khi nói chung hoặc “a uniform helps” khi nói về một bộ.'],

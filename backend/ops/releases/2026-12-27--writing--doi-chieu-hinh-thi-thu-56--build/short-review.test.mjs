@@ -21,6 +21,9 @@ test('nonblank is never converted into zero and no partial words',()=>{
  const blank={band:0,blank:true,criteria:[]};
  assert.deepEqual(run({essay:''},blank),{status:'ready',result:blank});
  for(const b of [result,{...blank,blank:false},{...blank,band:6}])held(run({essay:''},b),'source');
+ for(const criteria of [undefined,null,{length:0},[{code:'TA',band:6}],[{code:'LR',band:0}]]){
+  held(run({essay:''},{...blank,criteria}),'source');
+ }
  held(run({},blank),'source');held(run({},{}),'source');
  held(run({essay:'\u200b'},blank),'source');
  held(run({essay:''},null),'source');
