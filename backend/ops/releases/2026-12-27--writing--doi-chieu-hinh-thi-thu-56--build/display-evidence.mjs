@@ -1,7 +1,8 @@
 // Keep the submitted essay and the stored report intact. Only filter the visible copy.
 export function displayEvidence(grading,essay) {
   if (!Object.hasOwn(grading,'figureReview')) return null;
-  const words=essay.trim() ? essay.trim().split(/\s+/u).length : 0;
+  const text=essay.normalize('NFC').replace(/[\u200b-\u200d\ufeff]/gu,'').trim();
+  const words=text ? text.split(/\s+/u).length : 0;
   const length=reviewLength(1,words,grading);
   const review=grading.figureReview;
   const uncertain=review?.status!=='reference' ||

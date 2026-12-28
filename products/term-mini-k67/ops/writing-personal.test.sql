@@ -15,13 +15,14 @@ INSERT INTO mapping.reviewer_session
 \ir writing-personal.sql
 INSERT INTO writing_personal_binding(email,google_subject) VALUES ('owner@example.invalid','owner');
 GRANT EXECUTE ON FUNCTION writing_personal_preview(uuid,bytea),writing_personal_confirm(uuid,jsonb,uuid,bytea),
- writing_personal_receipt(uuid,uuid,bytea) TO writing_duc_approver;
+ writing_personal_receipt(uuid,uuid,bytea),writing_personal_published(uuid,bytea) TO writing_duc_approver;
 CREATE FUNCTION expect_denied(n int) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE t test_case; h bytea:=sha256(convert_to(n::text,'UTF8'));
 BEGIN
  SELECT * INTO STRICT t FROM test_case;
  BEGIN PERFORM writing_personal_preview(t.id,h); RAISE EXCEPTION 'PREVIEW OPEN'; EXCEPTION WHEN insufficient_privilege THEN NULL;END;
  BEGIN PERFORM writing_personal_confirm(t.id,t.snap,t.ref,h); RAISE EXCEPTION 'CONFIRM OPEN'; EXCEPTION WHEN insufficient_privilege THEN NULL;END;
+ BEGIN PERFORM writing_personal_published(t.id,h); RAISE EXCEPTION 'PUBLISHED OPEN'; EXCEPTION WHEN insufficient_privilege THEN NULL;END;
  BEGIN PERFORM writing_personal_receipt(t.id,t.ref,h); RAISE EXCEPTION 'RECEIPT OPEN'; EXCEPTION WHEN insufficient_privilege THEN NULL;END;
 END $$;
 SET LOCAL SESSION AUTHORIZATION writing_duc_approver;
@@ -90,6 +91,8 @@ SET LOCAL SESSION AUTHORIZATION writing_duc_approver;
 DO $$DECLARE t test_case; h bytea:=sha256('1'); BEGIN
  SELECT * INTO STRICT t FROM test_case;
  IF writing_personal_confirm(t.id,t.snap,t.ref,h) IS DISTINCT FROM t.ref THEN RAISE EXCEPTION 'NOT CONFIRMED';END IF;
+ IF writing_personal_published(t.id,h) IS DISTINCT FROM t.ref
+ OR writing_personal_published(gen_random_uuid(),h) IS NOT NULL THEN RAISE EXCEPTION 'BAD PUBLISHED RECEIPT'; END IF;
  IF NOT writing_personal_receipt(t.id,t.ref,h) OR writing_personal_receipt(gen_random_uuid(),t.ref,h)
  OR writing_personal_receipt(t.id,gen_random_uuid(),h) THEN RAISE EXCEPTION 'BAD RECEIPT';END IF;
 END $$;
@@ -98,5 +101,11 @@ DO $$BEGIN
  IF (SELECT count(*) FROM writing_personal_confirmation)<>1 OR NOT EXISTS(
  SELECT FROM term_test_writing_grading_final WHERE status='ready' AND writing_score=7) THEN RAISE EXCEPTION 'BAD PUBLICATION';END IF;
 END $$;
+UPDATE term_test_writing_grading_final SET writing_score=5;
+SET LOCAL SESSION AUTHORIZATION writing_duc_approver;
+DO $$BEGIN
+ IF writing_personal_published((SELECT id FROM test_case),sha256('1')) IS NOT NULL THEN RAISE EXCEPTION 'STALE PUBLICATION'; END IF;
+END $$;
+RESET SESSION AUTHORIZATION;
 SELECT 'PASS_PERSONAL_SESSION';
 ROLLBACK TO personal_test;

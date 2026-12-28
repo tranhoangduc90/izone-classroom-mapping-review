@@ -91,3 +91,19 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION writing_personal_actor(bytea),writing_personal_preview(uuid,bytea),
  writing_personal_confirm(uuid,jsonb,uuid,bytea),writing_personal_receipt(uuid,uuid,bytea) FROM PUBLIC;
+CREATE FUNCTION writing_personal_published(aid uuid,digest bytea) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $$
+DECLARE who uuid; ref uuid;
+BEGIN
+ who:=writing_personal_actor(digest);
+ SELECT r.receipt INTO ref FROM writing_first_receipt r
+ JOIN writing_personal_confirmation c USING(receipt)
+ JOIN term_test_writing_grading_final f ON f.attempt_id=r.attempt_id
+ WHERE r.attempt_id=aid AND c.binding=who AND f.grading_version=1 AND f.status='ready'
+ AND f.task_1_run_id IS NOT DISTINCT FROM (r.snapshot#>>'{tasks,1,run}')::uuid
+ AND f.task_2_run_id IS NOT DISTINCT FROM (r.snapshot#>>'{tasks,2,run}')::uuid
+ AND f.writing_score=(r.snapshot->>'writing')::numeric;
+ IF who IS DISTINCT FROM writing_personal_actor(digest) THEN RAISE EXCEPTION 'FIRST_REVIEW_CHANGED'; END IF;
+ RETURN ref;
+END $$;
+REVOKE ALL ON FUNCTION writing_personal_published(uuid,bytea) FROM PUBLIC;
