@@ -32,7 +32,14 @@ replace("    result = checkResponse(response, job);", """    result = checkRespo
     if (result && figurePolicy?.version === 'figure-1') {
       const raw = response.criteria.find(c => c.code === 'TA').components;
       const shown = result.criteria.find(c => c.code === 'TA').components;
-      const complete = Array.isArray(raw) && raw.length === shown.length;
+      // Display strips codes. Verify each original pair before trusting its label.
+      const groups = new Map([
+        ['ta_overview',1],['ta_key_features_overview',1],['Đặc điểm chính và tổng quan',1],
+        ['ta_data',2],['ta_data_support',2],['Dẫn chứng số liệu',2]
+      ]);
+      const complete = Array.isArray(raw) && raw.length === shown.length &&
+        raw.every(item => !Object.hasOwn(item,'code') ||
+          (['ta_overview','ta_key_features_overview','ta_data','ta_data_support'].includes(item.code) && groups.get(item.code) === groups.get(item.label)));
       result.figureReview = figureReview({
         scope:job.input.rubricVersion, issued:job.input.imageSha256,
         received:response.imageSha256, readable:response.imageReadable === true,

@@ -49,3 +49,14 @@ test('different exam, version or text stops before adapter',async()=>{
  const r=await run({current});assert.equal(r.calls,0);assert.equal(r.status,'review_required');
  }
 });
+test('TA: code and visible label must describe the same component before display filtering',async()=>{
+ for(const [one,two,ok] of [['ta_overview','ta_data',true],['ta_key_features_overview','ta_data_support',true],
+  ['ta_overview','ta_key_features_overview',false],['ta_data','ta_overview',false],
+  ['ta_data','ta_data_support',false],['wrong','ta_data',false],['Đặc điểm chính và tổng quan','ta_data',false],['ta_overview',null,false]]){
+  const {result,calls}=await run({change:a=>{a[0].code=one;a[1].code=two}});
+  assert.equal(calls,1);assert.equal(result.band,6);
+  assert.equal(result.figureReview.status,ok?'reference':'unverified');
+  assert.equal(result.criteria[0].components.length,2);
+  assert.ok(!Object.hasOwn(result.criteria[0].components[0],'code'));
+ }
+});
