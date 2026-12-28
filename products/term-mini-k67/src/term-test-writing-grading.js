@@ -230,7 +230,7 @@ function serializePending(runs) {
   };
 }
 
-async function readStatus(client, attemptToken) {
+async function readStatus(client, attemptToken, published = false) {
   const result = await client.query(`SELECT
     final.status AS final_status,
     (final.grading_version=run.grading_version AND run.id=CASE run.task_number
@@ -249,8 +249,10 @@ async function readStatus(client, attemptToken) {
   LEFT JOIN assessment.term_test_writing_grading_final AS final
     ON final.attempt_id = run.attempt_id
   WHERE run.attempt_id = $1::uuid
-    AND run.grading_version = $2
-  ORDER BY run.task_number;`, [attemptToken, GRADING_VERSION]);
+    AND run.grading_version = CASE
+      WHEN $3::boolean AND to_jsonb(final)->>'writing_review_receipt_id' IS NOT NULL
+      THEN final.grading_version ELSE $2 END
+  ORDER BY run.task_number;`, [attemptToken, GRADING_VERSION, published]);
   const runs = result.rows;
   // A final can point at a different review. Never pair its score with the initial feedback.
   if (runs[0]?.final_status === 'ready' && runs.some(r=>r.result_json?.policy?.version==='term-final-half-v2')
@@ -435,7 +437,7 @@ export function createTermTestWritingGradingService({ pool, syncErpGrades = null
       ]);
     }
     const prior = await readStatus(client,attemptToken);
-    if (prior.reviewReason==='writing_run_mismatch') return prior;
+    if (prior.reviewReason==='writing_run_mismatch') return readStatus(client,attemptToken,true);
     if (!prior.ready) await refreshFinal(client, attemptToken);
     // Dùng hàng việc hiện có để gửi điểm 0 bền vững, không chuyển bài trắng sang AI.
     // Việc collect có nhãn blank_rule được claimJobs xử lý nội bộ trước khi trả việc cho n8n.
@@ -865,7 +867,7 @@ export function createTermTestWritingGradingService({ pool, syncErpGrades = null
   }
 
   async function getStatus(attemptToken) {
-    return readStatus(pool, attemptToken);
+    return readStatus(pool, attemptToken, true);
   }
 
   async function getJobImage(jobId) {

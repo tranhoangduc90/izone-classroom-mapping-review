@@ -9,10 +9,11 @@ CREATE TABLE term_test_writing_grading_run AS SELECT gen_random_uuid() id,a.id a
  6::numeric task_score,jsonb_build_object('policy',jsonb_build_object('examId',3,'version','term-final-half-v2'),'rawMean',6.25,'taskScore',6,'halfSum',48,'criteria',(select jsonb_agg(jsonb_build_object('code',code,'bandScore',6)) from unnest(array[case n when 1 then 'TA' else 'TR' end,'CC','LR','GRA']) code)) result_json
  FROM term_test_attempt a CROSS JOIN generate_series(1,2) n CROSS JOIN generate_series(1,2) v;
 UPDATE term_test_writing_grading_run SET result_json=jsonb_set(jsonb_set(result_json,'{criteria,0,bandScore}','7'),'{halfSum}','50') WHERE grading_version=2;
-CREATE TABLE term_test_writing_grading_final AS SELECT a.id attempt_id,1 grading_version,'ready' status,6::numeric writing_score,
+CREATE TABLE term_test_writing_grading_final AS SELECT a.id attempt_id,1 grading_version,'ready' status,6::numeric writing_score,6::numeric task_1_score,6::numeric task_2_score,now() ready_at,now() updated_at,
  (SELECT id FROM term_test_writing_grading_run WHERE grading_version=1 AND task_number=1) task_1_run_id,
  (SELECT id FROM term_test_writing_grading_run WHERE grading_version=1 AND task_number=2) task_2_run_id FROM term_test_attempt a;
 \ir writing-review.sql
+\ir writing-review-apply.sql
 INSERT INTO writing_approval_actor(login_oid) SELECT oid FROM pg_roles WHERE rolname='writing_duc_approver';
 GRANT USAGE ON SCHEMA demo TO writing_duc_approver,other_reviewer;
 GRANT EXECUTE ON FUNCTION writing_review_approve(uuid,integer,jsonb,uuid) TO writing_duc_approver;
@@ -55,6 +56,56 @@ DO $$ DECLARE c record; BEGIN
  IF (SELECT writing_score FROM term_test_writing_grading_final)<>6 THEN RAISE EXCEPTION 'MUTATED'; END IF;
 END $$;
 UPDATE term_test_writing_grading_run SET result_json=result_json-'report' WHERE grading_version=2;
+SAVEPOINT check_apply;
+DO $$ DECLARE c record; BEGIN
+ SELECT * INTO STRICT c FROM demo_case;
+ BEGIN
+   UPDATE term_test_writing_grading_final SET writing_review_receipt_id=c.ref;
+   RAISE EXCEPTION 'FORGED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_REVIEW_NOT_AUTHORIZED' THEN RAISE; END IF; END;
+ BEGIN
+   UPDATE term_test_writing_grading_final SET writing_score=8;
+   RAISE EXCEPTION 'UNAPPROVED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_REVIEW_RECEIPT_REQUIRED' THEN RAISE; END IF; END;
+ BEGIN
+   PERFORM writing_review_apply(c.id,2,gen_random_uuid());
+   RAISE EXCEPTION 'WRONG_RECEIPT';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_REVIEW_UNVERIFIED' THEN RAISE; END IF; END;
+ BEGIN
+   UPDATE term_test_attempt SET erp_student_contact_id=99;
+   PERFORM writing_review_apply(c.id,2,c.ref);
+   RAISE EXCEPTION 'CHANGED_STUDENT';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_REVIEW_UNVERIFIED' THEN RAISE; END IF; END;
+ BEGIN
+   INSERT INTO term_test_writing_grading_run SELECT gen_random_uuid(),attempt_id,task_number,3,status,essay_text,prompt_text,prompt_image_url,task_score,result_json FROM term_test_writing_grading_run WHERE grading_version=2;
+   INSERT INTO writing_review_receipt(receipt,approved_by,attempt_id,revision,snapshot)
+    SELECT gen_random_uuid(),login_oid,c.id,3,writing_review_snapshot(c.id,3) FROM writing_approval_actor;
+   PERFORM writing_review_apply(c.id,2,c.ref);
+   RAISE EXCEPTION 'COMPETING';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_REVIEW_AMBIGUOUS' THEN RAISE; END IF; END;
+ PERFORM writing_review_apply(c.id,2,c.ref);
+ PERFORM writing_review_apply(c.id,2,c.ref);
+ IF NOT EXISTS (SELECT FROM writing_review_application x JOIN term_test_writing_grading_final f USING(attempt_id)
+  WHERE x.receipt=c.ref AND x.original->>'grading_version'='1' AND x.replacement=to_jsonb(f)
+  AND f.writing_score=6.5 AND f.grading_version=2 AND f.writing_review_receipt_id=c.ref
+  AND (x.original->>'ready_at')::timestamptz=f.ready_at
+  AND f.task_1_run_id=(c.snap#>>'{tasks,0,2}')::uuid AND f.task_2_run_id=(c.snap#>>'{tasks,1,2}')::uuid)
+ THEN RAISE EXCEPTION 'WRONG_SELECTION'; END IF;
+ BEGIN
+   UPDATE term_test_writing_grading_final SET writing_score=6;
+   RAISE EXCEPTION 'LATE_FINAL';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_REVIEW_LOCKED' THEN RAISE; END IF; END;
+ BEGIN
+   UPDATE term_test_writing_grading_run SET result_json='{}' WHERE grading_version=2;
+   RAISE EXCEPTION 'LATE_REPORT';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_REVIEW_RUN_LOCKED' THEN RAISE; END IF; END;
+END $$;
+ROLLBACK TO check_apply;
+DO $$ BEGIN
+ IF EXISTS(SELECT FROM writing_review_application) OR NOT EXISTS (SELECT FROM term_test_writing_grading_final WHERE writing_score=6 AND grading_version=1)
+ THEN RAISE EXCEPTION 'ROLLBACK_FAILED'; END IF;
+END $$;
+SELECT 'PASS_APPLICATION';
 DO $$ DECLARE c record; BEGIN
  SELECT * INTO STRICT c FROM demo_case;
  IF writing_review_verified(c.id,2,c.ref) IS NULL THEN RAISE EXCEPTION 'RESTORE'; END IF;

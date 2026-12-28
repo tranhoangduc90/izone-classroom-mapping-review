@@ -1,21 +1,27 @@
-# Đối chiếu biên nhận Writing cho Term 56 và 67
+# Term 56 và 67 · Đối chiếu và chọn bản chấm lại
 
-Bản thử độc lập cho người vận hành. Chưa nối với quy trình ghi điểm. Chỉ Đức duyệt từng trường hợp. Giữ nguyên điểm gốc nếu thiếu biên nhận, sai dữ kiện hoặc chưa xác minh người duyệt. Không lấy lời khai của ứng dụng, quyền xem lớp, số phiên hay ngày tạo làm bằng chứng.
+Chỉ Đức duyệt từng trường hợp. Kỳ cũ, bài chưa rõ nguồn hoặc chưa có biên nhận hợp lệ giữ nguyên. Không dùng quyền xem lớp, điểm cao hơn, thời gian chấm hay số phiên làm bằng chứng duyệt. Dùng lượt Writing gốc đã xác minh khi học viên chỉ thi lại Nghe và Đọc.
 
-## Trước khi dùng
+**Chỉ thử trong kho cách ly.** Không cài tự động. Không có tài khoản thật đã được gắn ở bước này. Thay bản cuối có thể tạo sự kiện chuyển điểm Portal trên hệ thống thật. Chưa được dùng cơ chế này làm công cụ cập nhật điểm thật.
 
-- Chỉ chạy thử với PostgreSQL riêng. Tệp kiểm tạo vai giả và tự quay lui. Chạy từ thư mục này bằng psql -X -v ON_ERROR_STOP=1 -f writing-review.test.sql trên kho thử mới. Không chạy tệp kiểm trên dữ liệu thật.
-- Khi chuẩn bị cài, đối soát đúng schema của khóa, chủ sở hữu, quyền mặc định và nơi tạo đối tượng. Cần có writing_class_policy và các bảng chấm đúng bản. Hủy khi có tên trùng, vai ứng dụng được quyền ghi bảng biên nhận hay người ngoài chủ sở hữu được quyền tạo đối tượng trong schema. Trong giao dịch, đặt search_path chỉ gồm assessment_k56 hoặc assessment tương ứng, pg_catalog, pg_temp theo thứ tự đó. Nạp writing-review.sql một lần. Chưa cấp quyền nào cho ứng dụng.
-- Chưa có danh tính thật được xác minh cho đường này. Không tự tạo tài khoản. Chỉ sau khi kiểm soát đăng nhập riêng của Đức, đối chiếu mã nội bộ của vai đăng nhập writing_duc_approver với đúng cá nhân và ghi một dòng cấu hình writing_approval_actor. Không dùng tài khoản chung, nhóm hay ủy quyền đổi vai. Người duyệt chỉ cần quyền sử dụng schema và thực thi writing_review_approve. Tách phiên duyệt và phiên đối chiếu.
+## Thử nghiệm
 
-## Một trường hợp
+Trên PostgreSQL thử mới, không nối ứng dụng thật, chạy từ thư mục này bằng `psql -X -v ON_ERROR_STOP=1 -f writing-review.test.sql`. Tệp kiểm tạo vai và dữ liệu giả trong giao dịch, tự quay lui. Kiểm hai dấu PASS_APPLICATION và PASS_RECEIPT cùng mã thoát thành công. Đối chiếu tiếp với bộ nhận thật trong Lab và các vai đọc. Kiểm cả gói cũ chưa cài hai tệp SQL.
 
-1. Người vận hành đối chiếu lượt gốc, lớp, người, đề, hình, bài và từng nhận xét, tiêu chí, điểm gốc và điểm dự kiến. Với thi lại Nghe Đọc dùng mã lượt Writing gốc đã xác minh. Tạo bản đối chiếu bằng writing_review_snapshot với mã lượt và phiên chấm lại. NULL hoặc lỗi thì dừng. Chưa hỗ trợ thay tiếp sau lần thay đầu tiên, bài trắng, bài thiếu Task hoặc kỳ cũ.
-2. Đức xem đúng hai bản và duyệt trong phiên riêng bằng writing_review_approve với mã lượt, phiên, bản đối chiếu đã xem và mã biên nhận mới. Không tự tạo lại bản đối chiếu khi người duyệt bấm xác nhận. Mất phản hồi chỉ tra mã đã cấp. Cấm gửi lại hoặc đổi mã.
-3. Người vận hành tra writing_review_verified đúng ba khóa trong phiên riêng. So lại mã biên nhận, người, đề, lớp, phiên, các mã Task và điểm. NULL, lỗi, khác phiên hoặc thiếu bằng chứng thì giữ điểm gốc. Nếu có hai phương án cạnh tranh, dừng để Đức xử lý. Không hiển thị dữ liệu cá nhân trong log.
+## Thứ tự chuẩn bị
 
-## Giới hạn và phục hồi
+- Đối soát danh tính, schema, chủ sở hữu, quyền mặc định, các trigger cùng dùng và mọi đường chuyển điểm. Không dùng tài khoản chung hoặc từ xa chưa xác minh. Chỉ chủ sở hữu tin cậy được tạo đối tượng trong schema. Dừng nếu ứng dụng có quyền ghi hoặc đặt lại bảng biên nhận, bảng chọn bản chấm, hoặc tên đối tượng đã có. Cần có writing_class_policy đúng bản và các bảng Term thực.
+- Đưa bộ đọc tương thích vào Lab trước. Trong giao dịch của chủ sở hữu, đặt search_path chỉ gồm assessment_k56 hoặc assessment tương ứng, pg_catalog, pg_temp theo đúng thứ tự đó. Nạp writing-review.sql rồi writing-review-apply.sql một lần. Không đưa các tệp này vào bộ cài thường. Không cấp quyền cho người xem lớp, trình nhận điểm và tác vụ chuyển điểm.
+- Chỉ sau khi có xác minh danh tính độc lập, dùng duy nhất phiên đăng nhập cá nhân writing_duc_approver của Đức và ghim mã vai nội bộ vào writing_approval_actor. Người duyệt chỉ cần quyền sử dụng schema và thực thi writing_review_approve. Tách phiên duyệt và phiên vận hành. Dùng đăng nhập riêng, đổi vai trong phiên khác không đủ.
 
-Ba hàm chỉ lập bản đối chiếu, lưu quyết định và xác minh. Không cập nhật điểm cuối, không phát sự kiện Portal, không gửi AI. Chưa đủ điều kiện công bố thay điểm. Cần khóa giao dịch, kiểm lại biên nhận ngay lúc chọn, đọc nhất quán toàn bộ chi tiết từ phiên được chọn, đối chiếu quyền và trạng thái đích trước khi chuyển điểm, kiểm trả muộn và đường khôi phục. Không dùng bản đối chiếu đơn lẻ để cập nhật bảng cuối.
+## Một bài
 
-Muốn dừng, ngừng cấp quyền thực thi hàm duyệt, giữ kho biên nhận và bộ đọc. Không xóa dấu vết hoặc chạy lại lệnh ghi không rõ kết quả. Chưa ghép vào bộ cài mặc định.
+1. Đối chiếu người, lớp, đề, hình, bài, từng Task và nhận xét của cả hai bản. Lập writing_review_snapshot với mã lượt và phiên dự kiến. NULL hoặc lỗi thì dừng. Chỉ hỗ trợ lần thay đầu trên kỳ mới, đủ Task có bài và dữ kiện hợp lệ. Không dùng cho Mini, thi thử hoặc bài trắng.
+2. Đức kiểm hai bản và xác nhận bằng writing_review_approve với mã lượt gốc, số phiên mới, chính bản đối chiếu đã xem và mã biên nhận duy nhất. Không tạo lại bản đối chiếu trong lúc xác nhận. Quyết định này không tự đổi điểm.
+3. Kiểm writing_review_verified theo đúng mã lượt, phiên và biên nhận. Nếu khác bản đã xem, có nhiều quyết định, nguồn hoặc đích chưa xác minh thì giữ nguyên. Không tự chọn bản thay. Không ghi nội dung bài vào nhật ký.
+4. Trong Lab biệt lập, người vận hành dùng writing_review_apply với ba khóa trên trong giao dịch. Kiểm đối chiếu lại dưới khóa, lưu hai trạng thái trước và sau, giữ giờ công bố, cập nhật điểm cùng mã Task. Đọc lại điểm, nhận xét và sự kiện thử trước khi xác nhận giao dịch. Có lệch thì ROLLBACK.
+5. Sau khi chọn, dùng writing_review_application đối chiếu theo mã lượt và mã biên nhận, so replacement với dòng điểm cuối. writing_review_verified chỉ kiểm bản chờ trước khi áp dụng. Nếu mất phản hồi, chỉ đọc đối soát, không gửi lại và không tạo mã mới. Không hiển thị mã biên nhận cho học viên.
+
+## Dừng và khôi phục
+
+Ngừng cấp mới, dừng quyền thực thi duyệt và chọn. Giữ bộ đọc tương thích, lịch sử chấm, bản gốc và bảng đối chiếu. Không dùng bản cũ chỉ đọc phiên 1 để hiển thị điểm của phiên mới. Sau commit, nếu có sai khác, giữ nguyên bằng chứng và xử lý riêng từng bài theo quyết định của Đức, không chạy lệnh đảo điểm hàng loạt. Chưa có cơ chế tự sửa cột đã có điểm trên Portal. Khi nguồn đích chưa xác nhận, dừng tại Lab.
