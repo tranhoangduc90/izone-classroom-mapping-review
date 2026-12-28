@@ -63,6 +63,48 @@ async function overview(){
   const r=await get(`results?class=IC2304&test=${testSlug}`).expect(200);
   return r.body.students.find(s=>s.ref===ref);
 }
+check('Bài rất ngắn chỉ lộ bài và lý do cho giáo viên đúng lớp trước khi duyệt',async()=>{
+  await clean();
+  const essay=Array(124).fill('word').join(' ');
+  const id=await attempt({writing:true,essay,ready:false});
+  const candidate={policy:{version:'term-final-half-v2',required:testSlug==='term-test-2'?[1,2]:[2]},
+    criteria:[{code:'TR',bandScore:5},{code:'CC',bandScore:5},{code:'LR',bandScore:6},{code:'GRA',bandScore:5}],
+    report:'Không được công bố'};
+  await fixture.db.query(`INSERT INTO assessment.term_test_writing_grading_run
+    (id,attempt_id,task_number,run_key,prompt_text,essay_text,status,task_score,word_count,result_json,completed_at)
+    VALUES($1,$2,2,$3,'Đề giả',$4,'complete',5,124,$5,now())`,
+    [randomUUID(),id,randomUUID(),essay,JSON.stringify(candidate)]);
+  const path=`writing-detail?class=IC2304&test=${testSlug}&student=${ref}&task=2`;
+  await api.get('/api/term-tests/teacher/'+path).expect(401);
+  await get(path.replace(ref,otherRef)).expect(404);
+  await get(path.replace('IC2304','OTHER')).expect(404);
+  await get(path.replace('task=2','task=1')).expect(404);
+  for(let i=0;i<2;i++){
+    const {writing}=await overview();
+    assert.equal(writing.status,'review_required');
+    assert.equal(writing.task2State,'review_required');
+    assert.equal(writing.task2ReviewReason,'short_high');
+    assert.equal(writing.task1ReviewReason,undefined);
+    assert.equal(writing.writingScore,null);
+    const {body}=await details();
+    assert.deepEqual(body.writing,{status:'review_required',reviewReason:'short_high',
+      essay,taskNumber:2,wordCount:124,prompt:'Đề giả',promptImage:null});
+  }
+  assert.equal(syncCalls,0);
+  for(const [col,val] of [['word_count',125],['essay_text','Bài khác'],['grading_version',2],
+    ['result_json',JSON.stringify({...candidate,policy:null})],
+    ['result_json',JSON.stringify({...candidate,criteria:candidate.criteria.map(c=>({...c,bandScore:5}))})]]){
+    await fixture.db.exec('BEGIN');
+    try{
+      await fixture.db.query('UPDATE assessment.term_test_writing_grading_run SET '+col+'=$1 WHERE attempt_id=$2',[val,id]);
+      await details(404);
+    }finally{await fixture.db.exec('ROLLBACK');}
+  }
+  await fixture.db.query("UPDATE assessment.term_test_writing_grading_run SET task_score=6,result_json=jsonb_set(result_json,'{criteria}','[]') WHERE attempt_id=$1",[id]);
+  assert.equal((await details()).body.writing.reviewReason,'short_high');
+  await fixture.db.query("UPDATE assessment.term_test_attempt SET superseded_at=now() WHERE id=$1",[id]);
+  await details(404);
+});
 check('Answer sheet mới không che Writing đã chấm; điểm và bài chấm cùng nguồn, không ghi dữ liệu',async()=>{
   await clean();await attempt({writing:true});await attempt({hours:1});
   const before=(await fixture.db.query('SELECT * FROM assessment.term_test_attempt ORDER BY id')).rows;

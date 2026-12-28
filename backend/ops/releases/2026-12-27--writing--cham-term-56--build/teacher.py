@@ -27,7 +27,15 @@ sql=sql.replace(b') AS writing_detail',b""") || CASE WHEN run.result_json#>>'{po
         AND run.essay_text IS NOT NULL AND run.essay_text =
         CASE WHEN run.task_number=1 THEN attempt.writing_task_1 ELSE attempt.writing_task_2 END)
       ELSE '{}'::jsonb END AS writing_detail""")
+held=pin(shared,'teacher-short-review.js','9397f8b4fdef0aaf52dda74cc6b0917b078ec5658f79e5c263d670aa295a86cd')
+assert sql.count(b"'updatedAt', grading.updated_at\r\n        )")==1
+assert sql.count(b'  WHERE attempt.writing_submitted_at IS NOT NULL')==1
+sql=b"import {heldRosterSql,heldWritingDetailSql} from './teacher-short-review.js';\n"+sql
+anchor=b"'updatedAt', grading.updated_at\r\n        )"
+sql=sql.replace(anchor,anchor+b" || ${heldRosterSql.replace('WRITING_SOURCE','attempt')}")
+sql=sql.replace(b'  WHERE attempt.writing_submitted_at IS NOT NULL',
+    b'  WHERE attempt.writing_submitted_at IS NOT NULL\n  ${heldWritingDetailSql}')
 dest.mkdir(exist_ok=False)
-for name,data in [('app.js',app),('sql.js',sql),('teacher-writing-review.js',review)]:
+for name,data in [('teacher-short-review.js',held),('app.js',app),('sql.js',sql),('teacher-writing-review.js',review)]:
     (dest/name).write_bytes(data)
     print(name,sha256(data).hexdigest())

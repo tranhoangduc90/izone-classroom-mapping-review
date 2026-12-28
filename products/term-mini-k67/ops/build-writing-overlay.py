@@ -12,7 +12,7 @@ LIVE = {
     'term-test-writing-grading.js': '797d037b9bdaeb46f7bb62a7bb3cb72029a5a0e7acfa19503fde441a6efb8cdb',
 }
 MERGED = '645ee4bf63df51b2db611dbd72f5055e09b928c464656f2155d39325b6e4a5c3'
-NEW = ('teacher-writing-review.js', 'writing-class-policy.js', 'writing-evidence.js',
+NEW = ('teacher-short-review.js', 'teacher-writing-review.js', 'writing-class-policy.js', 'writing-evidence.js',
        'writing-inherited.js', 'writing-length.js', 'writing-policy.js')
 
 

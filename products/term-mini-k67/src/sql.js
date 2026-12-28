@@ -1,3 +1,4 @@
+import {heldRosterSql,heldWritingDetailSql} from './teacher-short-review.js';
 import {teacherRetakeJoin} from './writing-inherited.js';
 // SQL Term/Mini được ghim từ bản chạy; mapping ở đây phải là ngữ cảnh trong DB K67 riêng.
 // Quyền và dữ liệu được đọc trong cùng snapshot SQL. Không dùng cờ admin đã giữ từ request cũ.
@@ -1131,7 +1132,7 @@ SELECT
           'task2Score', grading.task_2_score,
           'writingScore', grading.writing_score,
           'updatedAt', grading.updated_at
-        ) || coalesce(grading.score_basis, '{}'::jsonb)
+        ) || ${heldRosterSql.replace('WRITING_SOURCE','writing_attempt')} || coalesce(grading.score_basis, '{}'::jsonb)
           ${withRetakes ? `|| CASE WHEN retake.review IS NULL THEN '{}'::jsonb
             ELSE jsonb_build_object('listeningReadingRetake',retake.review) END` : ''}
       )
@@ -1341,6 +1342,7 @@ detail AS (
    AND run.task_number = $6::smallint
    AND run.status = 'complete'
   WHERE attempt.writing_submitted_at IS NOT NULL
+  ${heldWritingDetailSql}
 )
 SELECT
   definition.slug AS test_slug,
