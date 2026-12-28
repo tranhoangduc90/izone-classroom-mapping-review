@@ -54,8 +54,17 @@ export function readMiniReview(essay,binding,link) {
     [/\buniform help\b/giu,'option','Kiểm tra chủ ngữ. Có thể dùng “uniforms help” khi nói chung hoặc “a uniform helps” khi nói về một bộ.'],
     [/\bthe secondly\b/giu,'option','Để chuyển sang ý thứ hai, em có thể bắt đầu bằng “Secondly,”.']
   ];
-  for(const [re,kind,explanation,value] of rules)for(const m of essay.matchAll(re))
+  const mandative=/\b(?:(?:insist|suggest|recommend|request|demand|ask)(?:s|ed)?|(?:require|propose)(?:s|d)?)\s+that\b,?[^,;:.!?]*, $/iu;
+  const singleOne=/(?<!\b(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\s+)(?<![\w-])one\s+$/iu;
+  for(const [re,kind,why,fix] of rules)for(const m of essay.matchAll(re)){
+    let explanation=why,value=fix;
+    if(fix==='everyone wears'&&mandative.test(essay.slice(0,m.index)))continue;
+    if(fix==='classmates'&&singleOne.test(essay.slice(0,m.index))){
+      explanation='Sau “one”, dùng danh từ số ít.';
+      value='classmate';
+    }
     put(kind,m,explanation,kind==='correction'&&/^[A-Z]/u.test(m[0])?value[0].toUpperCase()+value.slice(1):value);
+  }
   notes.sort((a,b)=>a.from-b.from||a.to-b.to);
   return {version:binding.version,examId:binding.examId,revision:Number(version),notes};
 }
