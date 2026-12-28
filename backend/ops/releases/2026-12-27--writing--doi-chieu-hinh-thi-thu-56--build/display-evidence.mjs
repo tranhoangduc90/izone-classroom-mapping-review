@@ -13,10 +13,15 @@ export function displayEvidence(grading,essay) {
     path==='report'?'nhận xét chung':grading.criteria[Number(path.split('.')[1])].code));
   function visible(text) {
     if (!crossing) return text;
-    return text.split(/(?<=[.;!?。！？；])(?=\s)|(?<=\n)(?=\n)/u).map(line=>{
+    return text.split(/(?<=[;!?。！？；])|(?<=\.)(?!\d)|(?<=,)(?=\s*(?:(?:but|and|while|whereas|however)\s+|(?:nhưng|còn|trong khi|và)\s+|(?:the |hai |giao |[ab]\s)))|(?<=\s)(?=(?:and|but|while|và|nhưng|còn)\s+(?:the (?:two )?lines|hai đường|[ab]\s|giao điểm|the intersection))|(?<=\n)(?=\n)/iu).map(line=>{
       const s=line.normalize('NFC').toLowerCase().replace(/\s+/gu,' ');
-      const affected=/giao (?:điểm|cắt)|điểm giao|intersection|crossing/u.test(s) ||
-        (/(?:\bpass(?:ed|ing|es)?\b(?! (?:(?:my|the|an|our|his|her|their) )?(?:exam|test)s?\b)|\bovert(?:ook|akes?|aking|aken)\b|\bsurpass(?:ed|ing|es)?\b|\bcross(?:ed|es)?\b|vượt)/u.test(s) &&
+      // Only an exact, verified chart can support this earlier crossing.
+      const earlier=!uncertain &&
+        /(?:(?:below|under|dưới) 40\s*% (?:before|trước(?: năm)?) 2014|(?:before|trước(?: năm)?) 2014 (?:below|under|dưới) 40\s*%)[.!?;,]?\s*$/u.test(s) &&
+        !/2014.*2014|50\s*%|(?:not|never|no|n['’]t|không|chưa|chẳng) /u.test(s);
+      if(earlier)return line;
+      const affected=/giao (?:điểm|cắt|nhau)|cắt nhau|điểm giao|intersect(?:ion|ed|s)?|crossing|\bcross(?:ed|es)?\b(?=.*\b(?:19|20)\d{2}\b)/u.test(s) ||
+        (/(?:\bpass(?:ed|ing|es)?\b(?! (?:(?:my|the|an|our|his|her|their) )?(?:final )?(?:exam|test)s?\b)|\bovert(?:ook|akes?|aking|aken)\b|\bsurpass(?:ed|ing|es)?\b|vượt)/u.test(s) &&
           /\b2014\b/u.test(s));
       return affected ? line.replace(/\S[\s\S]*?(?=\s*$)/u,'[Đoạn nhận xét về giao điểm đang chờ đối chiếu.]') : line;
     }).join('');
