@@ -34,3 +34,9 @@ Máy chủ cũ và bộ nhận việc dùng chung một hàng đợi. Đổi ri�
 Chỉ dựng trong gói riêng của kỳ thử trên một origin tách biệt. Dùng sitting.py cùng sitting.mjs của gói này. Sau bước kiểm tài khoản, lớp, lượt hoàn thành và phiên, API chi tiết giáo viên mới đính kèm hình của kỳ. Bản học viên và danh sách lớp không mang hình. Ảnh gốc để đối chiếu không chứng minh bên chấm đã đọc được ảnh.
 
 Chạy python3 report.py <nguồn> <đích> với nguồn là term-tests/mock-test-k56/result-writing-e1.mjs từ Pages daff973a và đích là result.mjs chưa tồn tại trong thư mục web cách ly. Giữ các import result.mjs ở app.mjs và teacher/app.mjs. Kiểm lại hai vai, ảnh hỏng và trường hợp thiếu xác nhận hình. Không chép đè lên website hoặc bộ nhớ đệm kỳ đang phục vụ. Khi lùi, phục hồi đồng bộ máy chủ và giao diện thử trước đó, giữ nguyên bài và biên nhận.
+
+## Giải thích band trên phiếu kỳ thử
+
+Dựng từ đúng thư mục trong kho. report.py ghim bộ rà độ dài của Term và nhúng display-evidence.mjs. Gói cũ không có figureReview giữ cách hiển thị cũ. Với gói mới, phân biệt số từ, lý do cần rà và điểm gốc. Bài ngắn cần rà đủ căn cứ cho từng mức, không lấy việc bỏ trần làm căn cứ nâng điểm. Cảnh báo không phải chốt giữ điểm trước công bố.
+
+Khi giao điểm đang tranh chấp hoặc thiếu căn cứ, tạm ẩn từng dòng nhận xét có dấu hiệu nhắc giao điểm, kể cả ví dụ ở tiêu chí khác. Giữ bài viết gốc, điểm và dữ liệu lưu. Mẫu chữ có thể bỏ sót hoặc che thêm nội dung cùng dòng. Kiểm bằng hai phản hồi giả ở cùng kỳ thử, một đủ và một thiếu căn cứ, cộng kiểm tại chỗ bằng dữ liệu được phép. Không đưa bài thật vào kho.
