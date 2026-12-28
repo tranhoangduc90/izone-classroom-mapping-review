@@ -51,7 +51,7 @@ SELECT jsonb_build_object('attempt',id,'slug',test_slug,'definition',definition_
  'tasks',jsonb_object_agg(n,jsonb_build_object('run',run_id,'score',task_score,'held',held,'fingerprint',fingerprint)),
  'writing',round(sum(total*n)/(2*sum(n)))/2)
 FROM checked GROUP BY id,test_slug,definition_version,erp_course_class_id,erp_student_contact_id,exam_id,required
-HAVING bool_or(held) AND array_agg(n ORDER BY n)=required AND cardinality(required)=(
+HAVING bool_or(held) AND array_agg(n::integer ORDER BY n)=required AND cardinality(required)=(
  SELECT count(*) FROM term_test_writing_grading_run WHERE attempt_id=aid AND grading_version=1)
 $$;
 
