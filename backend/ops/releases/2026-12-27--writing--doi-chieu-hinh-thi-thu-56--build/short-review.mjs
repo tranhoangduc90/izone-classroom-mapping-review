@@ -27,6 +27,32 @@ export function publication(allocation, input, status, result) {
     if (result.band>=6 || high.length>0) return hold('short_high',high);
   }
   if (words>=150) return {status,result};
+  const {reason,criteria}=evidence(essay,words,result);
+  return reason ? hold(reason,criteria) : {status,result};
+}
+
+// Lab-only internal view. Recompute the mandatory hold before inspecting evidence.
+export function inspectShortHold(allocation,input,held) {
+  const candidate=held?.candidate;
+  if (held?.reason!=='short_high' || !Array.isArray(held.criteria) ||
+      !input?.figurePolicy || !Array.isArray(candidate?.criteria)) return null;
+  const band=x=>typeof x==='number' && x>=0 && x<=9 && Number.isInteger(x*2);
+  if (!band(candidate.band) || candidate.criteria.length!==4) return null;
+  for (const [i,row] of candidate.criteria.entries()) {
+    if (row?.code!==['TA','CC','LR','GRA'][i] || !band(row.band) ||
+        (row.components!=null && (!Array.isArray(row.components) ||
+          row.components.some(c=>c==null)))) return null;
+  }
+  const check=publication(allocation,input,'ready',candidate);
+  if (check.status!=='review_required' || check.result.reason!==held.reason ||
+      check.result.criteria.length!==held.criteria.length ||
+      !check.result.criteria.every((code,i)=>code===held.criteria[i])) return null;
+  const essay=normalize(input.essay);
+  return evidence(essay,essay.split(' ').length,candidate);
+}
+
+function evidence(essay,words,result) {
+  const hold=(reason,criteria=[])=>({reason,criteria});
   const caps=reviewLength(1,words,result).possibleCaps;
   if (caps.length) return hold('rationale',[...new Set(caps.filter(path=>path!=='report').map(path=>result.criteria[Number(path.split('.')[1])].code))]);
   const missing=[], reasons=new Set(), anchors=new Set();
@@ -68,7 +94,7 @@ export function publication(allocation, input, status, result) {
     if (matches.length===1) located.add(matches[0]);
   }
   if (located.size<2) return hold('scope');
-  return {status,result};
+  return hold(null);
 }
 
 export function publicWriting(status,result) {
