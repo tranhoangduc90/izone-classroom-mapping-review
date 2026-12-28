@@ -9,6 +9,20 @@ CREATE TABLE writing_personal_binding (
  google_subject text NOT NULL CHECK (btrim(google_subject)<>''),
  enabled boolean NOT NULL DEFAULT false
 );
+-- Revocation is an enabled change. Never relabel the identity on historical receipts.
+CREATE FUNCTION writing_binding_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+ IF (NEW.binding,NEW.email,NEW.google_subject) IS DISTINCT FROM
+    (OLD.binding,OLD.email,OLD.google_subject) THEN
+   RAISE EXCEPTION 'WRITING_PERSONAL_IDENTITY_IMMUTABLE' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER writing_binding_identity BEFORE UPDATE ON writing_personal_binding
+FOR EACH ROW EXECUTE FUNCTION writing_binding_guard();
+REVOKE ALL ON FUNCTION writing_binding_guard() FROM PUBLIC;
+
 CREATE TABLE writing_personal_confirmation (
  receipt uuid PRIMARY KEY REFERENCES writing_first_receipt(receipt),
  binding uuid NOT NULL REFERENCES writing_personal_binding(binding)
@@ -67,11 +81,13 @@ END $$;
 
 CREATE FUNCTION writing_personal_receipt(aid uuid,ref uuid,digest bytea) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $$
-DECLARE who uuid;
+DECLARE who uuid; matched boolean;
 BEGIN
  who:=writing_personal_actor(digest);
- RETURN EXISTS(SELECT FROM writing_first_receipt r JOIN writing_personal_confirmation c USING(receipt)
+ matched:=EXISTS(SELECT FROM writing_first_receipt r JOIN writing_personal_confirmation c USING(receipt)
  WHERE r.receipt=ref AND r.attempt_id=aid AND c.binding=who);
+ IF who IS DISTINCT FROM writing_personal_actor(digest) THEN RAISE EXCEPTION 'FIRST_REVIEW_CHANGED'; END IF;
+ RETURN matched;
 END $$;
 REVOKE ALL ON FUNCTION writing_personal_actor(bytea),writing_personal_preview(uuid,bytea),
  writing_personal_confirm(uuid,jsonb,uuid,bytea),writing_personal_receipt(uuid,uuid,bytea) FROM PUBLIC;

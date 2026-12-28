@@ -27,6 +27,17 @@ END $$;
 SET LOCAL SESSION AUTHORIZATION writing_duc_approver;
 SELECT expect_denied(1);
 RESET SESSION AUTHORIZATION;
+DO $$
+BEGIN
+ BEGIN UPDATE writing_personal_binding SET email='other@example.invalid';
+ RAISE EXCEPTION 'EMAIL REASSIGNED'; EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN UPDATE writing_personal_binding SET google_subject='other';
+ RAISE EXCEPTION 'SUBJECT REASSIGNED'; EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN UPDATE writing_personal_binding SET binding=gen_random_uuid();
+ RAISE EXCEPTION 'BINDING REASSIGNED'; EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+UPDATE writing_personal_binding SET enabled=true;
+UPDATE writing_personal_binding SET enabled=false;
 UPDATE writing_personal_binding SET enabled=true;
 SET LOCAL SESSION AUTHORIZATION writing_duc_approver;
 SELECT expect_denied(n) FROM generate_series(2,7) n;
@@ -37,6 +48,16 @@ BEGIN
  SELECT * INTO STRICT t FROM test_case;
  BEGIN PERFORM writing_first_confirm(t.id,t.snap,t.ref); RAISE EXCEPTION 'OLD PATH'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  doc:=writing_personal_preview(t.id,sha256('1'));
+ BEGIN
+   PERFORM writing_personal_confirm(t.id,jsonb_set(t.snap,'{tasks,1,run}',to_jsonb(gen_random_uuid())),t.ref,sha256('1'));
+   RAISE EXCEPTION 'WRONG RUN ACCEPTED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'FIRST_REVIEW_CHANGED' THEN RAISE; END IF; END;
+ BEGIN
+   PERFORM writing_personal_confirm(t.id,jsonb_set(t.snap,'{tasks,2,fingerprint}',to_jsonb(repeat('0',64))),t.ref,sha256('1'));
+   RAISE EXCEPTION 'WRONG FINGERPRINT ACCEPTED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'FIRST_REVIEW_CHANGED' THEN RAISE; END IF; END;
+ IF writing_personal_receipt(t.id,t.ref,sha256('1')) THEN RAISE EXCEPTION 'FALSE RECEIPT'; END IF;
+
  IF doc->'snapshot' IS DISTINCT FROM t.snap OR jsonb_array_length(doc->'items')<>2
  OR doc#>>'{items,0,essay}' IS DISTINCT FROM 'A' THEN RAISE EXCEPTION 'WRONG PREVIEW'; END IF;
 END $$;
