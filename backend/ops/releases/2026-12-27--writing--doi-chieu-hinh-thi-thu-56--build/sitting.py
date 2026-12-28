@@ -34,5 +34,16 @@ server=sub(server,"writingInput(bundle, state, rubricVersion ?? 'fixture')","wri
 server=sub(server,'id: randomUUID(), version: bundle.version, writingVersion: bundle.writingVersion,',"""id: randomUUID(), version: bundle.version, writingVersion: bundle.writingVersion,
             ...(store.allocation ? {examId:sittingId} : {}),""")
 worker=sub(worker,"examId: 'mock-test-k56'","examId: process.env.MOCK_SITTING_ID ?? 'mock-test-k56'")
+server=sub(server,"import {bindBundle}", "import {bindBundle,teacherFigure}")
+server=sub(server,"""      validateVersion(state, bundle);
+      return send(res, 200, publicState(state, clock(), bundle, roster));
+    }
+    if (req.method !== 'POST'""","""      validateVersion(state, bundle);
+      const report = publicState(state, clock(), bundle, roster);
+      const original = teacherFigure(state, bundle, store.allocation);
+      if (original) report.teacherFigure = original;
+      return send(res, 200, report);
+    }
+    if (req.method !== 'POST'""")
 for name,data in [('server.mjs',server),('worker.mjs',worker),('store.mjs',store),('sitting.mjs',Path(__file__).with_name('sitting.mjs').read_text())]:
     with (dest/name).open('x') as out:out.write(data)

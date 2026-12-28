@@ -60,3 +60,14 @@ test('do not bind a different version, hash or chart',async()=>{
  for(const changed of [{writingVersion:'new'},{writing:null},{writing:{}},{writing:{figure:null}},{writing:{figure:{sha256:'other'}}},{writingFigure:Buffer.from('different')},{writingFigure:undefined}])
   assert.throws(()=>bindBundle({...bundle,...changed},allocation),/MOCK_SITTING_ASSET/);
 });
+
+import {teacherFigure} from './sitting.mjs';
+test('only the completed sitting matching the original writing version carries teacher evidence',()=>{
+ const a={policy:'figure-1',examId:'new',writingVersion:'w',imageSha:'abc'};
+ const b={writing:{figure:{type:'image/png',alt:'graph'}},writingFigure:Buffer.from('test')};
+ const s={phase:'complete',examId:'new',writingVersion:'w',sections:{writing:{result:{grading:{figureReview:{status:'unverified'}}}}}};
+ assert.deepEqual(teacherFigure(s,b,a),{type:'image/png',alt:'graph',sha256:'abc',base64:'dGVzdA=='});
+ for(const data of [undefined,{...a,policy:'legacy'}])assert.equal(teacherFigure(s,b,data),undefined);
+ for(const edit of [{examId:'other'},{writingVersion:'old'},{phase:'writing'},{sections:{}},{sections:{writing:{}}},{sections:{writing:{result:{}}}},{sections:{writing:{result:{grading:{}}}}}])
+  assert.equal(teacherFigure({...s,...edit},b,a),undefined);
+});

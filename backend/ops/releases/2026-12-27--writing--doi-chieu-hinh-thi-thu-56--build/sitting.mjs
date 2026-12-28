@@ -40,3 +40,13 @@ export function bindBundle(bundle,allocation) {
     throw new Error('MOCK_SITTING_ASSET');
   return {...bundle,examId:allocation.examId};
 }
+
+// Only the authenticated, class-scoped teacher result route may call this.
+// bindBundle has verified the immutable asset at the start of this sitting.
+export function teacherFigure(state,bundle,allocation) {
+  if(allocation?.policy!=='figure-1' || state.phase!=='complete' ||
+     state.examId!==allocation.examId || state.writingVersion!==allocation.writingVersion ||
+     !state.sections.writing?.result?.grading?.figureReview) return;
+  const {type,alt}=bundle.writing.figure;
+  return {type,alt,sha256:allocation.imageSha,base64:bundle.writingFigure.toString('base64')};
+}

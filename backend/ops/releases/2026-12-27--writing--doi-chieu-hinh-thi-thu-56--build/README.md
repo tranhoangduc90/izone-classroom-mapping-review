@@ -28,3 +28,9 @@ Máy chủ cũ và bộ nhận việc dùng chung một hàng đợi. Đổi ri�
 ### Giới hạn
 
 Đã kiểm ở tầng kho, hàng đợi và hàm xử lý chấm bằng PGlite. Chưa thay máy chủ, chưa cấp quyền PostgreSQL thật hoặc tạo kỳ thật. Chưa xác nhận cặp máy chủ và worker với tài khoản thật, ảnh phía dịch vụ chấm nhận, hay đường trình duyệt đầy đủ. Phải đối chiếu phiên, quyền và đường vào trước khi mở. Không kết luận về độ chính xác của AI từ dữ liệu giả.
+
+## Phiếu có biểu đồ gốc cho giáo viên
+
+Chỉ dựng trong gói riêng của kỳ thử trên một origin tách biệt. Dùng sitting.py cùng sitting.mjs của gói này. Sau bước kiểm tài khoản, lớp, lượt hoàn thành và phiên, API chi tiết giáo viên mới đính kèm hình của kỳ. Bản học viên và danh sách lớp không mang hình. Ảnh gốc để đối chiếu không chứng minh bên chấm đã đọc được ảnh.
+
+Chạy python3 report.py <nguồn> <đích> với nguồn là term-tests/mock-test-k56/result-writing-e1.mjs từ Pages daff973a và đích là result.mjs chưa tồn tại trong thư mục web cách ly. Giữ các import result.mjs ở app.mjs và teacher/app.mjs. Kiểm lại hai vai, ảnh hỏng và trường hợp thiếu xác nhận hình. Không chép đè lên website hoặc bộ nhớ đệm kỳ đang phục vụ. Khi lùi, phục hồi đồng bộ máy chủ và giao diện thử trước đó, giữ nguyên bài và biên nhận.
