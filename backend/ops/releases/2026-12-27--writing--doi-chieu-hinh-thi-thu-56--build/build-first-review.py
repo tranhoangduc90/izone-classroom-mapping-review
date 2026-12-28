@@ -29,6 +29,7 @@ store=sub(store,'    allocation,\n    async read(studentId)',"""    allocation,
     },
     review:reviewOwner && allocation?.policy==='figure-1' ? reviewStore(engine,allocation,reviewOwner,reviewClock) : null,
     async read(studentId)""")
+server="import {reviewAccess} from './review-access.mjs';\n"+server
 server=sub(server,'dataDir, examId:sittingId });',"""dataDir, examId:sittingId,
     reviewOwner:production?null:options.labReviewOwner,reviewClock:options.clock??Date.now });""")
 server=sub(server,"{ kind: 'teacher', account }","{ kind: 'teacher', account, ...(store.review?{subject}:{}) }")
@@ -50,8 +51,17 @@ server=sub(server,'      if (original) report.teacherFigure = original;',"""    
         const review=await store.heldReason(state,{classId,studentId:url.searchParams.get('studentId'),
           attemptId:url.searchParams.get('attemptId')});
         if (review)report.writingReview=review;
+        const access=reviewAccess(options.labReviewOwner,token,store.allocation,clock(),sha);
+        if (access && (review || state.sections.writing?.result?.status==='ready')) {
+          report.reviewAccess=access;
+          if (review && access.enabled) {
+            const {type,alt}=bundle.writing.figure;
+            report.teacherFigure={type,alt,sha256:access.imageSha,base64:bundle.writingFigure.toString('base64')};
+            report.reviewPrompt=bundle.writing.paragraphs;
+          }
+        }
       }""")
-for name in ['teacher-review.mjs','review-service.mjs','review-store.mjs','review-candidate.mjs']:
+for name in ['review-access.mjs','teacher-review.mjs','review-service.mjs','review-store.mjs','review-candidate.mjs']:
     with (dest/name).open('xb') as f:f.write((base/name).read_bytes())
 (dest/'short-review.mjs').write_bytes((base/'short-review.mjs').read_bytes())
 (dest/'server.mjs').write_text(server)
