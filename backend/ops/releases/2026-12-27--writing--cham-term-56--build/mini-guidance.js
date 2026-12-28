@@ -54,11 +54,23 @@ export function readMiniReview(essay,binding,link) {
     [/\buniform help\b/giu,'option','Kiểm tra chủ ngữ. Có thể dùng “uniforms help” khi nói chung hoặc “a uniform helps” khi nói về một bộ.'],
     [/\bthe secondly\b/giu,'option','Để chuyển sang ý thứ hai, em có thể bắt đầu bằng “Secondly,”.']
   ];
-  const mandative=/\b(?:(?:insist|suggest|recommend|request|demand|ask)(?:s|ed)?|(?:require|propose)(?:s|d)?)\s+that\b,?[^,;:.!?]*, $/iu;
+  const mandative=/\b(?:(?:insist|suggest|recommend|request|demand|ask)(?:s|ed)?|(?:require|propose)(?:s|d)?|it\s+(?:is|was)\s+essential)\s+that\b/iu;
+  function keepSubjunctive(before){
+    if(!before.endsWith(', '))return false;
+    const clause=before.slice(0,-2).split(/[.!?;:]|,\s+but\b/iu).at(-1).trim();
+    const marker=mandative.exec(clause);
+    if(!marker)return false;
+    const tail=clause.slice(marker.index+marker[0].length).trim();
+    if(!/^(?:if|when)\b/iu.test(clause)||/\bthat\b/iu.test(tail))return true;
+    // Allow one leading parenthetical before a clear subject and predicate.
+    const body=tail.replace(/^,[^,]+,\s*/u,'');
+    if(body.includes(','))return true;
+    return !/^(?:(?:i|we|you|they|he|she|it)\s+\p{L}|\p{L}+\s+wear\b)/iu.test(body);
+  }
   const singleOne=/(?<!\b(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\s+)(?<![\w-])one\s+$/iu;
   for(const [re,kind,why,fix] of rules)for(const m of essay.matchAll(re)){
     let explanation=why,value=fix;
-    if(fix==='everyone wears'&&mandative.test(essay.slice(0,m.index)))continue;
+    if(fix==='everyone wears'&&keepSubjunctive(essay.slice(0,m.index)))continue;
     if(fix==='classmates'&&singleOne.test(essay.slice(0,m.index))){
       explanation='Sau “one”, dùng danh từ số ít.';
       value='classmate';

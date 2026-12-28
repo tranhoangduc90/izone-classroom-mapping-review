@@ -114,7 +114,7 @@ patch('    run.word_count,\r\n    run.result_json,' if '\r\n    run.result_json,
 patch('lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json)','lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json),\n        evidenceReview:reviewEvidence(Number(run.task_number),run.prompt_text,run.essay_text,run.result_json)')
 s="import {reviewEvidence} from './writing-evidence.js';\n"+s
 mini=Path(__file__).with_name('mini-guidance.js').read_bytes()
-if sha256(mini).hexdigest()!='7d42cd30e1be85cac85e8d8f661d740645a502df67fef1d3274b67d901600e10':
+if sha256(mini).hexdigest()!='48c3494721374fffda868a960e84851f5fb1bd4e3f9779cd9bfc855d057127df':
  raise ValueError('Unexpected Mini guidance revision')
 patch("    run.prompt_text, run.essay_text, run.word_count,", "    run.prompt_text, run.essay_text, run.word_count, attempt.writing_task_2=run.essay_text AS exact_submission,")
 patch("    if (viewUrl) {",'''    if (viewUrl) {

@@ -13,4 +13,8 @@ for(const [text,want] of [['All but one classmaste are present.','classmate'],['
  const notes=read(text);assert.equal(notes.length,1);
  const [n]=notes;assert.equal(n.kind,'correction');assert.equal(n.value,want);assert.equal(text.slice(n.from,n.to),'classmaste');
 }
+for(const text of ['It is essential that, for safety, everyone wear blue.', 'They insist that, on Mondays, for safety, everyone wear blue.'])assert.deepEqual(read(text),[]);
+for(const text of ['If parents insist that we wear uniforms, everyone wear blue.', 'When teachers request that we dress alike, everyone wear blue.'])assert.deepEqual(read(text).map(n=>n.value),['everyone wears']);
+for(const text of ['They insist that on Mondays, for safety, everyone wear blue.','It was essential that, for safety, everyone wear blue.'])assert.deepEqual(read(text),[]);
+for(const text of ['When teachers insist that, for safety, we wear helmets, everyone wear one.', 'If parents insist that students wear uniforms, everyone wear blue.', 'When teachers request that we wear black and white, everyone wear black.'])assert.deepEqual(read(text).map(n=>n.value),['everyone wears']);
 console.log('PASS Mini context');
