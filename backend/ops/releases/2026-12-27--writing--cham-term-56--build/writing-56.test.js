@@ -33,7 +33,12 @@ async function setup(t, profile, active) {
   return {db,pool};
 }
 
-async function insertAttempt(db, {slug,task}, student) {
+// Exactly 75/125 words exercises publication at the boundary. Three words exercise the hold.
+function taskText(n,veryShort) {
+  return 'Synthetic Task '+n+' word'.repeat(veryShort?0:(n===1?72:122));
+}
+
+async function insertAttempt(db, {slug,task,veryShort}, student) {
   const {rows:[attempt]}=await db.query(`INSERT INTO assessment.term_test_attempt
     (client_submission_id,test_slug,definition_version,erp_course_class_id,class_name_snapshot,
     erp_student_contact_id,student_name_snapshot,listening_answers,listening_result,listening_submitted_at,
@@ -41,9 +46,9 @@ async function insertAttempt(db, {slug,task}, student) {
     writing_task_1,writing_task_2,writing_started_at,writing_updated_at,writing_submitted_at,exam_mode,attempt_mode)
     VALUES ($1,$2,1,1293,'IC2304',$3,'Synthetic learner','{}','{}',now(),
       '{}','{}',now(),now(),'{}',$4,$5,now(),now(),now(),'lis_first','cbt') RETURNING id `,
-    [randomUUID(),slug,student,task===1?'Synthetic Task 1':'',task===2?(slug==='mini-test-k56'?'I gett ready. They can feel':'Synthetic Task 2'):'']);
+    [randomUUID(),slug,student,task===1?taskText(1,veryShort):'',task===2?(slug==='mini-test-k56'?'I gett ready. They can feel':taskText(2,veryShort)):'']);
   await db.query('INSERT INTO assessment_k56.term_test_roster VALUES ($1,1293,$2,true)',[slug,student]);
-  return {attemptToken:attempt.id,testSlug:slug,task1:'Synthetic Task 1',task2:slug==='mini-test-k56'?'I gett ready. They can feel':'Synthetic Task 2',
+  return {attemptToken:attempt.id,testSlug:slug,task1:taskText(1,veryShort),task2:slug==='mini-test-k56'?'I gett ready. They can feel':taskText(2,veryShort),
     taskDefinitions:[{id:'task'+task,prompt:'Synthetic prompt'}]};
 }
 
@@ -85,8 +90,9 @@ async function readResult(db, submission) {
   return row;
 }
 
-for (const profile of profiles) for(const active of [false,true]) {
-  test(profile.slug+' first grant '+(active?'after':'before')+' activation',async t=>{
+const shortProfiles=profiles.filter(p=>!p.homework).map(p=>({...p,veryShort:true}));
+for (const profile of [...profiles,...shortProfiles]) for(const active of [false,true]) {
+  test(profile.slug+(profile.veryShort?' three words':'')+' first grant '+(active?'after':'before')+' activation',async t=>{
     const {db,pool}=await setup(t,profile,active);
     await db.exec("UPDATE assessment_k56.writing_activation SET activated_at=clock_timestamp(); UPDATE assessment_k56.term_test_class_access SET enabled=false; UPDATE assessment_k56.term_test_class_access SET enabled=true");
     const sent=[];
@@ -147,6 +153,17 @@ for (const profile of profiles) for(const active of [false,true]) {
     }
     await receiver.completeResult(input);
     const r=await readResult(db,submission);
+    if(profile.veryShort && active){
+      assert.equal(r,undefined);
+      assert.equal(sent.length,0);
+      const held=await receiver.getStatus(submission.attemptToken);
+      assert.equal(held.status,'review_required');
+      assert.equal(held.reviewReason,'short_high');
+      assert.equal(held.writingScore,null);
+      assert.equal((await receiver.completeResult(input)).status,'duplicate');
+      assert.equal(sent.length,0);
+      return;
+    }
     if(profile.homework){
       assert.equal(r.score,null);
       assert.equal(r.result_json.mode,'homework');
@@ -201,7 +218,7 @@ for (const profile of profiles) for(const active of [false,true]) {
       assert.equal(status.tasks[0].evidenceReview?.code,active?(status.tasks[0].taskNumber===1?'TA':'TR'):undefined);
       assert.equal('essay_text' in status.tasks[0],false);
       for(const t of status.tasks){
-        const expected=createHash('sha256').update('Synthetic Task '+t.taskNumber,'utf8').digest('hex');
+        const expected=createHash('sha256').update(taskText(t.taskNumber,profile.veryShort),'utf8').digest('hex');
         assert.equal(t.reviewTextSha256,active?expected:undefined);
       }
       assert.deepEqual(status.tasks[0].lengthReview?.possibleCaps,active?['report','criteria.2.feedback']:undefined);
