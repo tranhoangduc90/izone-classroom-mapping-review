@@ -40,3 +40,11 @@ Chạy python3 report.py <nguồn> <đích> với nguồn là term-tests/mock-te
 Dựng từ đúng thư mục trong kho. report.py ghim bộ rà độ dài của Term và nhúng display-evidence.mjs. Gói cũ không có figureReview giữ cách hiển thị cũ. Với gói mới, phân biệt số từ, lý do cần rà và điểm gốc. Bài ngắn cần rà đủ căn cứ cho từng mức, không lấy việc bỏ trần làm căn cứ nâng điểm. Cảnh báo không phải chốt giữ điểm trước công bố.
 
 Khi giao điểm đang tranh chấp hoặc thiếu căn cứ, tạm ẩn từng dòng nhận xét có dấu hiệu nhắc giao điểm, kể cả ví dụ ở tiêu chí khác. Giữ bài viết gốc, điểm và dữ liệu lưu. Mẫu chữ có thể bỏ sót hoặc che thêm nội dung cùng dòng. Kiểm bằng hai phản hồi giả ở cùng kỳ thử, một đủ và một thiếu căn cứ, cộng kiểm tại chỗ bằng dữ liệu được phép. Không đưa bài thật vào kho.
+
+## Thử giữ đề xuất thiếu căn cứ trước khi công bố
+
+Chỉ trong Lab, thêm --review-short sau hai đường dẫn của sitting.py để dựng cặp máy chủ và tiến trình chấm cùng bản. Sao chép short-review.test.mjs vào thư mục đích và chạy node --test src/short-review.test.mjs trong cấu hình Lab. Giữ nguyên gói mặc định, mọi kỳ cũ và giao diện. Không bật trên kỳ thật.
+
+Chỉ xét kỳ mới có figure-1. Kiểm nguồn và trạng thái trắng trước khi xét độ dài. Task 1 có chữ dưới 150 từ được đối chiếu lý do áp trần, trích dẫn ở bốn tiêu chí, lặp căn cứ và phạm vi câu. Đây là cách thử phát hiện thiếu căn cứ, chưa phải quy tắc chấm. Không lấy trích dẫn làm chứng nhận band. Câu diễn giải không đặt trong ngoặc kép, viết tắt, dấu câu, câu ghép hoặc trích dẫn lặp có thể khiến bài hợp lệ phải chờ. Hai đoạn trích khác nhau vẫn có thể cùng khen sai.
+
+Nếu cần rà, giữ đề xuất cùng lý do ở kết quả nội bộ của công việc, bài và danh sách chỉ báo cần kiểm tra. Đọc lại theo đúng mã kỳ và lượt. Không đưa đề xuất vào API công khai, không gọi lại bên chấm và không tự công bố. Trước khi dùng thật cần xác nhận cách xử lý các ca giữ nhầm và đường giải quyết từng bài trong thẩm quyền. Khi lùi, ngừng cấp kỳ thử, giữ kho cách ly và các bản chờ. Không chuyển trạng thái hàng loạt.

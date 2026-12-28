@@ -2,7 +2,8 @@
 from pathlib import Path
 from hashlib import sha256
 import sys
-base,dest=map(Path,sys.argv[1:])
+trial=sys.argv[3:]==['--review-short']
+base,dest=map(Path,sys.argv[1:3] if trial else sys.argv[1:])
 def load(name,expected):
     data=(base/name).read_bytes()
     if sha256(data).hexdigest()!=expected:raise ValueError(name)
@@ -45,5 +46,16 @@ server=sub(server,"""      validateVersion(state, bundle);
       return send(res, 200, report);
     }
     if (req.method !== 'POST'""")
+if trial:
+    length=(Path(__file__).resolve().parents[4]/'products/term-mini-k67/src/writing-length.js').read_bytes()
+    if sha256(length).hexdigest()!='2ce72b8130b3264257154b80558096890421dcf40325f8005eee2ded5050bb25':
+        raise ValueError('Wrong length review version')
+    with (dest/'short-length.mjs').open('xb') as out:out.write(length)
+    store="import {publication,publicWriting} from './short-review.mjs';\n"+store
+    store=sub(store,"async finishWriting(job, { status, result, availableAt = 0 }) {","""async finishWriting(job, { status, result, availableAt = 0 }) {
+      ({status,result}=publication(allocation,job.input,status,result));""")
+    store=sub(store,"JSON.stringify({ status, grading: result })","JSON.stringify(publicWriting(status,result))")
+    with (dest/'short-review.mjs').open('x') as out:
+        out.write(Path(__file__).with_name('short-review.mjs').read_text())
 for name,data in [('server.mjs',server),('worker.mjs',worker),('store.mjs',store),('sitting.mjs',Path(__file__).with_name('sitting.mjs').read_text())]:
     with (dest/name).open('x') as out:out.write(data)
