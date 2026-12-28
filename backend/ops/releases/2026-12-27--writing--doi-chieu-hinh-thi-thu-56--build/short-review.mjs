@@ -31,8 +31,13 @@ export function publication(allocation, input, status, result) {
     for (const line of lines) {
       if (typeof line!=='string') continue;
       for (const fragment of line.split('\n')) {
-        const note=normalize(fragment);
-        const reason=note.replace(/["“][^"”]*["”]/gu,'').trim();
+        // Normalize paired delimiters only, never apostrophes inside words.
+        const note=normalize(fragment).replace(
+          /(?<![\p{L}\p{N}])(?:‘([^‘’]+)’|'([^']+)'|«([^«»]+)»)(?![\p{L}\p{N}])/gu,
+          (_,curly,plain,angle)=>'"'+(curly??plain??angle)+'"');
+        const reason=note.replace(/["“][^"”]*["”]/gu,' ')
+          .replace(/\b(?:ta|cc|lr|gra|task achievement|coherence and cohesion|lexical resource|grammatical range and accuracy)\b/gu,' ')
+          .replace(/[^\p{L}]+/gu,' ').trim();
         if (!/\p{L}/u.test(reason)) continue;
         for (const [,quote] of note.matchAll(/["“]([^"”]+)["”]/gu)) {
           const words=quote.trim();

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {publication,publicWriting} from './short-review.mjs';
 const a={policy:'figure-1',examId:'demo',writingVersion:'w'};
 const input={writingVersion:'w',essay:'Rose slowly. It was higher.',figurePolicy:{version:'figure-1',examId:'demo'}};
-const result={band:6,criteria:['TA','CC','LR','GRA'].map((code,i)=>({code,band:6,feedback:code+' “'+['rose slowly','it was','higher','was'][i]+'”'}))};
+const result={band:6,criteria:['TA','CC','LR','GRA'].map((code,i)=>({code,band:6,feedback:['Trend','Reference','Comparison','Verb'][i]+' “'+['rose slowly','it was','higher','was'][i]+'”'}))};
 const run=(i={},r=result)=>publication(a,{...input,...i},'ready',r);
 function held(x,reason,criteria=[]){
  assert.equal(x.status,'review_required');assert.equal(x.result.reason,reason);
@@ -40,10 +40,10 @@ test('four reasons and correct quote per criterion, no score change',()=>{
   const c=structuredClone(result);c.criteria[0].feedback=x;held(run({},c),'support',['TA']);
  }
  const repeated=structuredClone(result);
- for(const row of repeated.criteria)row.feedback=row.code+' “rose”';
+ for(const row of repeated.criteria)row.feedback=row.code+' word “rose”';
  held(run({},repeated),'repeated');
  const same=structuredClone(result);
- same.criteria[0].feedback='CC “rose slowly”';held(run({},same),'repeated');
+ same.criteria[0].feedback='Reference “rose slowly”';held(run({},same),'repeated');
 });
 test('scope at the task requirement and padded whitespace',()=>{
  const r={...result,criteria:result.criteria.map(x=>({...x,feedback:'demo'}))};
@@ -72,4 +72,46 @@ test('flag an explicit word cap without raising or lowering the stored proposal'
  held(h,'rationale',['LR']);assert.deepEqual(h.result.candidate,r);
  r.criteria[2].feedback='Từ “higher” so sánh đúng. Bài thiếu từ nhưng không tự đặt trần.';
  assert.equal(run({},r).status,'ready');
+});
+test('quoted evidence survives typography; apostrophes are not quotation marks',()=>{
+ for (const [left,right] of [['‘','’'],["'","'"],['«','»']]) {
+   const c=structuredClone(result);
+   c.criteria[0].feedback='Trend '+left+'rose slowly'+right+' is clear';
+   const copy=structuredClone(c);
+   assert.deepEqual(run({},c),{status:'ready',result:copy});
+   c.criteria[0].feedback='Trend '+left+'rose slowly elsewhere'+right+' is clear';
+   held(run({},c),'support',['TA']);
+ }
+ for(const bad of ["x'rose slowly'y","‘rose slowly'","‘rose slowly","'rose slowly'x","x'rose slowly'","the learner’s response isn’t complete"]){
+   const c=structuredClone(result);c.criteria[0].feedback=bad;
+   held(run({},c),'support',['TA']);
+ }
+});
+test('four copied comments do not support a high band by changing headings',()=>{
+ const r=structuredClone(result);
+ for (const [i,row] of r.criteria.entries()){
+  row.feedback=row.code+' '+(i+1)+': Good! '+row.feedback.slice(row.feedback.indexOf('“'));
+ }
+ held(run({},r),'repeated');
+ for (const row of r.criteria) row.feedback=row.code+' '+row.feedback.slice(row.feedback.indexOf('“'));
+ held(run({},r),'support',['TA','CC','LR','GRA']);
+});
+test('formatting and punctuation alone cannot distinguish copied explanations',()=>{
+ for(const pair of [['Good“rose slowly”point','Good point “it was”'],
+  ['Good... point “rose slowly”','Good point “it was”'],
+  ['Good point “rose slowly”','CC: Good point “it was”']]){
+  const r=structuredClone(result);
+  [r.criteria[0].feedback,r.criteria[1].feedback]=pair;
+  held(run({},r),'repeated');
+ }
+ const r=structuredClone(result);
+ r.criteria[0].feedback='A part “rose slowly”';
+ r.criteria[1].feedback='Apart “it was”';
+ assert.equal(run({},r).status,'ready');
+});
+test('a label joined to Vietnamese text must not fuse the surrounding words',()=>{
+ const r=structuredClone(result);
+ r.criteria[0].feedback='Tiêu chíTAđạt “rose slowly”';
+ r.criteria[1].feedback='Tiêu chí đạt “it was”';
+ held(run({},r),'repeated');
 });

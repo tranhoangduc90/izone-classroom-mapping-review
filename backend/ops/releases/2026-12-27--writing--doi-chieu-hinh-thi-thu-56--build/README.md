@@ -48,3 +48,11 @@ Chỉ trong Lab, thêm --review-short sau hai đường dẫn của sitting.py �
 Chỉ xét kỳ mới có figure-1. Kiểm nguồn và trạng thái trắng trước khi xét độ dài. Task 1 có chữ dưới 150 từ được đối chiếu lý do áp trần, trích dẫn ở bốn tiêu chí, lặp căn cứ và phạm vi câu. Đây là cách thử phát hiện thiếu căn cứ, chưa phải quy tắc chấm. Không lấy trích dẫn làm chứng nhận band. Câu diễn giải không đặt trong ngoặc kép, viết tắt, dấu câu, câu ghép hoặc trích dẫn lặp có thể khiến bài hợp lệ phải chờ. Hai đoạn trích khác nhau vẫn có thể cùng khen sai.
 
 Nếu cần rà, giữ đề xuất cùng lý do ở kết quả nội bộ của công việc, bài và danh sách chỉ báo cần kiểm tra. Đọc lại theo đúng mã kỳ và lượt. Không đưa đề xuất vào API công khai, không gọi lại bên chấm và không tự công bố. Trước khi dùng thật cần xác nhận cách xử lý các ca giữ nhầm và đường giải quyết từng bài trong thẩm quyền. Khi lùi, ngừng cấp kỳ thử, giữ kho cách ly và các bản chờ. Không chuyển trạng thái hàng loạt.
+
+## Kiểm lại bản bị giữ vì thiếu trích dẫn
+
+Chỉ dùng với kho Lab cách ly có dữ liệu giả. Không có tuyến web gọi replay-trial.mjs. Sau khi tạo gói --review-short, đặt replay-trial.mjs và hai tệp kiểm short-review.test.mjs, replay-trial.test.mjs cạnh short-review.mjs, short-length.mjs và sitting.mjs. Dùng node --test với hai tệp kiểm trong Lab. Các bộ đọc nhận dấu ngoặc kép, dấu nháy đơn thành cặp và ngoặc kép kiểu Pháp. Không dùng dấu nháy giữa các chữ làm biên trích dẫn.
+
+replayTrial nhận một kết nối PostgreSQL riêng ngoài giao dịch và định danh kỳ, lớp, học viên, lượt. Chỉ xét lý do support, không nhận điểm hoặc bài thay thế. Kiểm lại đúng phiên và đề xuất đang lưu, khóa cả hai hàng, giữ điểm và lời giải gốc nếu khôi phục, lưu dấu kiểm nội bộ. Trả false khi không khớp hoặc đã xử lý. Khi mất phản hồi, đọc lại cả hai hàng trước khi quyết định. Lỗi giữa hai lần ghi phải hủy giao dịch. Không có quyền công bố thật từ phép thử này. Không dùng để duyệt thay điểm Term.
+
+Đây là kiểm tra cấu trúc. Diễn giải đúng không trích nguyên văn vẫn có thể bị giữ, trích đúng chữ vẫn có thể sai nghĩa. Không gỡ hàng loạt, không tự nâng điểm, không đổi kỳ đang thi. Khi lùi giữ nguyên kho thử và dấu kiểm.
