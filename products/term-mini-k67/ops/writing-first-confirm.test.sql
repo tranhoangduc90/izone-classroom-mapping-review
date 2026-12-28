@@ -32,6 +32,43 @@ SET result_json=result_json||jsonb_build_object(
 WHERE grading_version=1;
 CREATE TABLE test_case AS SELECT id,writing_first_snapshot(id) snap,gen_random_uuid() ref FROM term_test_attempt;
 GRANT SELECT ON test_case TO writing_duc_approver,other_reviewer;
+SAVEPOINT mixed;
+DO $$
+DECLARE aid uuid; n int; proposal jsonb; bad jsonb; snap jsonb;
+BEGIN
+ SELECT id INTO STRICT aid FROM term_test_attempt;
+ FOR n IN 1..2 LOOP
+  BEGIN
+   UPDATE term_test_attempt SET writing_task_1=CASE WHEN n=1 THEN '' ELSE writing_task_1 END,
+    writing_task_2=CASE WHEN n=2 THEN '' ELSE writing_task_2 END;
+   UPDATE term_test_writing_grading_run SET essay_text='',word_count=0,task_score=0,
+    result_json=jsonb_build_object('policy',result_json->'policy','taskNumber',n,'taskScore',0,
+    'criteria','[]'::jsonb,'halfSum',0,'gradingMethod','blank_rule','ruleVersion','blank-writing-v1',
+    'reasonCode','BLANK_SUBMISSION','source',jsonb_build_object('attemptId',aid,'taskNumber',n,
+    'submittedAt',to_char(date_trunc('milliseconds',now()) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))
+    WHERE task_number=n AND grading_version=1 RETURNING result_json INTO STRICT proposal;
+   snap:=writing_first_snapshot(aid);
+   IF (snap->>'writing')::numeric IS DISTINCT FROM (CASE n WHEN 1 THEN 5 ELSE 2 END)
+    OR (snap#>>ARRAY['tasks',n::text,'held']) IS DISTINCT FROM 'false'
+    THEN RAISE EXCEPTION 'MIXED TASK %',n; END IF;
+   FOREACH bad IN ARRAY ARRAY[proposal-'source',proposal-'ruleVersion',proposal-'reasonCode',
+    proposal-'gradingMethod',proposal-'criteria',proposal-'halfSum',proposal||'{"taskScore":6}'::jsonb,
+    jsonb_set(proposal,'{source,attemptId}',to_jsonb(gen_random_uuid())),
+    jsonb_set(proposal,'{source,taskNumber}',to_jsonb(3-n)),
+    jsonb_set(proposal,'{source,submittedAt}','"2000-01-01T00:00:00.000Z"')] LOOP
+    UPDATE term_test_writing_grading_run SET result_json=bad WHERE task_number=n AND grading_version=1;
+    IF writing_first_snapshot(aid) IS NOT NULL THEN RAISE EXCEPTION 'INVALID BLANK'; END IF;
+   END LOOP;
+   UPDATE term_test_writing_grading_run SET result_json=proposal WHERE task_number=n AND grading_version=1;
+   UPDATE term_test_attempt SET writing_task_1=CASE WHEN n=1 THEN NULL ELSE writing_task_1 END,
+    writing_task_2=CASE WHEN n=2 THEN NULL ELSE writing_task_2 END;
+   IF writing_first_snapshot(aid) IS NOT NULL THEN RAISE EXCEPTION 'MISSING ESSAY'; END IF;
+   RAISE SQLSTATE 'Z9901';
+  EXCEPTION WHEN SQLSTATE 'Z9901' THEN RAISE NOTICE 'PASS_MIXED %',n;
+  END;
+ END LOOP;
+END $$;
+ROLLBACK TO mixed;
 DO $$BEGIN IF (SELECT snap FROM test_case) IS NULL THEN RAISE EXCEPTION 'EMPTY';END IF;END$$;
 SET LOCAL ROLE other_reviewer;
 DO $$BEGIN PERFORM writing_first_confirm(id,snap,ref) FROM test_case;RAISE EXCEPTION 'WRONG ROLE';EXCEPTION WHEN insufficient_privilege THEN NULL;END$$;

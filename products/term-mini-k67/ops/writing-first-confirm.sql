@@ -11,7 +11,7 @@ CREATE FUNCTION writing_first_snapshot(aid uuid) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path FROM CURRENT AS $$
 WITH eligible AS (
  SELECT a.id,a.test_slug,a.definition_version,a.erp_course_class_id,a.erp_student_contact_id,
- p.id exam_id, a.writing_task_1,a.writing_task_2,
+ p.id exam_id, a.writing_submitted_at,a.writing_task_1,a.writing_task_2,
  CASE a.test_slug WHEN 'term-test-2' THEN ARRAY[1,2] WHEN 'term-test-2-k56' THEN ARRAY[1] ELSE ARRAY[2] END required
  FROM term_test_attempt a JOIN writing_class_policy p
  ON p.class_id=a.erp_course_class_id AND p.test_slug=a.test_slug
@@ -35,6 +35,19 @@ WITH eligible AS (
  x->>'code' IN ('CC','LR','GRA',CASE r.task_number WHEN 1 THEN 'TA' ELSE 'TR' END)
  AND jsonb_typeof(x->'bandScore')='number' AND (x->>'bandScore')::numeric BETWEEN 0 AND 9
  AND mod((x->>'bandScore')::numeric*2,1)=0)=4
+ UNION ALL
+ SELECT 0::numeric,0::numeric
+ WHERE a.test_slug='term-test-2' AND r.word_count=0 AND r.essay_text=''
+ AND r.task_score=0 AND r.result_json->'criteria'='[]'::jsonb
+ AND r.result_json->'taskNumber'=to_jsonb(r.task_number)
+ AND r.result_json->>'gradingMethod'='blank_rule'
+ AND r.result_json->>'ruleVersion'='blank-writing-v1'
+ AND r.result_json->>'reasonCode'='BLANK_SUBMISSION'
+ AND r.result_json#>'{source,taskNumber}'=to_jsonb(r.task_number)
+ AND r.result_json#>>'{source,attemptId}'=a.id::text
+ AND r.result_json#>>'{source,submittedAt}'=
+ to_char(a.writing_submitted_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+ AND NOT (r.result_json ? 'rawMean')
  ) c
  WHERE r.status='complete' AND r.result_json#>>'{policy,version}'='term-final-half-v2'
  AND r.result_json#>>'{policy,examId}'=a.exam_id::text
@@ -42,8 +55,11 @@ WITH eligible AS (
  r.result_json#>>'{policy,slug}'=a.test_slug AND r.result_json#>>'{policy,task}'=r.task_number::text
  ELSE r.result_json#>'{policy,required}'=to_jsonb(a.required) END
  AND r.essay_text=CASE r.task_number WHEN 1 THEN a.writing_task_1 ELSE a.writing_task_2 END
- AND r.word_count>0 AND r.essay_text ~ '[^[:space:]]'
- AND r.result_json->'halfSum'=to_jsonb(c.total*2) AND r.result_json->'rawMean'=to_jsonb(c.total/4)
+ AND ((r.word_count>0 AND r.essay_text ~ '[^[:space:]]'
+ AND r.result_json->>'gradingMethod' IS DISTINCT FROM 'blank_rule'
+ AND r.result_json->'rawMean'=to_jsonb(c.total/4))
+ OR (r.word_count=0 AND r.result_json->'criteria'='[]'::jsonb))
+ AND r.result_json->'halfSum'=to_jsonb(c.total*2)
  AND r.result_json->'taskScore'=to_jsonb(r.task_score) AND r.task_score=floor(c.total/2)/2
 )
 SELECT jsonb_build_object('attempt',id,'slug',test_slug,'definition',definition_version,
