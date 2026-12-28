@@ -9,16 +9,17 @@ export function displayEvidence(grading,essay) {
     review.unit!=='%' || review.precision!=='estimate' ||
     !Array.isArray(review.matches) || typeof review.message!=='string' || !review.message.trim();
   const crossing=uncertain || review.matches.some(m=>m?.kind==='crossing');
-  const flag=new Set(length.possibleCaps.map(path=>grading.criteria[Number(path.split('.')[1])].code));
+  const flag=new Set(length.possibleCaps.map(path=>
+    path==='report'?'nhận xét chung':grading.criteria[Number(path.split('.')[1])].code));
   function visible(text) {
     if (!crossing) return text;
-    return text.split('\n').map(line=>{
-      const s=line.normalize('NFC').toLowerCase();
+    return text.split(/(?<=[.;!?。！？；])(?=\s)|(?<=\n)(?=\n)/u).map(line=>{
+      const s=line.normalize('NFC').toLowerCase().replace(/\s+/gu,' ');
       const affected=/giao (?:điểm|cắt)|điểm giao|intersection|crossing/u.test(s) ||
-        (/(?:pass(?:ed|ing)|overt(?:ook|ake|aking)|surpass(?:ed|ing)?|crossed|vượt)/u.test(s) &&
-          /2014/u.test(s));
-      return affected ? '[Đoạn nhận xét về giao điểm đang chờ đối chiếu.]' : line;
-    }).join('\n');
+        (/(?:\bpass(?:ed|ing|es)?\b(?! (?:(?:my|the|an|our|his|her|their) )?(?:exam|test)s?\b)|\bovert(?:ook|akes?|aking|aken)\b|\bsurpass(?:ed|ing|es)?\b|\bcross(?:ed|es)?\b|vượt)/u.test(s) &&
+          /\b2014\b/u.test(s));
+      return affected ? line.replace(/\S[\s\S]*?(?=\s*$)/u,'[Đoạn nhận xét về giao điểm đang chờ đối chiếu.]') : line;
+    }).join('');
   }
   return {length,flag,visible};
 }

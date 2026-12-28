@@ -108,7 +108,7 @@ if sha256(review).hexdigest()!='2ce72b8130b3264257154b80558096890421dcf40325f800
 patch('      ...(run.result_json || {}),',"      ...(run.result_json || {}),\n      ...(run.result_json?.policy?.version==='term-final-half-v2' ? {\n        lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json)\n      } : {}),")
 s="import {reviewLength} from './writing-length.js';\n"+s
 evidence=policy.with_name('writing-evidence.js').read_bytes()
-if sha256(evidence).hexdigest()!='8c81bd71a7521388f458606151d3729e6ec47f99ea08fc6ec4f78b8f0d9d0ab4':
+if sha256(evidence).hexdigest()!='d1b56643bec0fcb593343a161e28943d06aaaaf25d192351e414523a9a13eabb':
  raise ValueError('Unexpected evidence revision')
 patch('    run.word_count,\r\n    run.result_json,' if '\r\n    run.result_json,' in s else '    run.word_count,\n    run.result_json,','    run.prompt_text, run.essay_text, run.word_count,\n    run.result_json,')
 patch('lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json)','lengthReview:reviewLength(Number(run.task_number),run.word_count,run.result_json),\n        evidenceReview:reviewEvidence(Number(run.task_number),run.prompt_text,run.essay_text,run.result_json)')
