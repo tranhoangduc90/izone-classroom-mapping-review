@@ -12,6 +12,11 @@ UPDATE term_test_writing_grading_run SET result_json=jsonb_set(jsonb_set(result_
 CREATE TABLE term_test_writing_grading_final AS SELECT a.id attempt_id,1 grading_version,'ready' status,6::numeric writing_score,6::numeric task_1_score,6::numeric task_2_score,now() ready_at,now() updated_at,
  (SELECT id FROM term_test_writing_grading_run WHERE grading_version=1 AND task_number=1) task_1_run_id,
  (SELECT id FROM term_test_writing_grading_run WHERE grading_version=1 AND task_number=2) task_2_run_id FROM term_test_attempt a;
+CREATE SCHEMA portal_exam;
+CREATE TABLE portal_exam.capture_control AS SELECT 1 id,true enabled,true writes_enabled,now()-interval '1 day' cutover_at;
+CREATE TABLE portal_exam.source_event(attempt_id uuid,field text,intent jsonb);
+CREATE TABLE portal_exam.native_dirty(attempt_id uuid,fields text[],state text);
+CREATE TABLE term_test_portal_sync_job(attempt_id uuid,writing_score numeric);
 \ir writing-review.sql
 \ir writing-review-apply.sql
 INSERT INTO writing_approval_actor(login_oid) SELECT oid FROM pg_roles WHERE rolname='writing_duc_approver';
@@ -57,6 +62,54 @@ DO $$ DECLARE c record; BEGIN
 END $$;
 UPDATE term_test_writing_grading_run SET result_json=result_json-'report' WHERE grading_version=2;
 SAVEPOINT check_apply;
+CREATE FUNCTION capture_test() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF OLD.writing_score IS DISTINCT FROM NEW.writing_score THEN
+   INSERT INTO portal_exam.native_dirty VALUES(NEW.attempt_id,ARRAY['writing'],'pending');
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER capture_test AFTER UPDATE OF writing_score ON term_test_writing_grading_final FOR EACH ROW EXECUTE FUNCTION capture_test();
+DO $$ DECLARE c record; BEGIN
+ SELECT * INTO STRICT c FROM demo_case;
+ BEGIN
+   UPDATE portal_exam.capture_control SET writes_enabled=false;
+   PERFORM writing_review_apply(c.id,2,c.ref); RAISE EXCEPTION 'DISABLED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_PORTAL_NOT_READY' THEN RAISE; END IF; END;
+ BEGIN
+   UPDATE portal_exam.capture_control SET cutover_at=now()+interval '1 second';
+   PERFORM writing_review_apply(c.id,2,c.ref); RAISE EXCEPTION 'HISTORICAL';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_PORTAL_NOT_READY' THEN RAISE; END IF; END;
+ BEGIN
+   INSERT INTO portal_exam.source_event VALUES(c.id,'writing','{}');
+   PERFORM writing_review_apply(c.id,2,c.ref); RAISE EXCEPTION 'DUP_EVENT';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_PORTAL_RECONCILE' THEN RAISE; END IF; END;
+ BEGIN
+   INSERT INTO portal_exam.source_event VALUES(gen_random_uuid(),'writing','{"testSlug":"term-test-2","classId":"11","studentId":"23"}');
+   PERFORM writing_review_apply(c.id,2,c.ref); RAISE EXCEPTION 'DUP_TARGET';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_PORTAL_RECONCILE' THEN RAISE; END IF; END;
+ BEGIN
+   INSERT INTO portal_exam.native_dirty VALUES(c.id,ARRAY['writing'],'pending');
+   PERFORM writing_review_apply(c.id,2,c.ref); RAISE EXCEPTION 'CAPTURE_PENDING';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_PORTAL_RECONCILE' THEN RAISE; END IF; END;
+ BEGIN
+   INSERT INTO portal_exam.native_dirty VALUES(c.id,ARRAY['reading'],'blocked');
+   PERFORM writing_review_apply(c.id,2,c.ref); RAISE EXCEPTION 'OTHER_BLOCKED';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_PORTAL_RECONCILE' THEN RAISE; END IF; END;
+ BEGIN
+   INSERT INTO term_test_portal_sync_job VALUES(c.id,6);
+   PERFORM writing_review_apply(c.id,2,c.ref); RAISE EXCEPTION 'OTHER_QUEUE';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_PORTAL_RECONCILE' THEN RAISE; END IF; END;
+ ALTER TABLE term_test_writing_grading_final DISABLE TRIGGER capture_test;
+ BEGIN
+   PERFORM writing_review_apply(c.id,2,c.ref); RAISE EXCEPTION 'NO_CAPTURE';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WRITING_PORTAL_CAPTURE_MISSING' THEN RAISE; END IF; END;
+ ALTER TABLE term_test_writing_grading_final ENABLE TRIGGER capture_test;
+ IF EXISTS(SELECT FROM writing_review_application) OR EXISTS(SELECT FROM term_test_writing_grading_final WHERE grading_version<>1 OR writing_score<>6)
+ THEN RAISE EXCEPTION 'UNSAFE_CHANGE'; END IF;
+END $$;
+SELECT 'PASS_HOLD';
+INSERT INTO portal_exam.source_event SELECT id,'reading','{}' FROM demo_case;
 DO $$ DECLARE c record; BEGIN
  SELECT * INTO STRICT c FROM demo_case;
  BEGIN

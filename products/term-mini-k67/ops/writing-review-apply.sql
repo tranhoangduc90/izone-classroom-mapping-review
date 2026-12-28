@@ -96,7 +96,31 @@ BEGIN
  nxt.grading_version:=rev;
  nxt.writing_score:=(approved->>'to')::numeric;
  nxt.writing_review_receipt_id:=ref;
- nxt.updated_at:=clock_timestamp();
+ -- Changing a band can publish a new value. Never race a pending or previously issued command.
+ -- Same-band feedback changes do not enqueue Writing and must not refresh the grade timestamp.
+ IF nxt.writing_score IS DISTINCT FROM prev.writing_score THEN
+   IF NOT EXISTS (SELECT FROM portal_exam.capture_control WHERE id=1 AND enabled AND writes_enabled
+     AND cutover_at IS NOT NULL AND prev.ready_at>=cutover_at FOR SHARE NOWAIT)
+   THEN RAISE EXCEPTION 'WRITING_PORTAL_NOT_READY'; END IF;
+   -- Operator transaction only. Fail immediately on a concurrent writer, never wait on transport.
+   LOCK TABLE portal_exam.source_event,portal_exam.native_dirty,term_test_portal_sync_job IN SHARE MODE NOWAIT;
+   IF EXISTS (SELECT FROM portal_exam.source_event e WHERE e.field='writing'
+     AND (e.attempt_id=aid OR (e.intent->>'testSlug'=approved->>'slug'
+       AND e.intent->>'studentId'=approved->>'student' AND e.intent->>'classId'=approved->>'class')))
+     OR EXISTS (SELECT FROM portal_exam.native_dirty WHERE attempt_id=aid
+       AND ('writing'=ANY(fields) OR state IS DISTINCT FROM 'pending'))
+     OR EXISTS (SELECT FROM term_test_portal_sync_job WHERE attempt_id=aid AND writing_score IS NOT NULL)
+   THEN RAISE EXCEPTION 'WRITING_PORTAL_RECONCILE'; END IF;
+   IF approved->>'slug' IN ('term-test-1-k56','term-test-2-k56') THEN
+     LOCK TABLE assessment_k56.k56_portal_field_dispatch,assessment_k56.term_test_portal_sync_state
+       IN SHARE MODE NOWAIT;
+     IF EXISTS (SELECT FROM assessment_k56.k56_portal_field_dispatch WHERE attempt_id=aid AND field='writing')
+        OR EXISTS (SELECT FROM assessment_k56.term_test_portal_sync_state WHERE attempt_id=aid
+          AND (grade_fields IS NULL OR 'writing'=ANY(grade_fields)))
+     THEN RAISE EXCEPTION 'WRITING_PORTAL_RECONCILE'; END IF;
+   END IF;
+   nxt.updated_at:=clock_timestamp();
+ END IF;
  SELECT id,task_score INTO nxt.task_1_run_id,nxt.task_1_score FROM term_test_writing_grading_run
  WHERE attempt_id=aid AND grading_version=rev AND task_number=1;
  SELECT id,task_score INTO nxt.task_2_run_id,nxt.task_2_score FROM term_test_writing_grading_run
@@ -109,6 +133,9 @@ BEGIN
    writing_score=nxt.writing_score,updated_at=nxt.updated_at,writing_review_receipt_id=ref
  WHERE attempt_id=aid;
  IF NOT FOUND THEN RAISE EXCEPTION 'WRITING_REVIEW_NOT_APPLIED'; END IF;
+ IF nxt.writing_score IS DISTINCT FROM prev.writing_score AND NOT EXISTS (
+   SELECT FROM portal_exam.native_dirty WHERE attempt_id=aid AND state='pending' AND 'writing'=ANY(fields)
+ ) THEN RAISE EXCEPTION 'WRITING_PORTAL_CAPTURE_MISSING'; END IF;
  RETURN ref;
 END $$;
 REVOKE ALL ON FUNCTION writing_review_guard(),writing_review_apply(uuid,integer,uuid) FROM PUBLIC;
