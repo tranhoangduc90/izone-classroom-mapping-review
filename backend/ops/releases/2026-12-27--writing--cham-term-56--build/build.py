@@ -6,7 +6,7 @@ src,dest,policy=map(Path,sys.argv[1:])
 data=src.read_bytes()
 if sha256(data).hexdigest()!='c78aa862d731a77da3ed2b9a3a6a00b9fb82161d6cce9f360c280f66fa296b02':
  raise ValueError('Unexpected receiver revision')
-if sha256(policy.read_bytes()).hexdigest()!='bd662f53f944ab302471674c6dc647aaa2499335d765e44429af2c16fd5cc945':
+if sha256(policy.read_bytes()).hexdigest()!='ac12f68df28a1620233732209ea3b5fd58040aa854de5cb1f15817eab296e9c6':
  raise ValueError('Unexpected policy revision')
 if src.resolve()==dest.resolve() or dest.exists():raise ValueError('Use a fresh output path')
 s=data.decode()
@@ -14,8 +14,9 @@ def patch(old,new):
  global s
  if s.count(old)!=1:raise ValueError(old)
  s=s.replace(old,new)
-patch("import crypto", "import {sumBands, finalHalf} from './writing-policy.js';\nimport crypto")
-patch("  const writingScore = task1Only ?", """  const scored = task1Only ? task1 : task2;
+patch("import crypto", "import {sumBands, finalHalf, shortHighTerm} from './writing-policy.js';\nimport crypto")
+patch("  const writingScore = task1Only ?", """  if (runsResult.rows.some(shortHighTerm)) return null;
+  const scored = task1Only ? task1 : task2;
   const policy = scored.result_json?.policy;
   if (policy && (policy.version!=='term-final-half-v2' || runsResult.rows.length!==1 ||
       policy.task!==Number(scored.task_number) || policy.slug!==attemptSlug.rows[0]?.test_slug)) {
@@ -138,6 +139,8 @@ patch('AND run.grading_version = $2',"AND run.grading_version = CASE\n      WHEN
 patch('ORDER BY run.task_number;`, [attemptToken, GRADING_VERSION]);','ORDER BY run.task_number;`, [attemptToken, GRADING_VERSION, published]);')
 patch('return readStatus(executor, attemptToken);','return readStatus(executor, attemptToken, true);')
 patch('return readStatus(client, attemptToken);','return readStatus(client, attemptToken, true);')
+patch('SELECT id::text, task_number, task_score, status, result_json','SELECT id::text, task_number, task_score, status, result_json, word_count')
+patch('  const runs = result.rows;',"  const runs = result.rows;\n  if (runs[0]?.final_status!=='ready' && runs.some(shortHighTerm)) {\n    const states=runs.map(r=>shortHighTerm(r)?{task_number:r.task_number,status:'review_required'}:r);\n    return {...serializePending(states),reviewReason:'short_high'};\n  }")
 dest.write_bytes(s.encode())
 (dest.parent/'mini-guidance.js').write_bytes(mini)
 (dest.parent/'writing-evidence.js').write_bytes(evidence)

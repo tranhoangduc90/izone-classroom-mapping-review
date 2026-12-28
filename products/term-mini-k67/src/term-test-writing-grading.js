@@ -8,7 +8,7 @@ import { inheritedWriting } from './writing-inherited.js';
 // Kết quả: giao diện học viên chỉ đọc một bản kết quả hoàn chỉnh; việc lỗi được giữ lại để thử lại hoặc giáo viên kiểm tra.
 // Khi lỗi: transaction rollback toàn bộ thay đổi của bước hiện tại và trả mã lỗi không chứa nội dung bài viết.
 
-import { examPolicy, sumBands, finalHalf } from './writing-policy.js';
+import { examPolicy, sumBands, finalHalf, shortHighTerm } from './writing-policy.js';
 import crypto from 'node:crypto';
 import { buildErpGradePayload, deliverErpGrades } from './erp-sync.js';
 
@@ -254,6 +254,10 @@ async function readStatus(client, attemptToken, published = false) {
       THEN final.grading_version ELSE $2 END
   ORDER BY run.task_number;`, [attemptToken, GRADING_VERSION, published]);
   const runs = result.rows;
+  if (runs[0]?.final_status!=='ready' && runs.some(shortHighTerm)) {
+    const states=runs.map(r=>shortHighTerm(r)?{task_number:r.task_number,status:'review_required'}:r);
+    return {...serializePending(states),reviewReason:'short_high'};
+  }
   // A final can point at a different review. Never pair its score with the initial feedback.
   if (runs[0]?.final_status === 'ready' && runs.some(r=>r.result_json?.policy?.version==='term-final-half-v2')
       && runs.some(r=>r.selected_run !== true)) {
@@ -285,7 +289,7 @@ async function readStatus(client, attemptToken, published = false) {
 }
 
 async function refreshFinal(client, attemptId) {
-  const runsResult = await client.query(`SELECT id::text, task_number, task_score, status, result_json
+  const runsResult = await client.query(`SELECT id::text, task_number, task_score, status, result_json, word_count
   FROM assessment.term_test_writing_grading_run
   WHERE attempt_id = $1::uuid
     AND grading_version = $2
@@ -312,6 +316,7 @@ async function refreshFinal(client, attemptId) {
         r.result_json.policy?.examId!==policy.examId || r.result_json.policy?.version!==policy.version))) {
     throw new TermTestWritingGradingError('WRITING_EXAM_MISMATCH','Cần xác minh kỳ thi và các Task.',409);
   }
+  if (runsResult.rows.some(shortHighTerm)) return null;
   const writingScore = policy ? finalHalf(runsResult.rows.map(r=>r.result_json.halfSum)) : task1
     ? calculateTermTestWritingOverall(task1.task_score, task2.task_score)
     : validateBand(task2.task_score, 'Task 2');

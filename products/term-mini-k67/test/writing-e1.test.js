@@ -11,15 +11,19 @@ import { readFile } from 'node:fs/promises';
 import { createMiniFixture } from './helpers/mini-answer-sheet-fixture.js';
 import { createTermTestWritingGradingService } from '../src/term-test-writing-grading.js';
 const workerId = 'synthetic-writer';
-async function seedAttempt(db, studentId, slug = 'term-test-2') {
+// Rounding and version tests must not trigger the separate very-short response review.
+function fixtureEssay(task,delta=0){
+  return 'Synthetic Task '+task+' '+'word '.repeat((task===1?75:125)+delta-3).trim();
+}
+async function seedAttempt(db, studentId, slug = 'term-test-2',delta=0) {
   const { rows: [row] } = await db.query(`INSERT INTO assessment.term_test_attempt
     (client_submission_id,test_slug,definition_version,erp_course_class_id,class_name_snapshot,
     erp_student_contact_id,student_name_snapshot,listening_answers,listening_result,listening_submitted_at,
     reading_answers,reading_result,reading_submitted_at,completed_at,combined_result,
     writing_task_1,writing_task_2,writing_started_at,writing_updated_at,writing_submitted_at,exam_mode,exam_delivery)
     VALUES ($1,$2,1,$4,$5,$3,'Synthetic learner','{}','{}',now(),
-    '{}','{}',now(),now(),'{}','Synthetic Task 1','Synthetic Task 2',now(),now(),now(),'lis_first','cbt')
-    RETURNING id`, [randomUUID(), slug, studentId,studentId===900001?1293:8012,studentId===900001?'IC2304':'IC8012']);
+    '{}','{}',now(),now(),'{}',$6,$7,now(),now(),now(),'lis_first','cbt')
+    RETURNING id`, [randomUUID(), slug, studentId,studentId===900001?1293:8012,studentId===900001?'IC2304':'IC8012',fixtureEssay(1),fixtureEssay(2,delta)]);
   return row.id;
 }
 
@@ -164,7 +168,7 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
           await submit(sent).expect(409);
           assert.deepEqual(await receiver.getStatus(id),prior);
           assert.equal(delivered.length,0);
-          await change('Synthetic Task '+n);
+          await change(fixtureEssay(n));
         }
       }
       await submit(sent).expect(200);
@@ -193,7 +197,7 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
     const reopened=createTermTestWritingGradingService({pool});
     const receipt=await reopened.getStatus(id);
       for(const t of receipt.tasks){
-        const expected=createHash('sha256').update('Synthetic Task '+t.taskNumber,'utf8').digest('hex');
+        const expected=createHash('sha256').update(fixtureEssay(t.taskNumber),'utf8').digest('hex');
         assert.equal(t.reviewTextSha256,want===7?expected:undefined);
       }
     assert.equal(receipt.writingScore,want);
@@ -311,7 +315,7 @@ for (const mode of ['legacy','v2']) test('Term 67: '+mode+' callbacks, service r
           await invalid();
           await invalid();
         }
-        await update('Synthetic Task '+n);
+        await update(fixtureEssay(n));
         assert.deepEqual(await read(),inherited);
       }
       assert.equal(delivered.length,1);
@@ -355,4 +359,33 @@ test('Twenty synthetic examples with the same means, legacy and final-only round
     if(finalHalf(sums)!==old) changed++;
   }
   assert.equal(changed,11);
+});
+
+test('Term 67: short Task 2 keeps both Tasks private, even after duplicate callbacks',async t=>{
+ const {db,pool}=await createMiniFixture({completeSchema:true,examOrder:true});
+ t.after(()=>db.close());
+ await db.exec(await readFile(new URL('../db/017-writing-scope.sql',import.meta.url),'utf8'));
+ await db.query("INSERT INTO assessment.test_definition (slug,title,version,listening_definition,reading_definition,is_active) SELECT 'term-test-2','Demo',1,listening_definition,reading_definition,true FROM assessment.test_definition WHERE slug='mini-test-lesson-5'");
+ const ddl=await readFile(new URL('../db/writing-class-policy.sql',import.meta.url),'utf8');
+ await db.exec('BEGIN;'+ddl+'COMMIT;');
+ await db.exec("UPDATE assessment.writing_activation SET activated_at=clock_timestamp()-interval '1 second' WHERE slug='term-test-2'");
+ await db.exec("INSERT INTO mapping.classroom_course_mapping VALUES(8012,'IC8012'); UPDATE mapping.student_mapping_review SET erp_course_class_id=8012 WHERE erp_student_contact_id=900002");
+ const id=await seedAttempt(db,900002,'term-test-2',-1);
+ const deliveries=[];
+ const service=createTermTestWritingGradingService({pool,resolveExam:resolveClassExam,syncErpGrades:async x=>deliveries.push(x)});
+ const jobs=await collectJobs(db,service,[id]);
+ assert.equal(jobs.length,2);
+ const short=jobs[1].input.result;
+ short.taskScore=5;
+ for(const c of short.criteria) c.bandScore=c.code==='LR'?6:5;
+ for(const job of [jobs[1],jobs[0],jobs[1]]){
+  await service.completeResult(job.input);
+  const view=await service.getStatus(id);
+  assert.equal(view.reviewReason,'short_high');
+  assert.equal(view.taskStates.task2,'review_required');
+  assert.equal(view.writingScore,null);
+  assert.deepEqual(view.tasks,[]);
+ }
+ assert.equal(deliveries.length,0);
+ assert.equal((await db.query("select * from assessment.term_test_writing_grading_final where attempt_id=$1 and status='ready'",[id])).rows.length,0);
 });

@@ -20,8 +20,13 @@ export function publication(allocation, input, status, result) {
   if (!essay) return input.essay==='' && result?.blank===true && result.band===0 ?
     {status,result} : hold('source');
   if (result?.blank || !Array.isArray(result?.criteria)) return hold('source');
-  if (essay.split(' ').length>=150) return {status,result};
-  const caps=reviewLength(1,essay.split(' ').length,result).possibleCaps;
+  const words=essay.split(' ').length;
+  if (words<75) {
+    const high=result.criteria.filter(row=>row.band>=6).map(row=>row.code);
+    if (result.band>=6 || high.length>0) return hold('short_high',high);
+  }
+  if (words>=150) return {status,result};
+  const caps=reviewLength(1,words,result).possibleCaps;
   if (caps.length) return hold('rationale',[...new Set(caps.map(path=>result.criteria[Number(path.split('.')[1])].code))]);
   const missing=[], reasons=new Set(), anchors=new Set();
   for (const code of ['TA','CC','LR','GRA']) {

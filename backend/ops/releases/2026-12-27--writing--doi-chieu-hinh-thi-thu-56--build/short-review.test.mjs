@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {publication,publicWriting} from './short-review.mjs';
 const a={policy:'figure-1',examId:'demo',writingVersion:'w'};
 const input={writingVersion:'w',essay:'Rose slowly. It was higher.',figurePolicy:{version:'figure-1',examId:'demo'}};
-const result={band:6,criteria:['TA','CC','LR','GRA'].map((code,i)=>({code,band:6,feedback:['Trend','Reference','Comparison','Verb'][i]+' “'+['rose slowly','it was','higher','was'][i]+'”'}))};
+const result={band:5.5,criteria:['TA','CC','LR','GRA'].map((code,i)=>({code,band:5.5,feedback:['Trend','Reference','Comparison','Verb'][i]+' “'+['rose slowly','it was','higher','was'][i]+'”'}))};
 const run=(i={},r=result)=>publication(a,{...input,...i},'ready',r);
 function held(x,reason,criteria=[]){
  assert.equal(x.status,'review_required');assert.equal(x.result.reason,reason);
@@ -114,4 +114,28 @@ test('a label joined to Vietnamese text must not fuse the surrounding words',()=
  r.criteria[0].feedback='Tiêu chíTAđạt “rose slowly”';
  r.criteria[1].feedback='Tiêu chí đạt “it was”';
  held(run({},r),'repeated');
+});
+
+test('short high scores stay internal even when every citation is exact',()=>{
+ const high=structuredClone(result);
+ high.band=6;
+ for (const c of high.criteria) c.band=6;
+ const codes=['TA','CC','LR','GRA'];
+ const h=run({},high);
+ held(h,'short_high',codes);
+ assert.deepEqual(h.result.candidate,high);
+ const padded=n=>({essay:'  '+input.essay+'\t'+'extra '.repeat(n-5)+' \n'});
+ for(const n of [74,75,76]){
+  for(const key of [...codes,'task']){
+   const r=structuredClone(result);
+   if(key==='task')r.band=6;
+   else r.criteria.find(c=>c.code===key).band=6;
+   const x=run(padded(n),r);
+   if(n<75) held(x,'short_high',key==='task'?[]:[key]);
+   else assert.deepEqual(x,{status:'ready',result:r});
+  }
+ }
+ assert.deepEqual(run(padded(74)),{status:'ready',result});
+ held(run(padded(74),{...high,band:7}),'short_high',codes);
+ assert.deepEqual(publication(null,input,'ready',high),{status:'ready',result:high});
 });

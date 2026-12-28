@@ -32,3 +32,12 @@ export function finalHalf(sums) {
   const divisor = sums.length === 1 ? 4 : 12;
   return Math.floor((weighted+divisor/2)/divisor)/2;
 }
+
+// Only pre-publication Term runs. Never alter a stored proposal or a released score.
+export function shortHighTerm(run) {
+  const result=run.result_json;
+  if (result?.policy?.version!=='term-final-half-v2' || run.status!=='complete') return false;
+  const limit=Number(run.task_number)===1?75:125;
+  return Number(run.word_count)<limit &&
+    (Number(run.task_score)>=6 || result.criteria?.some(c=>c.bandScore>=6)===true);
+}
