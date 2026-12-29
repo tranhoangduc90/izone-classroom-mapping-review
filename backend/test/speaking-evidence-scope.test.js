@@ -38,4 +38,16 @@ test('reject praise in both formats, preserve valid sibling without retry',async
   });
   assert.deepEqual(rows.map(r=>r.exerciseId),['c']);
   assert.equal(calls,1);
+});test('accept a level-six heading with extra spacing', () => {
+  assert.equal(stepSummary('######  Hoàn thành 4/4 bước'), true);
+});
+
+test('reject a quoted multi-digit summary with spaces', () => {
+  assert.equal(stepSummary('Ví dụ hoàn thành 12 / 12 bước'), false);
+});
+
+test('recognize missing steps only at the start', () => {
+  const q = 'Còn thiếu 1 câu để hoàn thành bước 2';
+  assert.equal(stepSummary(q), false);
+  assert.equal(stepSummary('Ví dụ: ' + q), undefined);
 });
