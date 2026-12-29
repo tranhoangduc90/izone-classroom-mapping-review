@@ -59,3 +59,22 @@ test('Reject malformed rollout before any lesson is available',()=>{
     assert.equal(bad(pack,{...normal,class_id:value}),false);
   }
 });
+test('Only shared first entry may use the exact class and content pair',()=>{
+  const b={...normal,owner_proof:{mode:'shared'},document_id:null,content_id:'c1'};
+  const scope=[['R16','v1','shared','1124','c1']];
+  const allow=newAttemptGate(JSON.stringify(scope));
+  assert.equal(allow(pack,b),true);
+  assert.equal(allow({...pack,id:'R11'},b),false);
+  assert.equal(newAttemptGate('[]')(pack,b),false);
+  assert.equal(newAttemptGate(JSON.stringify(rows))(pack,b),true);
+  for(const change of [
+    {owner_proof:null},{owner_proof:{mode:'document'}},{document_id:'d'},{document_id:undefined},
+    {class_id:'1125'},{version:'v0'},{content_id:'c2'},{assignment_id:null},
+    {assignment_id:null,classroom_course_id:'1124',classroom_delivery_id:'c1'},
+    {classroom_delivery_id:'d'}
+  ])assert.equal(allow(pack,{...b,...change}),false,JSON.stringify(change));
+  for(const value of [null,undefined,0]){
+    const gate=newAttemptGate(JSON.stringify([['R16','v1','shared','1124',String(value)]]));
+    assert.equal(gate(pack,{...b,content_id:value}),false);
+  }
+});

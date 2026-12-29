@@ -6,7 +6,7 @@ export function newAttemptGate(raw = process.env.K67_NEW_SCOPES) {
   for (const row of rows) {
     if (!Array.isArray(row) || row.length !== 5 ||
         !row.every(value => typeof value === 'string' && value && value === value.trim()) ||
-        !['assignment', 'classroom'].includes(row[2])) {
+        !['assignment', 'classroom', 'shared'].includes(row[2])) {
       throw new Error('Invalid K67 target');
     }
     scope.add(JSON.stringify(row));
@@ -17,6 +17,13 @@ export function newAttemptGate(raw = process.env.K67_NEW_SCOPES) {
     const owner = classroom ? binding.classroom_course_id : binding.class_id;
     const delivery = classroom ? binding.classroom_delivery_id : binding.assignment_id;
     if (!owner || !delivery || !binding.version) return false;
+    // First login creates an assignment under UNIQUE(class_id, content_id).
+    // Only a server-verified shared binding may use this alternative key.
+    if (!classroom && binding.owner_proof?.mode === 'shared' &&
+        binding.document_id === null && binding.content_id &&
+        scope.has(JSON.stringify([pack.id, binding.version, 'shared', String(owner), String(binding.content_id)]))) {
+      return true;
+    }
     return scope.has(JSON.stringify([pack.id, binding.version, classroom ? 'classroom' : 'assignment',
       String(owner), String(delivery)]));
   };
