@@ -217,7 +217,7 @@ export function buildListeningPreparation({context,supportPool,mappingAuthority,
    checks:p.checks,correct:score(p),expired:!!p.expired,plays:p.plays,tries:p.tries});
   return present(b,p);
  }
- return {authorize,step,audit,legacy:()=>mode()==='legacy'};
+ return {authorize,step,audit,k67:async b=>(await classification(b)).variant==='parts34',legacy:()=>mode()==='legacy'};
 }
 
 function readRelease(directory){

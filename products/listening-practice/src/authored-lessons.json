@@ -1,5 +1,79 @@
 [
   {
+    "code": "67-practice-listening_c19_t2_p3_recycling_footwear",
+    "lesson": 6,
+    "title": "Recycling footwear",
+    "book": 19,
+    "test": 2,
+    "part": 3,
+    "sourceLabel": "Cambridge 19 · Test 2 · Part 3",
+    "subtitle": "Questions 21–30 · Multiple choice và Matching",
+    "groups": [
+      {
+        "id": "first-impressions",
+        "kind": "mcq",
+        "label": "Multiple choice",
+        "start": 21,
+        "end": 24
+      },
+      {
+        "id": "reasons",
+        "kind": "matching",
+        "label": "Footwear",
+        "start": 25,
+        "end": 28
+      },
+      {
+        "id": "project",
+        "kind": "mcq",
+        "label": "Multiple choice",
+        "start": 29,
+        "end": 30
+      }
+    ],
+    "paragraphs": [
+      "part3"
+    ],
+    "audioMs": 410776,
+    "reviewMs": 120000,
+    "totalMs": 530776,
+    "preparationGroups": [
+      {
+        "id": "first-impressions",
+        "kind": "mcq",
+        "label": "Multiple choice",
+        "start": 21,
+        "end": 24,
+        "preparationSteps": [
+          "Đọc câu hỏi trước khi đọc phương án. Xác định người nói và thời điểm mà câu hỏi nhắm tới.",
+          "Gạch chân điểm khác nhau giữa ba phương án. Nghe đến hết lượt trao đổi trước khi quyết định."
+        ]
+      },
+      {
+        "id": "reasons",
+        "kind": "matching",
+        "label": "Footwear",
+        "start": 25,
+        "end": 28,
+        "preparationSteps": [
+          "Đọc sáu lý do và phân biệt từng cặp gần nghĩa.",
+          "Theo dõi lần lượt từng loại giày. Gắn lý do bị loại với đúng món đang được nhắc."
+        ]
+      },
+      {
+        "id": "project",
+        "kind": "mcq",
+        "label": "Multiple choice",
+        "start": 29,
+        "end": 30,
+        "preparationSteps": [
+          "Phân biệt nguyên nhân được khẳng định với điều người nói chỉ phỏng đoán.",
+          "Nghe phản hồi của người còn lại để xác định ý họ thống nhất."
+        ]
+      }
+    ]
+  },
+  {
     "lesson": 10,
     "title": "Inclusive design",
     "book": 20,
@@ -43,6 +117,57 @@
     "audioMs": 486322,
     "reviewMs": 120000,
     "totalMs": 606322
+  },
+  {
+    "lesson": 12,
+    "title": "Tree planting",
+    "book": 19,
+    "test": 4,
+    "part": 4,
+    "sourceLabel": "Cambridge 19 · Test 4 · Part 4",
+    "preparationSteps": [
+      "Đọc lướt các chỗ trống cần điền đáp án. Khoanh tròn giới hạn từ cần điền.",
+      "Đoán nhanh loại từ cần điền: danh từ, động từ, tính từ hay trạng từ; xác định dạng từ như tên quốc gia, tên người, con số.",
+      "Xác định những từ khóa trong câu chứa chỗ trống cần điền.",
+      "Nghe và lựa chọn đáp án."
+    ],
+    "code": "67-practice-listening_c19_t4_p4_tree_planting",
+    "groups": [
+      {
+        "id": "reforestation",
+        "kind": "completion",
+        "label": "Reforestation projects should:",
+        "start": 31,
+        "end": 34
+      },
+      {
+        "id": "large-scale",
+        "kind": "completion",
+        "label": "Large-scale reforestation projects",
+        "start": 35,
+        "end": 36
+      },
+      {
+        "id": "lampang",
+        "kind": "completion",
+        "label": "Lampang Province, Northern Thailand",
+        "start": 37,
+        "end": 38
+      },
+      {
+        "id": "communities",
+        "kind": "completion",
+        "label": "Involving local communities",
+        "start": 39,
+        "end": 40
+      }
+    ],
+    "paragraphs": [
+      "A"
+    ],
+    "audioMs": 514670,
+    "reviewMs": 120000,
+    "totalMs": 634670
   },
   {
     "lesson": 15,
