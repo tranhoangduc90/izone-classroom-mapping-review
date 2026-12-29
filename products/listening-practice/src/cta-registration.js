@@ -134,6 +134,7 @@ export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publi
   const found=snapshot.classes.filter(c=>c.erp_course_class_id===owner.classId&&c.erp_class_name_snapshot===event.class_name);
   if(found.length!==1)fail('CTA_CLASS_MISMATCH','Lớp sự kiện không khớp mapping đã duyệt.',403);
   if(shared){
+   await waitForRedelivery(pool,event,owner,selectedCode);
    const registered=await runCtaStep('CTA_BINDING_CHECK_TIMEOUT',()=>service.registerSharedHomework({
     code:selectedCode,classId:owner.classId,classCode:event.class_name,studentRef:owner.studentRef,
     documentId:event.doc_id,tabId:target.tabId,courseId:event.classroom_course_id,courseWorkId:event.coursework_id,submissionId:event.submission_id}));
@@ -205,4 +206,27 @@ export function createCtaRegistrar({pool,service,context,docs,resolveOwner,publi
    .filter(candidate=>authoredLesson(candidate)||candidate===code);
   return registerTargets(event,document,codes.length?[...new Set(codes)]:[code]);
  };
+}
+
+// A new Classroom copy has its own destination. Never repoint the earlier homework.
+export async function waitForRedelivery(pool,event,owner,code){
+ const {rows}=await pool.query(`
+  SELECT true AS redelivery
+  FROM listening_practice.classroom_delivery d
+  JOIN listening_practice.assignment a ON a.content_id=d.content_id AND a.class_code=d.class_name
+  JOIN listening_practice.shared_lesson l ON l.code=d.code AND l.content_id=d.content_id
+  WHERE d.course_id=$1 AND d.coursework_id=$2 AND d.code=$3 AND d.class_name=$4
+    AND a.class_id=$5 AND a.status='open' AND l.status='open'
+    AND (
+      (a.source_course_id=d.course_id AND a.source_work_id<>d.coursework_id)
+      OR (a.source_course_id IS NULL AND EXISTS (
+        SELECT 1 FROM listening_practice.binding b
+        WHERE b.assignment_id=a.id AND b.student_ref=$6
+          AND b.owner_proof->'homework'->>'courseId'=d.course_id
+          AND b.owner_proof->'homework'->>'courseWorkId'<>d.coursework_id
+          AND b.owner_proof->'homework'->>'documentId'<>$7
+      ))
+    ) LIMIT 1`,[event.classroom_course_id,event.coursework_id,code,event.class_name,
+     owner.classId,owner.studentRef,event.doc_id]);
+ if(rows[0]?.redelivery)fail('CTA_PENDING','Đang chờ xác minh liên kết Classroom cho lần giao mới.',503);
 }
