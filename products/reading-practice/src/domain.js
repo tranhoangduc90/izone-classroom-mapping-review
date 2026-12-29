@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import {lessonFor,ROBOTS_CODE} from './lessons.js';
+import {lessonOf} from './support-scope.js';
 import {authoredLesson,validateAuthoredContent,gradeAuthored} from './authored-content.js';
 
 export const CODE='67-practice-reading_matching_heading_mcq';
@@ -51,6 +52,16 @@ export function validateSnapshot(input,code=CODE){
   const error=new ReadingError('INVALID_DRAFT','Nháp gửi lên không hợp lệ.',400);
   error.draftField=['answers','flags','notes','annotations','scroll','activeQuestion','tab','mobilePane','notesOpen','highlighted','sequence','activeMs'].includes(field)?field:'snapshot';
   throw error;
+ }
+ // Preserve answers and pixel offsets when restoring a draft for a shortened paper.
+ const scoped=lessonOf({code});
+ if(scoped){
+  const passages=scoped.passages,positions=parsed.data.scroll.questions;
+  for(const key of Object.keys(positions)){
+   if(!key.startsWith('active:'))continue;
+   const p=passages.find(p=>p.id===key.slice(7)),n=positions[key];
+   if(!p||!Number.isInteger(n)||n<p.start||n>p.end)delete positions[key];
+  }
  }
  return parsed.data;
 }

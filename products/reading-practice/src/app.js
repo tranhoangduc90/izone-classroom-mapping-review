@@ -1,3 +1,4 @@
+import {SupportError} from './support67.js';
 import express from 'express';
 import helmet from 'helmet';
 import {rateLimit} from 'express-rate-limit';
@@ -82,6 +83,10 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
  for(const action of Object.keys(schemas))app.post(`/api/${action}`,wrap(async(req,res)=>{
   const input=schemas[action].parse(req.body);res.set('Cache-Control','no-store');
   res.json(withJournal(await service[action]({...input,token:action==='login'?req.headers['x-izone-practice-account']:token(req)})));
+ }));
+ app.post('/api/pre-homework/k67',wrap(async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  res.json(await service.supportRequest({token:token(req),input:req.body}));
  }));
  app.get('/api/pre-homework',wrap(async(req,res)=>{
   res.set('Cache-Control','no-store');res.json(await service.preHomeworkState({token:token(req)}));
@@ -183,7 +188,7 @@ export function createApp({service,pool,origins,googleClientId,verifyGoogle,admi
  }));
  if(staticRoot)app.use(express.static(staticRoot,{index:'index.html',dotfiles:'deny'}));
  app.use((error,req,res,next)=>{
-  const requestId=uuid(),known=error instanceof ReadingError;
+  const requestId=uuid(),known=error instanceof ReadingError||error instanceof SupportError;
   if(error.draftDiagnostic)console.warn(JSON.stringify({event:'reading_practice_draft_rejected',version:1,requestId,...error.draftDiagnostic}));
   if(error.type==='entity.too.large'){
    if(/^\/api\/(?:pulse|pause|resume|reset|submit)$/.test(req.path))console.warn(JSON.stringify({
