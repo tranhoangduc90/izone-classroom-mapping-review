@@ -25,7 +25,15 @@ export function speakingFingerprint(messages) {
   return createHash('sha256').update(messages.map(m => `${m.role}\u0000${m.text.trim()}`).join('\u0001')).digest('hex');
 }
 
+export function stepSummary(quote) {
+  const count = quote.match(/^(?:#{1,6}\s+)?(?:bạn đã |đã )?hoàn thành ([1-9]\d?)\s*\/\s*([1-9]\d?) bước[\\!.*\s🎓🎉]*$/iu);
+  if (count) return count[1] === count[2];
+  if (/hoàn thành \d+\s*\/\s*\d+ bước/iu.test(quote)) return false;
+  if (/^(?:chúng ta )?còn thiếu .*để hoàn thành bước/iu.test(quote)) return false;
+}
 function intermediateCompletion(messages,quote,index) {
+  const summary = stepSummary(quote);
+  if (summary !== undefined) return !summary;
   const scoped=/(?:bước|phần|part)\s*(?:\d+|một|hai|ba|bốn|năm|đầu)|(?:\d+|một|hai|ba|bốn|năm)\s*(?:bước|phần|điểm|câu)/iu.test(quote);
   const whole=/(?:hoàn\s*(?:thành|tất)|xong).{0,35}(?:toàn bộ|tất cả)\s*(?:bài|buổi)|(?:hoàn\s*(?:thành|tất)|xong)\s*(?:bài luyện|bài tập|buổi học|buổi luyện)/iu.test(quote);
   const namedOriginStage=/(?:phần|part)\s+(?:the\s+)?origin\s+story\b/iu.test(quote);
@@ -80,6 +88,12 @@ function completionContext(messages) {
     }
     for (let p = Math.max(0, i - 2); p <= Math.min(messages.length - 1, i + 2); p++) selected.add(p);
   }
+  // A complete tally supersedes individual step receipts, never a separate whole-session claim.
+  if (candidates.some(c => stepSummary(c.quote) === true)) {
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      if (/^\(?bước\s+\d+\s+hoàn thành\s*:\s*\d+\/\d+\)?$/iu.test(candidates[i].quote)) candidates.splice(i, 1);
+    }
+  }
   if (!candidates.length) return null;
   if (candidates.length > 200) throw new Error('COMPLETION_TOO_MANY_CANDIDATES');
   // Chỉ rút ngữ cảnh cho việc hiểu lời kết thúc, không dùng phần rút này để đếm bài.
@@ -110,6 +124,7 @@ export async function analyzeChatbotCompletion(messages, target, call = fetch) {
       'Cách diễn đạt “đã đạt tiêu chí/mục tiêu/yêu cầu” của bước thực hành CUỐI CÙNG cũng là lời xác nhận hoàn thành. Đối chiếu các bước trước và lộ trình đã nêu: ví dụ Bước 1 nhận diện, Bước 2 hoàn thành câu, Bước 3 trả lời hai câu Part 1; đã xong Bước 1–2 và chatbot báo đạt tiêu chí Bước 3 thì nhận cả bài. Câu hỏi “bạn muốn luyện thêm không?” sau mốc này là tùy chọn. Không nhầm đạt mục tiêu bước đầu với hoàn thành cả bài nếu còn phần bắt buộc.',
       'Hãy tìm lời hoàn thành cả bài từ đầu tới cuối. Chỉ cần MỘT lời hoàn thành thực tế ở BẤT KỲ thời điểm nào là đủ. Đặc biệt, lời hoàn thành rõ cả bài ở tin sớm không bị vô hiệu bởi chatbot về sau đổi ý và đòi bổ sung. Nếu có nhiều ứng viên, ưu tiên lời hoàn thành rõ cả buổi/bài sớm nhất.',
       'Chỉ trả JSON {"completed":true,"matched":true,"confidence":0.99,"scope":"whole_practice","candidateId":"c12"}. Chọn DUY NHẤT mã ứng viên đã cho; không tự viết câu trích hoặc bịa số tin. Nếu không có xác nhận thì completed=false; chưa chắc confidence<0.8. Những tin không liên quan có thể đã được lược; không suy từ khoảng trống rằng học viên thiếu bài.',
+      'Ưu tiên ứng viên xác nhận hoàn thành đủ số bước trong tổng kết, ví dụ 4/4 bước. Không chọn biên nhận của bước nhỏ, lời giả định, trích dẫn hay ví dụ.',
       'CÁC LỜI ỨNG VIÊN (vẫn phải phân biệt ví dụ và kết thúc bước nhỏ):', JSON.stringify(context.candidates),
       'NGỮ CẢNH HỘI THOẠI:', context.transcript
     ].join('\n\n') })
