@@ -1,3 +1,4 @@
+import {studentPartResults} from './learning-part-results.js';
 import crypto from 'node:crypto';
 import {surveyItemIds} from './learning-item-kinds.js';
 import {
@@ -346,25 +347,54 @@ export function evaluateCompleteness(definitionInput, responsesInput) {
   return { complete: missingItemVersionIds.length === 0, missingItemVersionIds };
 }
 
-export function buildStudentQuizResult(internalResult, definitionInput, now = new Date()) {
+export function buildStudentQuizResult(internalResult, definitionInput, now = new Date(), opened = []) {
   const definition = parseFormDefinition(definitionInput);
-  const releaseAnswers = definition.answerReleasePolicy === 'immediate';
-  const surveyIds=surveyItemIds(definition);
-  return {
-    ...internalResult,
-    items: internalResult.items.map(item => {
-      const copy = { ...item };
-      if (!releaseAnswers && !surveyIds.has(item.itemVersionId)) {
-        delete copy.expectedAnswer;delete copy.explanation;
+  if (opened === null) {
+    // Preserve the existing response contract for assignments outside this rollout.
+    const release = definition.answerReleasePolicy === 'immediate';
+    const surveys = surveyItemIds(definition);
+    return {...internalResult, items:internalResult.items.map(item => {
+      const copy = {...item};
+      if (!release && !surveys.has(item.itemVersionId)) {
+        delete copy.expectedAnswer;
+        delete copy.explanation;
         delete copy.referenceSlots;
-        if(copy.slotResults)copy.slotResults=copy.slotResults.map(slot=>{const safe={...slot};delete safe.expectedAnswer;return safe;});
+        if (copy.slotResults) copy.slotResults=copy.slotResults.map(({expectedAnswer,...slot})=>slot);
       }
-      // Không dựng khung đáp án rỗng cho khảo sát chưa có nội dung tham khảo.
-      if(surveyIds.has(item.itemVersionId)&&!copy.expectedAnswer&&!copy.referenceSlots?.some(slot=>slot.expectedAnswer.length)){delete copy.expectedAnswer;delete copy.explanation;}
+      if (surveys.has(item.itemVersionId) && !copy.expectedAnswer &&
+          !copy.referenceSlots?.some(slot=>slot.expectedAnswer.length)) {
+        delete copy.expectedAnswer;
+        delete copy.explanation;
+      }
       return copy;
-    }),
-    answerRelease: releaseAnswers ? 'released' : 'hidden',
-    generatedAt: now.toISOString()
+    }),answerRelease:release?'released':'hidden',generatedAt:now.toISOString()};
+  }
+  const surveyIds = surveyItemIds(definition);
+  const parts = studentPartResults(definition, internalResult, opened, surveyIds);
+  for (const part of parts) {
+    part.items = part.items.map(item => {
+      if (!surveyIds.has(item.itemVersionId) || item.expectedAnswer ||
+          item.referenceSlots?.some(slot => slot.expectedAnswer.length)) return item;
+      const {expectedAnswer, explanation, ...response} = item;
+      return response;
+    });
+  }
+  // Conditional prompts can be absent from the accepted submission.
+  const released = parts.every(part => part.answerRelease === 'released') &&
+    parts.flatMap(part => part.items).length === internalResult.items?.length;
+  const ready = parts.every(part => part.status === 'scored' || part.status === 'unscored');
+  return {
+    schemaVersion:'QuizResultV1', formVersionId:definition.formVersionId,
+    graderVersion:internalResult.graderVersion, gradingStatus:internalResult.gradingStatus,
+    summary:ready ? internalResult.summary : null,
+    items:parts.flatMap(part => part.items), parts,
+    // Returning one's own input must not depend on the teacher opening the key.
+    responses:internalResult.formVersionId===definition.formVersionId && Array.isArray(internalResult.items)
+      ? Object.fromEntries(internalResult.items.map(item=>[item.itemVersionId,item.rawAnswer]))
+      : {},
+    typeStats:released && ready ? internalResult.typeStats : [],
+    answerRelease:released ? 'released' : 'hidden',
+    generatedAt:now.toISOString()
   };
 }
 

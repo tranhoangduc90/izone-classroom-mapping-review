@@ -25,8 +25,8 @@ test('R18/R27: phần trộn giữ điểm bài tập, khảo sát chọn hơn m
   assert.equal(result.summary.maxScore,1);assert.equal(result.summary.scoreEarned,1);
   assert.equal(result.items[1].verdict,'ungraded');assert.equal(result.items[1].maxScore,0);
   const visible=buildStudentQuizResult(result,p.definition);
-  assert.equal(visible.items[0].expectedAnswer,undefined);
-  assert.deepEqual(visible.items[1].expectedAnswer,['Nội dung tham khảo do giáo viên nhập']);
+  assert.equal(visible.items.some(item=>item.itemVersionId===a.itemVersionId),false);
+  assert.deepEqual(visible.items[0].expectedAnswer,['Nội dung tham khảo do giáo viên nhập']);
   assert.throws(()=>gradeLearningSubmission({...p,responses:{[b.itemVersionId]:['o0','o0']}}),/Checklist/);
   assert.throws(()=>gradeLearningSubmission({...p,responses:{[b.itemVersionId]:['unknown']}}),/Checklist/);
 });
@@ -34,8 +34,8 @@ test('R27: khảo sát không có đáp án không trả khung rỗng hoặc l�
   const p=payload(),b=p.definition.blocks[1].items[0];delete p.gradingKey.referenceAnswers;
   p.gradingKey.explanations={[b.itemVersionId]:'Không hiện khi chưa có đáp án tham khảo'};
   const visible=buildStudentQuizResult(gradeLearningSubmission({...p,responses:{}}),p.definition);
-  assert.equal('expectedAnswer' in visible.items[1],false);assert.equal('explanation' in visible.items[1],false);
-  assert.equal(visible.items[1].verdict,'ungraded');assert.equal(visible.summary.maxScore,1);
+  assert.equal('expectedAnswer' in visible.items[0],false);assert.equal('explanation' in visible.items[0],false);
+  assert.equal(visible.items[0].verdict,'ungraded');assert.equal(visible.summary.maxScore,1);
 });
 test('R19/R21/R24: máy chủ kiểm loại câu, kỹ năng và giới hạn suy từ khóa riêng',()=>{
   const p=payload(),a=p.definition.blocks[0].items[0];a.skillCodes=[];

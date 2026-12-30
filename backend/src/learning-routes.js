@@ -1403,6 +1403,14 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     return res.json({ ok: true, attendance });
   }));
 
+  router.post('/teacher/blocks/answers', authenticate, asyncRoute(async (req,res) => {
+    const input = parseOrReply(z.object({assignmentId:uuidSchema,blockId:uuidSchema}).strict(),req.body,res,'INVALID_ANSWER_RELEASE');
+    if (!input) return;
+    const release = await service.releasePartAnswers({...input,reviewer:req.reviewer});
+    res.set('Cache-Control','no-store');
+    return res.json({ok:true,release});
+  }));
+
   router.post('/teacher/blocks/release', authenticate, asyncRoute(async (req, res) => {
     const input = parseOrReply(blockReleaseSchema, req.body, res, 'INVALID_BLOCK_RELEASE');
     if (!input) return;

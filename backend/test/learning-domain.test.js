@@ -269,7 +269,11 @@ test('kết quả học viên mặc định không chứa đáp án riêng tư',
   const internal = gradeLearningSubmission({ definition: makeDefinition(), gradingKey: makeGradingKey(), responses: completeResponses });
   const student = buildStudentQuizResult(internal, makeDefinition());
   assert.equal(student.answerRelease, 'hidden');
-  assert.equal(Object.hasOwn(student.items[1], 'expectedAnswer'), false);
+  assert.deepEqual(student.items, []);
+  assert.deepEqual(student.typeStats, []);
+  assert.equal(student.parts[0].status, 'pending');
+  assert.equal(student.parts[0].summary, undefined);
+  assert.equal(student.summary,null);
 });
 
 test('EvidenceEnvelope giữ đủ bốn lớp identity và không đưa đáp án chuẩn vào Markdown', () => {
