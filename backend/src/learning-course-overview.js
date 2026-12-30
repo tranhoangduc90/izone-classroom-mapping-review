@@ -47,6 +47,10 @@ export function buildCourseOverview({classId,className,plan,currentRoster,rows,t
 
 // Chi tiết đọc bài hiện hành theo ID lớp, buổi và học viên; không lấy đáp án riêng trong public definition.
 export const fetchCourseSessionDetailSql = `SELECT assignment.id::text AS assignment_id,
+  learning.part_scores_enabled(assignment.course_code,assignment.id) AS part_scores,
+  ARRAY(SELECT r.block_id::text FROM learning.assignment_block_release r
+    WHERE r.assignment_id=assignment.id AND r.answers_released_at IS NOT NULL) AS opened_answers,
+  assignment.answer_release_override, grading.result_json AS student_result,
   version.public_definition, status.student_ref::text AS student_ref,
   status.student_name_snapshot AS student_name, status.display_discriminator,
   status.submission_id::text AS submission_id, submission.response_payload AS responses,

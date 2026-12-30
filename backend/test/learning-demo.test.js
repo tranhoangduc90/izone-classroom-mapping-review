@@ -466,3 +466,125 @@ test('20 giảng viên cùng mở bản thử vẫn có 20 lượt tách biệt'
     assert.equal(stored.rows[0].n, 20);
   } finally { await database.close(); }
 });
+
+test('old hidden worksheet: score before final, release only to submitted learners, no duplicate attendance',async()=>{
+  const database=new PGlite();
+  try {
+    await initializeLearningDemoDatabase(database);
+    const pool=createPGlitePool(database), catalog=sources();
+    catalog.get(sourceTokenB).courseCode="56";
+    const app=createLearningDemoApp({pool,allowedOrigin:origin,grantSecret,fetchSource:async token=>catalog.get(token)});
+    const post=(route,body,status=200,headers=demoHeaders)=>request(app).post('/api/'+route).set(headers).send(body).expect(status);
+    const run=async token=>(await post('demo/runs',{grant:grantFor(token,catalog.get(token))},201)).body.run;
+    const a=await run(sourceTokenB),other=await run(sourceTokenA);
+    const open=async()=>(await post('learning/assignments/open',{publicToken:a.publicToken})).body.assignment;
+    const form=await open(),block=form.definition.blocks[1];
+    const identity={publicToken:a.publicToken,studentRef:form.roster[0].studentRef,
+      identityConfirmed:true,clientIdempotencyKey:crypto.randomUUID()};
+    const {attemptToken}= (await post('learning/attempts/start',identity,201)).body.attempt;
+    const input={attemptToken,checkpointSubmissionId:crypto.randomUUID(),blockId:block.blockId,
+      checkpoint:block.checkpoint,draftRevision:0,definitionHash:form.definitionHash,responses:{},idempotencyKey:crypto.randomUUID()};
+    const submit=async()=>(await post('learning/attempts/checkpoints/submit',input,201)).body.checkpointSubmission;
+    const first=await submit();
+    assert.deepEqual(first.result.parts[0].summary,{scoreEarned:0,maxScore:1});
+    assert.deepEqual(first.result.items,[]);
+    assert.equal((await submit()).checkpointSubmissionId,first.checkpointSubmissionId);
+    const resume=async()=>(await post('learning/attempts/resume',identity)).body.attempt.checkpointSubmissions[0];
+    assert.deepEqual((await resume()).result.parts,first.result.parts);
+    const release=(who,status=200)=>post('learning/teacher/blocks/answers',
+      {assignmentId:a.assignmentId,blockId:block.blockId},status,{...demoHeaders,'x-demo-teacher-token':who.teacherToken});
+    await release(other,403);
+    assert.equal((await resume()).result.answerRelease,'hidden');
+    await release(a);await release(a);
+    assert.equal((await open()).blockReleases[1].answersReleased,true);
+    assert.equal((await open()).blockReleases[0].answersReleased,false);
+    assert.equal(JSON.stringify(await open()).includes('expectedAnswer'),false);
+    const after=await resume();
+    assert.equal(after.result.answerRelease,'released');
+    assert.ok(after.result.items.some(i=>i.expectedAnswer!=null));
+    const counts=await pool.query('SELECT (SELECT count(*) FROM learning.checkpoint_submission)::int AS parts,(SELECT count(*) FROM learning.submission)::int AS finals,(SELECT count(*) FROM learning.attendance_record)::int AS attendance');
+    assert.deepEqual(counts.rows[0],{parts:1,finals:0,attendance:1});
+  }finally{await database.close();}
+});
+
+import {fixture as numberedFixture} from './fixtures/numbered-grading.js';
+
+function lesson11() {
+  const {definition,gradingKey,items}=numberedFixture();
+  const id=()=>crypto.randomUUID();
+  const exercise=(n,position,skill='listening')=>{
+    const item={...items[0],itemFamilyId:id(),itemVersionId:id(),position,skillCodes:[skill],
+      interactionConfig:{responseCount:n},maxScore:n,prompt:'Nhóm '+position};
+    gradingKey.items[item.itemVersionId]={graderType:'accepted_text_sequence',
+      acceptedBySlot:Array.from({length:n},(_,i)=>['word'+i])};
+    return item;
+  };
+  const survey=position=>({...buildIc2305Session4Definition().blocks[0].items[0],
+    itemFamilyId:id(),itemVersionId:id(),position,kind:'survey'});
+  gradingKey.items={};
+  const blocks=[
+    {blockId:id(),checkpoint:1,title:'Listening',items:[exercise(1,1),exercise(5,2),exercise(4,3),survey(4),survey(5)]},
+    {blockId:id(),checkpoint:2,title:'Reading',items:[exercise(3,6,'reading')]},
+    {blockId:id(),checkpoint:3,title:'Speaking',items:[survey(7)]}
+  ];
+  const form=parseFormDefinition({...definition,kind:'mixed',answerReleasePolicy:'hidden',blocks});
+  return {title:form.title,definition:form,definitionHash:sha256(stableStringify(form)),courseCode:'67',
+    gradingKey:parseFormGradingKey(gradingKey),sessionNumber:11,
+    blockReleases:blocks.map((b,i)=>({blockId:b.blockId,status:i?'locked':'open'}))};
+}
+
+test('IC2376 lesson 11: ten slots and two surveys while later parts stay locked',async()=>{
+  const db=new PGlite();
+  try {
+    await initializeLearningDemoDatabase(db);
+    const pool=createPGlitePool(db), source={...sources().get(sourceTokenB),...lesson11()};
+    const app=createLearningDemoApp({pool,allowedOrigin:origin,grantSecret,fetchSource:async()=>source});
+    const post=async(route,body,status=200,headers=demoHeaders)=>
+      (await request(app).post('/api/'+route).set(headers).send(body).expect(status)).body;
+    const run=(await post('demo/runs',{grant:grantFor(sourceTokenB,source)},201)).run;
+    const teacher={...demoHeaders,'x-demo-teacher-token':run.teacherToken};
+    const open=async()=>(await post('learning/assignments/open',{publicToken:run.publicToken})).assignment;
+    const form=await open(), [listening,reading]=form.definition.blocks;
+    assert.deepEqual(form.blockReleases.map(r=>r.status),['open','locked','locked']);
+    const definitionHash=form.definitionHash;
+    const attempts=[];
+    for(const [index,scoreEarned] of [8,10,0].entries()){
+      const identity={publicToken:run.publicToken,studentRef:form.roster[index].studentRef,
+        identityConfirmed:true,clientIdempotencyKey:crypto.randomUUID()};
+      const {attemptToken}=(await post('learning/attempts/start',identity,201)).attempt;
+      const responses=Object.fromEntries(listening.items.slice(0,3).map(item=>[item.itemVersionId,
+        Array.from({length:item.maxScore},(_,i)=>index===2?'wrong':'word'+i)]));
+      if(!index) responses[listening.items[1].itemVersionId].splice(1,2,'wrong','');
+      const input={attemptToken,checkpointSubmissionId:crypto.randomUUID(),blockId:listening.blockId,
+        checkpoint:1,draftRevision:0,definitionHash,responses,idempotencyKey:crypto.randomUUID()};
+      const submit=async()=>(await post('learning/attempts/checkpoints/submit',input,201)).checkpointSubmission;
+      const first=await submit();
+      assert.deepEqual(first.result.parts[0].summary,{scoreEarned,maxScore:10});
+      assert.equal(first.result.parts.length,1);
+      assert.equal(JSON.stringify(first.result).includes('slotResults'),false);
+      assert.equal((await submit()).checkpointSubmissionId,first.checkpointSubmissionId);
+      const resume=async()=>(await post('learning/attempts/resume',identity)).attempt.checkpointSubmissions[0];
+      assert.deepEqual((await resume()).result.parts,first.result.parts);
+      const history=async()=>(await post('learning/student/course-session-detail',
+        {publicToken:run.publicToken,studentRef:identity.studentRef,identityConfirmed:true,sessionNumber:11})).detail;
+      const partial=await history();
+      assert.equal(partial.status,'partial');
+      assert.deepEqual(partial.parts,first.result.parts);
+      assert.equal(partial.definition.blocks.length,1);
+      attempts.push({attemptToken,responses,resume,history});
+    }
+    assert.deepEqual((await open()).blockReleases.map(r=>r.status),['open','locked','locked']);
+    await post('learning/teacher/blocks/answers',{assignmentId:run.assignmentId,blockId:listening.blockId},200,teacher);
+    const {attemptToken,responses,resume}=attempts[0];
+    assert.equal((await resume()).result.items.flatMap(i=>i.slotResults||[]).length,10);
+    await post('demo/runs/open-blocks',{},200,teacher);
+    responses[reading.items[0].itemVersionId]=['word0','word1','wrong'];
+    const submission={attemptToken,submissionId:crypto.randomUUID(),definitionHash,draftRevision:0,responses};
+    const final=(await post('learning/attempts/submit',submission)).result;
+    assert.deepEqual(final.parts.map(p=>p.summary),[{scoreEarned:8,maxScore:10},{scoreEarned:2,maxScore:3},undefined]);
+    assert.equal(final.parts[1].items.length,0);
+    assert.deepEqual((await attempts[0].history()).parts,final.parts);
+    assert.deepEqual((await post('learning/attempts/result',{attemptToken})).result.parts,final.parts);
+    assert.equal((await pool.query('SELECT count(*)::int n FROM learning.attendance_record')).rows[0].n,3);
+  }finally{await db.close();}
+});

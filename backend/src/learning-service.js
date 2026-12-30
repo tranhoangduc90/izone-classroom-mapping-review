@@ -39,6 +39,8 @@ import {
   authorizeLearningSessionFeedbackTargetSql,
   fetchAssignmentStudentSql,
   fetchLearningBlockReleaseSql,
+  releasePartAnswersSql,
+  submittedPartsForHistorySql,
   fetchLearningAttemptContextSql,
   fetchLearningAttemptCheckpointsSql,
   fetchLearningAssignmentCheckpointScoresSql,
@@ -119,6 +121,25 @@ function studentFeedbackDefinition(definitionInput, override) {
     : definition;
 }
 
+function feedbackScope(row) {
+  return row.part_scores === true ? row.opened_answers || [] : null;
+}
+
+function studentCheckpoint(definition, gradingKey, block, responses, opened) {
+  if (!block) return null;
+  if (opened === null) return gradeCheckpoint(definition,gradingKey,block,responses);
+  const scoped = {...definition, blocks:[block]};
+  try {
+    const graded = gradeLearningSubmission({definition:scoped, gradingKey, responses:asObject(responses)});
+    const result = buildStudentQuizResult(graded, scoped, new Date(), opened);
+    return result.parts[0].status === 'unscored' && !result.items.length ? null : result;
+  } catch {
+    // Score retrieval is separate from the immutable receipt and attendance.
+    console.warn(JSON.stringify({type:'progress_log_part_score_unavailable',checkpoint:block.checkpoint}));
+    return {answerRelease:'hidden', items:[], parts:[{blockId:block.blockId,status:'unavailable',items:[],answerRelease:'hidden'}]};
+  }
+}
+
 function gradeCheckpoint(definition, gradingKey, block, responses) {
   const hasSurvey=block?.items.some(item=>effectiveItemKind(item,block)==='survey');
   if (!block || (definition.answerReleasePolicy !== 'immediate' && !hasSurvey)) return null;
@@ -129,7 +150,7 @@ function gradeCheckpoint(definition, gradingKey, block, responses) {
     responses: asObject(responses)
   });
   return result.summary.maxScore > 0 || hasSurvey
-    ? buildStudentQuizResult(result, scopedDefinition)
+    ? buildStudentQuizResult(result, scopedDefinition, new Date(), null)
     : null;
 }
 
@@ -799,11 +820,11 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
             checkpoint: Number(row.checkpoint),
             completeness: row.completeness,
             missingItemVersionIds: asArray(row.missing_item_version_ids),
-            result: gradingKey ? gradeCheckpoint(
+            result: studentCheckpoint(
               definition, gradingKey,
               definition.blocks.find(block => block.blockId === row.block_id),
-              row.response_payload
-            ) : null,
+              row.response_payload, feedbackScope(student)
+            ),
             submittedAt: row.submitted_at
           })),
           identity: {
@@ -907,7 +928,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
             checkpoint: Number(existing.checkpoint),
             completeness: existing.completeness,
             missingItemVersionIds: asArray(existing.missing_item_version_ids),
-            result: gradeCheckpoint(definition, gradingKey, block, existing.response_payload),
+            result: studentCheckpoint(definition, gradingKey, block, existing.response_payload, feedbackScope(context)),
             submittedAt: existing.submitted_at,
             attendance: await readCheckpointAttendance(client, context.assignment_id, context.student_ref),
             replayed: true
@@ -957,7 +978,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           checkpoint,
           completeness: completeness.complete ? 'complete' : 'incomplete',
           missingItemVersionIds: completeness.missingItemVersionIds,
-          result: gradeCheckpoint(definition, gradingKey, block, blockResponses),
+          result: studentCheckpoint(definition, gradingKey, block, blockResponses, feedbackScope(context)),
           submittedAt: row.submitted_at,
           attendance,
           replayed: false
@@ -989,7 +1010,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
             receipt: asObject(existing.receipt),
             result: buildStudentQuizResult(
               internalResultFromRow(existing),
-              studentFeedbackDefinition(existing.public_definition, existing.answer_release_override)
+              studentFeedbackDefinition(existing.public_definition, existing.answer_release_override), new Date(), feedbackScope(existing)
             ),
             submissionWindow: await readSubmissionWindow(client, context.assignment_id),
             replayed: true
@@ -1150,7 +1171,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         return {
           receipt,
           submissionWindow: await readSubmissionWindow(client, context.assignment_id),
-          result: buildStudentQuizResult(quizResult, definition),
+          result: buildStudentQuizResult(quizResult, definition, new Date(), feedbackScope(context)),
           replayed: false
         };
       },timing);
@@ -1163,7 +1184,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         submissionWindow: await readSubmissionWindow(pool, row.assignment_id),
         receipt: asObject(row.receipt),
         result: buildStudentQuizResult(internalResultFromRow(row),
-          studentFeedbackDefinition(row.public_definition, row.answer_release_override))
+          studentFeedbackDefinition(row.public_definition, row.answer_release_override), new Date(), feedbackScope(row))
       };
     },
 
@@ -1254,6 +1275,28 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       const session = journey.sessions.find(item => item.sessionNumber === input.sessionNumber);
       if (!session) throw new LearningError('JOURNEY_SESSION_NOT_FOUND', 'Không tìm thấy buổi học trong hành trình.', 404);
       const hasSubmission = ['complete','incomplete'].includes(session.completeness);
+      if (!hasSubmission && session.hasSubmittedParts && session.assignmentId && !session.conflict) {
+        const {rows}=await pool.query(submittedPartsForHistorySql,
+          [session.assignmentId,journey.class.classId,journey.student.studentRef,input.sessionNumber]);
+        if (!rows.length || new Set(rows.map(row=>row.attempt_id)).size!==1)
+          throw new LearningError('JOURNEY_DETAIL_MISMATCH','Hãy tải lại hành trình để xem đúng lượt.',409);
+        const definition=studentFeedbackDefinition(rows[0].public_definition,rows[0].answer_release_override);
+        const byBlock=new Map(rows.map(row=>[row.block_id,row]));
+        const blocks=definition.blocks.filter(block=>byBlock.has(block.blockId));
+        if(blocks.length!==rows.length) throw new LearningError('JOURNEY_DETAIL_MISMATCH','Phần đã nộp chưa khớp phiếu.',409);
+        const responses={}, parts=[];
+        for(const block of blocks){
+          const row=byBlock.get(block.blockId);
+          for(const item of block.items) if(Object.hasOwn(row.response_payload,item.itemVersionId))
+            responses[item.itemVersionId]=row.response_payload[item.itemVersionId];
+          const grade=studentCheckpoint(definition,row.private_definition,block,row.response_payload,row.released?[block.blockId]:[]);
+          parts.push(grade?.parts[0]||{blockId:block.blockId,status:'unscored',items:[],answerRelease:'hidden'});
+        }
+        return {classId:journey.class.classId,student:journey.student,sessionNumber:input.sessionNumber,
+          sessionDate:session.sessionDate,assignmentId:session.assignmentId,status:'partial',definition:{...definition,blocks},
+          responses,parts,gradingItems:parts.flatMap(p=>p.items),sessionComment:session.sessionComment||null,
+          testResult:session.testResult||null,attendanceStatus:session.attendanceStatus,portalSync:session.portalSync};
+      }
       if (!hasSubmission && (session.sessionComment || session.testResult)) return {
         classId:journey.class.classId,student:journey.student,sessionNumber:input.sessionNumber,
         sessionDate:session.sessionDate,status:session.assignmentId?'not_submitted':'no_assignment',
@@ -1269,9 +1312,11 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       if (row.assignment_id !== session.assignmentId || row.student_ref !== journey.student.studentRef
         || !row.submission_id) throw new LearningError('JOURNEY_DETAIL_MISMATCH',
         'Dữ liệu buổi học đã thay đổi; hãy tải lại hành trình.', 409);
+      const definition = studentFeedbackDefinition(row.public_definition, row.answer_release_override);
+      const feedback = row.part_scores ? buildStudentQuizResult(asObject(row.student_result), definition, new Date(), feedbackScope(row)) : {items:asArray(row.grading_items)};
       return {classId:journey.class.classId, student:journey.student, sessionNumber:input.sessionNumber,
         sessionDate:session.sessionDate, status:session.completeness, definition:parseFormDefinition(asObject(row.public_definition)),
-        submissionId:row.submission_id, responses:asObject(row.responses), gradingItems:asArray(row.grading_items),
+        submissionId:row.submission_id, responses:asObject(row.responses), gradingItems:feedback.items, parts:feedback.parts, assignmentId:row.assignment_id,
         teacherSessionFeedback:session.teacherSessionFeedback || null,sessionComment:session.sessionComment||null,
         attendanceStatus:session.attendanceStatus, portalSync:session.portalSync};
     },
@@ -2228,6 +2273,12 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         replayed: row.replayed
       };
       });
+    },
+
+    async releasePartAnswers({assignmentId,blockId,reviewer}) {
+      const result = await pool.query(releasePartAnswersSql,[assignmentId,blockId,reviewer.email,reviewer.canAccessAllClasses]);
+      assertSingleRow(result,'ANSWER_RELEASE_DENIED','Không thể mở đáp án phần này.',403);
+      return {assignmentId,blockId,answersReleased:true};
     },
 
     async setBlockRelease({ assignmentId, blockId, status, reviewer, operationId }) {

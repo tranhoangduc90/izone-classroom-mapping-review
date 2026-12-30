@@ -32,7 +32,8 @@ const demoMigrations = [
   '202609290001_teacher_confirmed_journey_plan.sql',
   '202610060001_attendance_binding_and_submission_deadline.sql',
   '202610190001_checkpoint_attendance_source.sql',
-  '202610220001_assignment_management.sql'
+  '202610220001_assignment_management.sql',
+  '202612300001_part_answer_release.sql'
 ];
 
 function sqlResult(result) {
@@ -110,6 +111,7 @@ export async function initializeLearningDemoDatabase(database) {
     await database.exec(await readFile(new URL('../ops/learning-migrations/202610190001_checkpoint_attendance_source.sql', import.meta.url), 'utf8'));
     await database.exec(await readFile(new URL('../ops/learning-migrations/202610220001_assignment_management.sql', import.meta.url), 'utf8'));
     await database.exec(await readFile(new URL('../ops/learning-migrations/202611050002_form_catalog_archive.sql', import.meta.url),'utf8'));
+    await database.exec(await readFile(new URL('../ops/learning-migrations/202612300001_part_answer_release.sql', import.meta.url),'utf8'));
     await ensureDemoBoardRevisions(database);
     return;
   }
@@ -247,6 +249,9 @@ export function createLearningDemoApp({ pool, fetchSource, allowedOrigin, grantS
         const status = ['locked', 'open', 'closed'].includes(original?.status) ? original.status : 'open';
         await client.query(insertLearningAssignmentBlockReleaseSql, [assignmentId,
           block.blockId, block.checkpoint, status, teacherEmail]);
+        if (original?.answersReleased === true) await client.query(
+          'UPDATE learning.assignment_block_release SET answers_released_at=now(),answers_released_by=$3 WHERE assignment_id=$1 AND block_id=$2',
+          [assignmentId,block.blockId,teacherEmail]);
       }
       await client.query(`INSERT INTO learning_demo.run
         (id, source_token, source_payload, assignment_id, teacher_token_hash, teacher_email, class_id, expires_at)

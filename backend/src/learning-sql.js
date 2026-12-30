@@ -57,6 +57,9 @@ function publicAssignmentQuery(includeWindow) {
       'checkpoint', release.checkpoint,
       'status', release.status,
       'releaseVersion', release.release_version,
+      'partScores', learning.part_scores_enabled(assignment.course_code,assignment.id), 'answersReleased', release.answers_released_at IS NOT NULL OR COALESCE(assignment.answer_release_override='immediate',false)
+        OR EXISTS (SELECT 1 FROM learning.form_version av WHERE av.id=assignment.form_version_id
+          AND av.public_definition->>'answerReleasePolicy'='immediate'),
       'releasedAt', release.released_at
     ) ORDER BY release.checkpoint)
     FROM learning.assignment_block_release AS release
@@ -121,7 +124,7 @@ export const fetchLearningDemoSourceSql = `SELECT
   version.public_definition,
   grading.private_definition,
   COALESCE((SELECT jsonb_agg(jsonb_build_object('blockId', release.block_id::text,
-    'checkpoint', release.checkpoint, 'status', release.status) ORDER BY release.checkpoint)
+    'checkpoint', release.checkpoint, 'status', release.status, 'answersReleased', release.answers_released_at IS NOT NULL) ORDER BY release.checkpoint)
     FROM learning.assignment_block_release AS release
     WHERE release.assignment_id = assignment.id), '[]'::jsonb) AS block_releases
 FROM learning.form_assignment AS assignment
@@ -160,6 +163,9 @@ export const fetchAssignmentStudentSql = `SELECT
   assignment.session_number,
   assignment.organization_key,
   assignment.course_code,
+  learning.part_scores_enabled(assignment.course_code,assignment.id) AS part_scores,
+  ARRAY(SELECT r.block_id::text FROM learning.assignment_block_release r
+    WHERE r.assignment_id=assignment.id AND r.answers_released_at IS NOT NULL) AS opened_answers,
   assignment.answer_release_override
 FROM learning.form_assignment AS assignment
 JOIN learning.form_version AS version ON version.id = assignment.form_version_id
@@ -262,6 +268,9 @@ export const fetchLearningAttemptContextSql = `SELECT
   assignment.session_number,
   assignment.title AS assignment_title,
   assignment.status AS assignment_status,
+  learning.part_scores_enabled(assignment.course_code,assignment.id) AS part_scores,
+  ARRAY(SELECT r.block_id::text FROM learning.assignment_block_release r
+    WHERE r.assignment_id=assignment.id AND r.answers_released_at IS NOT NULL) AS opened_answers,
   assignment.answer_release_override,
   assignment.closes_at,
   roster.student_name_snapshot AS student_name,
@@ -315,6 +324,9 @@ export const findLearningSubmissionSql = `SELECT
   run.id::text AS grading_run_id,
   run.result_json,
   version.public_definition,
+  learning.part_scores_enabled(assignment.course_code,assignment.id) AS part_scores,
+  ARRAY(SELECT r.block_id::text FROM learning.assignment_block_release r
+    WHERE r.assignment_id=assignment.id AND r.answers_released_at IS NOT NULL) AS opened_answers,
   assignment.answer_release_override
 FROM learning.submission AS submission
 JOIN learning.attempt AS attempt ON attempt.id = submission.attempt_id
@@ -1257,6 +1269,11 @@ export const fetchStudentCourseJourneySql = `${studentJourneyAccessSql}, identit
       WHEN plan.erp_course_class_id IS NOT NULL THEN 'confirmed_plan'
       ELSE 'inferred_gap' END AS data_origin,
     student_status.submission_id AS skill_submission_id,assigned_version.definition_hash AS skill_definition_hash,
+    learning.part_scores_enabled(assignment.course_code,assignment.id) AND EXISTS (SELECT 1 FROM learning.checkpoint_submission c
+      JOIN learning.attempt t ON t.id=c.attempt_id AND t.status='active'
+      WHERE c.assignment_id=assignment.id AND c.student_ref=access.student_ref
+        AND c.form_version_id=assignment.form_version_id AND t.student_ref=c.student_ref
+        AND t.assignment_id=c.assignment_id AND t.form_version_id=c.form_version_id) AS has_parts,
     student_status.attempt_status,
     student_status.completeness,
     student_status.grading_status,
@@ -1381,6 +1398,7 @@ export const fetchStudentCourseJourneySql = `${studentJourneyAccessSql}, identit
     'firstBlockStatus', first_block_status,
     'submissionWindowSource',submission_window_source,
     'dataOrigin', data_origin,
+    'hasSubmittedParts',has_parts,
     'attemptStatus', attempt_status,
     'completeness', completeness,
     'gradingStatus', grading_status,
@@ -1450,6 +1468,9 @@ export const fetchLearningTeacherDashboardSql = `SELECT
       'checkpoint', release.checkpoint,
       'status', release.status,
       'releaseVersion', release.release_version,
+      'partScores', learning.part_scores_enabled(assignment.course_code,assignment.id), 'answersReleased', release.answers_released_at IS NOT NULL OR COALESCE(assignment.answer_release_override='immediate',false)
+        OR EXISTS (SELECT 1 FROM learning.form_version av WHERE av.id=assignment.form_version_id
+          AND av.public_definition->>'answerReleasePolicy'='immediate'),
       'releasedAt', release.released_at
     ) ORDER BY release.checkpoint)
     FROM learning.assignment_block_release AS release
@@ -1793,3 +1814,36 @@ SELECT replayed.assignment_id::text, replayed.student_ref::text,
   ), true
 FROM replayed
 WHERE NOT EXISTS (SELECT 1 FROM updated);`;
+
+// Opening feedback is independent of the open/closed submission window. Replays are read-only.
+export const releasePartAnswersSql = `WITH allowed AS (
+  SELECT r.assignment_id,r.block_id,r.answers_released_at FROM learning.assignment_block_release r
+  JOIN learning.form_assignment a ON a.id=r.assignment_id
+  WHERE learning.part_scores_enabled(a.course_code,a.id) AND a.id=$1::uuid AND r.block_id=$2::uuid AND a.status IN ('published','closed')
+    AND ($4::boolean OR ${buildLearningClassAccessPredicate({reviewerEmailSql:'$3',classIdSql:'a.erp_course_class_id'})})
+  FOR UPDATE OF r
+), changed AS (
+  UPDATE learning.assignment_block_release r SET answers_released_at=now(),answers_released_by=$3,
+    release_version=r.release_version+1,updated_at=now()
+  FROM allowed WHERE r.assignment_id=allowed.assignment_id AND r.block_id=allowed.block_id
+    AND allowed.answers_released_at IS NULL RETURNING r.assignment_id,r.block_id
+) SELECT assignment_id,block_id FROM changed UNION ALL
+  SELECT assignment_id,block_id FROM allowed WHERE answers_released_at IS NOT NULL;`;
+
+export const submittedPartsForHistorySql = `SELECT DISTINCT ON (c.block_id)
+  c.block_id::text, c.response_payload, c.attempt_id::text, a.answer_release_override,
+  v.public_definition, k.private_definition, r.answers_released_at IS NOT NULL AS released
+FROM learning.form_assignment a
+JOIN learning.form_assignment_roster roster ON roster.assignment_id=a.id AND roster.student_ref=$3::uuid
+JOIN learning.attempt t ON t.assignment_id=a.id AND t.student_ref=roster.student_ref
+  AND t.status='active' AND t.form_version_id=a.form_version_id
+JOIN learning.checkpoint_submission c ON c.attempt_id=t.id AND c.student_ref=t.student_ref
+  AND c.assignment_id=a.id AND c.form_version_id=t.form_version_id
+JOIN learning.form_version v ON v.id=c.form_version_id
+LEFT JOIN learning.form_grading_key k ON k.form_version_id=v.id
+LEFT JOIN learning.assignment_block_release r ON r.assignment_id=a.id AND r.block_id=c.block_id
+WHERE a.id=$1::uuid AND a.erp_course_class_id=$2::bigint AND a.session_number=$4
+  AND a.status IN ('published','closed') AND learning.part_scores_enabled(a.course_code,a.id)
+  AND NOT EXISTS (SELECT 1 FROM learning.attempt other WHERE other.assignment_id=a.id
+    AND other.student_ref=t.student_ref AND other.status='active' AND other.id<>t.id)
+ORDER BY c.block_id,c.checkpoint_revision DESC,c.submitted_at DESC,c.id DESC;`;

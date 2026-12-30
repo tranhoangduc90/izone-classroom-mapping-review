@@ -18,9 +18,9 @@ test('T15: một phần trộn mode từng câu, chỉ Bài tập vào mẫu s�
  const p=validateAuthoringPayload({...fixture(),requireAnswers:true}),[a,b]=p.definition.blocks[0].items;
  const result=gradeLearningSubmission({...p,responses:{[a.itemVersionId]:['instant'],[b.itemVersionId]:['câu trả lời giả']}}),visible=buildStudentQuizResult(result,p.definition);
  assert.equal(result.summary.maxScore,1);assert.equal(result.summary.scoreEarned,1);
- assert.equal(visible.items[0].expectedAnswer,undefined);assert.ok(visible.items[0].slotResults.every(s=>s.expectedAnswer===undefined));
- assert.equal(visible.items[1].verdict,'ungraded');assert.equal(visible.items[1].maxScore,0);
- assert.deepEqual(visible.items[1].referenceSlots[0].expectedAnswer,['reference one','reference two']);
+ assert.equal(visible.items.some(i=>i.itemVersionId===a.itemVersionId),false);
+ assert.equal(visible.items[0].verdict,'ungraded');assert.equal(visible.items[0].maxScore,0);
+ assert.deepEqual(visible.items[0].referenceSlots[0].expectedAnswer,['reference one','reference two']);
  assert.equal(JSON.stringify(visible).includes('sources'),false);
 });
 test('T15: copy đổi đủ mã câu, ô và metadata; giữ bản gốc bất biến',()=>{

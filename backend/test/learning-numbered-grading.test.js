@@ -57,7 +57,7 @@ test('Ẩn đáp án: không rò key trong kết quả từng ô; mở lại đ�
  const f=fixture(),internal=gradeLearningSubmission({...f,responses:{}});
  const hidden=buildStudentQuizResult(internal,{...f.definition,answerReleasePolicy:'hidden'});
  assert.equal(JSON.stringify(hidden).includes('Giả 1 0'),false);
- assert.equal(hidden.items[0].slotResults[0].expectedAnswer,undefined);
+ assert.deepEqual(hidden.items,[]);assert.equal(hidden.parts[0].summary.maxScore,12);
  const released=buildStudentQuizResult(internal,f.definition);assert.deepEqual(released.items[0].slotResults[0].expectedAnswer,['Giả 1 0']);
 });
 test('Thống kê giảng viên: nhóm có ô sai/trống được tìm thấy, không gọi là chưa chấm',()=>{
