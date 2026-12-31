@@ -56,6 +56,9 @@ test('Kho phiếu: không tự coi phiếu đã dùng là chuẩn; bản chụp 
   const portalAssignmentReader=async classId=>({classId,sessions:[{erpSessionId:String(classId)==='1294'?portalId:String(classId),startsAt,endsAt:'2026-11-14 21:00:00',date:'2026-11-14',statusCode:1}]});
   const drafts=createLearningFormDraftService({pool,portalAssignmentReader}),library=createLearningFormLibrary({pool,drafts});
   const payload=previewFormImport('type,prompt,skill\nreflection,Câu nguồn A,speaking').payload;payload.definition.courseCode='56';
+  payload.definition.answerPolicyVersion=2;
+  payload.definition.answerReleasePolicy='teacher_release';
+  payload.definition.blocks[0].releasePolicy='hidden';
   const draft=await drafts.create({classId:'1294',sessionNumber:11,operationId:randomUUID(),...payload,reviewer});
   const input={draftId:draft.id,expectedRevision:1,expectedHash:draft.contentHash,scope:'personal',operationId:randomUUID(),reviewer};
   assert.deepEqual(await library.list({scope:'izone',reviewer}),[]);
@@ -112,6 +115,8 @@ test('Kho phiếu: không tự coi phiếu đã dùng là chuẩn; bản chụp 
   const assigned=(await db.query(`SELECT a.erp_course_class_id::text AS class_id,a.session_number,v.public_definition FROM learning.form_assignment a
     JOIN learning.form_version v ON v.id=a.form_version_id WHERE a.id=$1`,[delivered.results[0].delivery.assignmentId])).rows[0];
   assert.equal(assigned.class_id,'1294');assert.equal(assigned.session_number,1);
+  assert.equal(assigned.public_definition.answerPolicyVersion,2);
+  assert.equal(assigned.public_definition.blocks[0].releasePolicy,'hidden');
   assert.equal(assigned.public_definition.blocks[0].items[0].prompt,'Câu đã sửa');
   assert.equal((await drafts.get({id:personal.id,reviewer:other})).classId,null);
   const counts=async()=> (await pool.query(`SELECT
@@ -137,9 +142,18 @@ test('Kho phiếu: không tự coi phiếu đã dùng là chuẩn; bản chụp 
   assert.equal((await drafts.get({id:personal.id,reviewer:other})).definition.title,'Bản cá nhân đã sửa');
   const quiz=previewFormImport('type,prompt,options,answer\nmcq,"Chọn phương án đúng","[{""id"":""A"",""label"":""Đúng""},{""id"":""B"",""label"":""Sai""}]",A').payload;
   quiz.definition.courseCode='56';
+  quiz.definition.answerPolicyVersion=2;
+  quiz.definition.answerReleasePolicy='teacher_release';
+  quiz.definition.blocks[0].releasePolicy='immediate';
+  quiz.definition.blocks[0].items[0].releasePolicy='hidden';
   const q=await drafts.create({...quiz,scope:'personal',operationId:randomUUID(),reviewer:other});
   const args={draftId:q.id,expectedRevision:q.revision,expectedHash:q.contentHash,scope:'personal',operationId:randomUUID(),reviewer:other};
   const snap=await library.store(args);
+  const frozen=(await library.get({id:snap.id,reviewer:other})).definition;
+  assert.equal(frozen.answerPolicyVersion,2);
+  assert.equal(frozen.answerReleasePolicy,'teacher_release');
+  assert.equal(frozen.blocks[0].releasePolicy,'immediate');
+  assert.equal(frozen.blocks[0].items[0].releasePolicy,'hidden');
   assert.equal(snap.id,(await library.store({...args,operationId:randomUUID()})).id);
   await assert.rejects(()=>library.store({...args,scope:'izone',operationId:randomUUID()}));
   await assert.rejects(()=>library.get({id:snap.id,reviewer}));

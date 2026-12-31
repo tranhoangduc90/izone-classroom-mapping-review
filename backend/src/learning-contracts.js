@@ -246,7 +246,11 @@ export const formDefinitionV1Schema = z.object({
   estimatedMinutes: z.number().int().min(1).max(120).optional(),
   answerReleasePolicy: z.enum(['hidden', 'immediate', 'teacher_release']).default('hidden'),
   blocks: z.array(formBlockSchema).min(1).max(20)
-}).strict().superRefine(refineDefinitionIdentity);
+ }).strict().superRefine(refineDefinitionIdentity).superRefine((definition,context)=>{
+  if(definition.answerPolicyVersion===2&&!['56','67'].includes(definition.courseCode)){
+    context.addIssue({code:'custom',path:['courseCode'],message:'Chọn khóa 56 hoặc 67 để dùng thiết lập đáp án ba cấp.'});
+  }
+});
 
 // Cùng một bộ kiểm ID/thứ tự/quan hệ cho cả phiếu đầy đủ và nháp đang soạn.
 function refineDefinitionIdentity(definition, context) {
