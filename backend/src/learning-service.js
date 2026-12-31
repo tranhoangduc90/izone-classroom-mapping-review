@@ -116,7 +116,7 @@ function asArray(value) {
 
 function studentFeedbackDefinition(definitionInput, override) {
   const definition = parseFormDefinition(asObject(definitionInput));
-  return override === 'immediate'
+  return definition.answerPolicyVersion !== 2 && override === 'immediate'
     ? { ...definition, answerReleasePolicy: 'immediate' }
     : definition;
 }

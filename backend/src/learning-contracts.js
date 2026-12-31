@@ -218,6 +218,7 @@ export const formItemSchema = z.object({
 });
 
 const formBlockSchema = z.object({
+  releasePolicy: z.enum(['inherit','hidden','immediate','teacher_release']).optional(),
   blockId: uuidSchema,
   // Không đặt default: phiên bản cũ giữ nguyên JSON/hash và chính sách chấm.
   kind: z.enum(['exercise', 'survey']).optional(),
@@ -235,6 +236,7 @@ const formBlockSchema = z.object({
 });
 
 export const formDefinitionV1Schema = z.object({
+  answerPolicyVersion: z.literal(2).optional(),
   schemaVersion: z.literal('FormDefinitionV1'),
   formVersionId: uuidSchema,
   courseCode: codeSchema.optional(),
@@ -244,10 +246,17 @@ export const formDefinitionV1Schema = z.object({
   estimatedMinutes: z.number().int().min(1).max(120).optional(),
   answerReleasePolicy: z.enum(['hidden', 'immediate', 'teacher_release']).default('hidden'),
   blocks: z.array(formBlockSchema).min(1).max(20)
-}).strict().superRefine(refineDefinitionIdentity);
+ }).strict().superRefine(refineDefinitionIdentity).superRefine((definition,context)=>{
+  if(definition.answerPolicyVersion===2&&!['56','67'].includes(definition.courseCode)){
+    context.addIssue({code:'custom',path:['courseCode'],message:'Chọn khóa 56 hoặc 67 để dùng thiết lập đáp án ba cấp.'});
+  }
+});
 
 // Cùng một bộ kiểm ID/thứ tự/quan hệ cho cả phiếu đầy đủ và nháp đang soạn.
 function refineDefinitionIdentity(definition, context) {
+  if (definition.answerPolicyVersion !== 2 && definition.blocks.some(b => b.releasePolicy !== undefined)) {
+    context.addIssue({code:'custom',path:['blocks'],message:'Cần chọn cách mở đáp án ba cấp trước khi chỉnh phần.'});
+  }
   const items = definition.blocks.flatMap(block => block.items);
   const blockIds = definition.blocks.map(block => block.blockId);
   const itemVersionIds = items.map(item => item.itemVersionId);
