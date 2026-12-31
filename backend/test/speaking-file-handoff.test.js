@@ -1,0 +1,69 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import https from 'node:https';
+import {Readable} from 'node:stream';
+import {readSpeakingShare} from '../src/speaking-share-reader.js';
+
+const url=n=>'https://chatgpt.com/share/'+String(n).padStart(32,'0');
+const pair=url(1)+' '+url(2);
+const user=(text,extra={})=>({frame:{role:'user',text,isStreaming:false,attachments:[],...extra}});
+const bot=markdown=>({frame:{role:'assistant',isStreaming:false},source:{markdown}});
+const file={kind:'file'};
+const opener=user('',{fileAttachments:[file]});
+const anchor='Please tell me where the missing bicycle was found and how the neighbours helped the children return it safely before the rain began that afternoon';
+const context='Lina Green repaired the old yellow bicycle';
+const first=[user('Start'),bot('Who helped?'),user('I worked with Lina Green yesterday.'),
+  bot(context+'. '+anchor+'\n\n---\n\nIf you want, I can:\n\n- A\n- B\n- C')];
+const echo='Next step: '+context+'! '+anchor+'. Go on.';
+const practice=[user('We followed muddy tracks behind a shed and found it under the stairs.'),bot('Good use of detail.')];
+const next=[opener,bot(echo),...practice];
+function html(rows){
+  const data=rows.map(({frame,source},i)=>({frame:{id:String(i+1),...frame},source}));
+  return '<!DOCTYPE html><script id="octane-conversation-transcript">'+JSON.stringify({rows:data})+'</script>';
+}
+function setup(t){
+  const data=new Map([[url(1),first],[url(2),next]]);
+  const page=u=>html(data.get(u));
+  t.mock.method(globalThis,'fetch',async (_,opt)=>Response.json({data:page(JSON.parse(opt.body).result)}));
+  t.mock.method(https,'get',(u,opts,cb)=>{
+    const response=Object.assign(Readable.from([Buffer.from(page(u))]),{statusCode:200,headers:{}});
+    cb(response);
+    return response;
+  });
+  return data;
+}
+test('file handoff: require the previous prompt and learner context, retain only text evidence',async t=>{
+  const data=setup(t);
+  for(const gateway of [false,true]){
+    const result=await readSpeakingShare(pair,gateway);
+    assert.deepEqual(result.messages.map(m=>m.text),[...first,...practice].map(x=>x.source?.markdown??x.frame.text));
+    assert.deepEqual(result.continuation.map(c=>[c.begin,c.end]),[[1,4],[5,6]]);
+    assert.equal(result.continuation[1].openingFile,true);
+  }
+  data.set(url(2),[user('Full context: '+anchor),bot('Continue.'),...practice]);
+  assert.equal((await readSpeakingShare(pair)).messages.length,7);
+});
+test('file handoff: refuse missing, unrelated, reordered, copied and incomplete practice',async t=>{
+  const data=setup(t);
+  await assert.rejects(readSpeakingShare(url(2)),{code:'SHARE_OPENING_ATTACHMENT_ONLY'});
+  await assert.rejects(readSpeakingShare(url(2)+' '+url(1)),{code:'SHARE_OPENING_ATTACHMENT_ONLY'});
+  for(const rows of [
+    [opener], [opener,bot(echo)], [opener,bot(echo),practice[0]],
+    [opener,bot('Try again'),...practice,bot(echo)], [opener,bot(anchor),...practice],
+    [opener,bot(echo.replace('bicycle was','bicycle is')),...practice],
+    [opener,bot(echo.replace('Lina Green','Leia Blue')),...practice],
+    [opener,user(echo),...practice], [opener,bot(echo),user(anchor),bot('Yes')],
+    [user('',{fileAttachments:[file,file]}),...next.slice(1)],
+    [user('',{fileAttachments:[file,{kind:'image'}]}),...next.slice(1)],
+    [user('',{fileAttachments:[file],isStreaming:true}),...next.slice(1)],
+    [user('',{fileAttachments:[file],audio:{}}),...next.slice(1)],
+    [opener,bot(echo),user('',{fileAttachments:[{kind:'image'}]}),...practice],
+    [opener,bot(echo),user('Answer',{id:'1'}),bot('Yes')],
+  ]){
+    data.set(url(2),rows);
+    await assert.rejects(readSpeakingShare(pair,true));
+  }
+  data.set(url(2),next);
+  data.set(url(1),[user('I worked alone'),first.at(-1)]);
+  await assert.rejects(readSpeakingShare(pair),{code:'SHARE_CONTINUATION_INVALID'});
+});
