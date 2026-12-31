@@ -12,7 +12,7 @@ export function studentPartResults(definition, graded, opened, surveyIds = new S
     const teacherOpened = opened?.includes(block.blockId);
     const modern = definition.answerPolicyVersion === 2;
     const visible = item => {
-      if (modern) return !surveyIds.has(item.itemVersionId) &&
+      if (modern) return item.maxScore > 0 && item.graderType !== 'none' && !surveyIds.has(item.itemVersionId) &&
         canReview(policyFor(definition,block,item),true,teacherOpened);
       if (item.releasePolicy === 'hidden') return false;
       if (teacherOpened || item.releasePolicy === 'immediate') return true;
