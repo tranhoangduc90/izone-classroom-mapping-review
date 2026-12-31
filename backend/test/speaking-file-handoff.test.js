@@ -121,3 +121,26 @@ test('keep every link for unresolved chains and retain single-share recovery',()
   assert.match(view(url(1)).evidence.checkMessage,/Mở bài đã chọn/);
   assert.equal(view(pair,'accepted').retryable,false);
 });
+test('file handoff: block an empty continuation and distinguish evidence at token boundaries',async t=>{
+  const data=setup(t);
+  data.set(url(2),[opener]);
+  await assert.rejects(readSpeakingShare(pair,true),{code:'SHARE_OPENING_ATTACHMENT_ONLY', message:'FILE_HANDOFF_UNVERIFIED'});
+  const u=text=>({role:'user',text}),b=text=>({role:'assistant',text});
+  const name='Lina Green', original=u(name+' helped.'), response=u('I saw Lina Green at the shop when I was there.');
+  const check=(left,right,rows=[response,b('Good')])=>joinSpeakingShares([
+    {messages:[original,b(left)]},{openingFile:true,messages:[b(right),...rows]}]);
+  const bad=(...args)=>assert.throws(()=>check(...args),{code:'SHARE_OPENING_ATTACHMENT_ONLY'});
+  const words=Array.from({length:24},(_,i)=>'example'+(i%6)).join(' ');
+  bad(name+' '+words,name+' '+words);
+  bad(name+' '+anchor,echo,[b(response.text),b('Yes'),response,b('Good')]);
+  const tail=anchor.split(' ').slice(1).join(' ');
+  assert.ok(check(name+' '+tail,tail+' '+name));
+  const firstName=name+' '+tail.split(' ').slice(2).join(' ');
+  bad(firstName,firstName);
+  for(const suffix of ['s','er']) {
+    const longer=name+suffix+' '+tail.split(' ').slice(2).join(' ');
+    assert.ok(check(name+' '+longer,name+' '+longer));
+  }
+  assert.throws(()=>joinSpeakingShares([{openingFile:true,messages:[b(echo),response,b('Yes')]},{messages:[original]}]),
+    {code:'SHARE_OPENING_ATTACHMENT_ONLY'});
+});
