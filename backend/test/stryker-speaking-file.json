@@ -1,0 +1,14 @@
+{
+  "testRunner": "command",
+  "commandRunner": {"command": "node backend/test/speaking-file-handoff.test.js"},
+  "coverageAnalysis": "off",
+  "mutate": [
+    "backend/src/speaking-share-reader.js:363:0-365:0",
+    "backend/src/speaking-share-reader.js:404:0-406:0",
+    "backend/src/speaking-share-reader.js:527:0-548:0",
+    "backend/src/speaking-share-reader.js:565:0-567:0"
+  ],
+  "ignorePatterns": ["docs/**","backend/ops/**"],
+  "timeoutMS": 5000,
+  "thresholds": {"break": 0}
+}

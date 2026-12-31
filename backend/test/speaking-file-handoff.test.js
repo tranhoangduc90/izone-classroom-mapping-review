@@ -15,7 +15,7 @@ const context='Lina Green repaired the old yellow bicycle';
 const first=[user('Start'),bot('Who helped?'),user('I worked with Lina Green yesterday.'),
   bot(context+'. '+anchor+'\n\n---\n\nIf you want, I can:\n\n- A\n- B\n- C')];
 const echo='Next step: '+context+'! '+anchor+'. Go on.';
-const practice=[user('We followed muddy tracks behind a shed and found it under the stairs.'),bot('Good use of detail.')];
+const practice=[user('Lina Green and I followed muddy tracks behind a shed and found it under the stairs.'),bot('Good use of detail.')];
 const next=[opener,bot(echo),...practice];
 function html(rows){
   const data=rows.map(({frame,source},i)=>({frame:{id:String(i+1),...frame},source}));
@@ -48,11 +48,12 @@ test('file handoff: refuse missing, unrelated, reordered, copied and incomplete 
   await assert.rejects(readSpeakingShare(url(2)),{code:'SHARE_OPENING_ATTACHMENT_ONLY'});
   await assert.rejects(readSpeakingShare(url(2)+' '+url(1)),{code:'SHARE_OPENING_ATTACHMENT_ONLY'});
   for(const rows of [
+    [opener,bot(echo),user("It was difficult."),bot("Good")],
     [opener], [opener,bot(echo)], [opener,bot(echo),practice[0]],
     [opener,bot('Try again'),...practice,bot(echo)], [opener,bot(anchor),...practice],
     [opener,bot(echo.replace('bicycle was','bicycle is')),...practice],
     [opener,bot(echo.replace('Lina Green','Leia Blue')),...practice],
-    [opener,user(echo),...practice], [opener,bot(echo),user(anchor),bot('Yes')],
+    [opener,user(echo),...practice], [opener,bot(echo),user(context+'. '+anchor),bot('Yes')],
     [user('',{fileAttachments:[file,file]}),...next.slice(1)],
     [user('',{fileAttachments:[file,{kind:'image'}]}),...next.slice(1)],
     [user('',{fileAttachments:[file],isStreaming:true}),...next.slice(1)],

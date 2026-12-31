@@ -334,7 +334,7 @@ function octaneReadError(code, source, rowNumber, role, attachmentKind) {
   return Object.assign(new Error(code), { code, stage: 'read_share', details });
 }
 
-function parseConversationHtml(html, source, splitImages) {
+function parseConversationHtml(html, source, splitImages, allowFileHandoff) {
   // Share hiện có cả React Router stream và Octane transcript JSON.
   // Chỉ lấy text/markdown gốc theo thứ tự rows; không lấy HTML đã render hay mẫu UI.
   const octane = html.match(/<script\b[^>]*\bid=["']octane-conversation-transcript["'][^>]*>([\s\S]*?)<\/script>/i);
@@ -344,6 +344,7 @@ function parseConversationHtml(html, source, splitImages) {
     const messages = [];
     const segments=[];
     let imageBreak=false;
+    let openingFile=false;
     const seenIds = new Set();
     for (const [index, row] of transcript.rows.entries()) {
       const rowNumber = index + 1;
@@ -357,7 +358,16 @@ function parseConversationHtml(html, source, splitImages) {
         && typeof text === 'string' && !text.trim()
         && Array.isArray(row.frame.fileAttachments)
         && row.frame.fileAttachments.some(attachment => attachment?.kind === 'file')) {
-        throw shareReadError(SHARE_OPENING_ATTACHMENT, 'OCTANE_MESSAGE_INVALID');
+        // A share hides the contents of an uploaded handoff. Never infer or
+        // grade that text. Defer only the first file of a subsequent share.
+        if (!allowFileHandoff || index !== 0 || !id.trim() || row.frame.isStreaming !== false
+          || row.frame.fileAttachments.length !== 1 || row.frame.attachments?.length
+          || row.frame.audio || row.source?.audio) {
+          throw shareReadError(SHARE_OPENING_ATTACHMENT, 'OCTANE_MESSAGE_INVALID');
+        }
+        seenIds.add(id);
+        openingFile=true;
+        continue;
       }
       // A completed empty assistant frame is not feedback. Never discard DIL,
       // references, attachments, partial streams or a duplicate id.
@@ -391,6 +401,9 @@ function parseConversationHtml(html, source, splitImages) {
       }
       messages.push({ id, node_id: row.key || id, role, create_time: null, update_time: null, text });
     }
+    if (openingFile && (imageBreak || messages[0]?.role !== 'assistant')) {
+      throw shareReadError(SHARE_CONTINUATION_INVALID, 'SHARE_CONTINUATION_INVALID');
+    }
     if(imageBreak){
       if(messages.length)segments.push({source,messages});
       console.info(JSON.stringify({event:'speaking_share_image_boundary',source,segments:segments.length}));
@@ -399,7 +412,7 @@ function parseConversationHtml(html, source, splitImages) {
     if (!messages.length) throw new Error('OCTANE_TRANSCRIPT_INVALID');
     return { source, conversationTitle: html.match(/<title>([^<]*)<\/title>/i)?.[1] || '',
       create_time: null, update_time: null, current_node: messages.at(-1).node_id,
-      ordered_by: 'octane_transcript_rows', messages_count: messages.length, messages };
+      ordered_by: 'octane_transcript_rows', ...(openingFile && {openingFile}), messages_count: messages.length, messages };
   }
   const rawStrings = extractEnqueueArgs(html);
   if (!rawStrings.length) throw new Error('Trang share không chứa streamController.enqueue(...).');
@@ -436,13 +449,13 @@ export async function readSpeakingShare(shareUrl, n8nOnly = false, splitImages =
     throw shareReadError('SHARE_CONTINUATION_INVALID','SHARE_CONTINUATION_INVALID');
   return parsed;
 }
-async function readShareParts(shareUrl,n8nOnly,splitImages) {
+async function readShareParts(shareUrl,n8nOnly,splitImages,allowFileHandoff=false) {
   const urls=String(shareUrl).trim().split(/\s+/);
   if(urls.length>1){
     if(urls.length>3||new Set(urls).size!==urls.length||
        urls.some(url=>!/^https:\/\/chatgpt\.com\/share\/[0-9a-z-]{16,120}$/.test(url)))
       throw shareReadError('SHARE_CONTINUATION_INVALID','SHARE_CONTINUATION_INVALID');
-    return joinSpeakingShares(await Promise.all(urls.map(url=>readShareParts(url,n8nOnly,true))));
+    return joinSpeakingShares(await Promise.all(urls.map((url,i)=>readShareParts(url,n8nOnly,true,i>0))));
   }
   validateShareUrl(shareUrl);
   // Đọc tối đa 70 giây; cùng AI chuẩn/sửa và hoàn tất vẫn dưới lease bốn phút.
@@ -454,7 +467,7 @@ async function readShareParts(shareUrl,n8nOnly,splitImages) {
     for (let attempt = 0; attempt < 2 && Date.now() < deadline; attempt++) {
       try {
         const html = await fetchDirectHtml(shareUrl, Math.min(deadline, Date.now() + 12_500),0,attempt+1);
-        return parseConversationHtml(html, 'direct',splitImages);
+        return parseConversationHtml(html, 'direct',splitImages,allowFileHandoff);
       } catch (error) {
         // The source supplied a non-text turn, so another download cannot validate it as text.
         if (error.code === SHARE_NON_TEXT_TURN) throw error;
@@ -465,7 +478,7 @@ async function readShareParts(shareUrl,n8nOnly,splitImages) {
     }
     try {
       const html = await fetchViaN8n(shareUrl,readDeadline);
-      return parseConversationHtml(html, 'n8n_fallback',splitImages);
+      return parseConversationHtml(html, 'n8n_fallback',splitImages,allowFileHandoff);
     } catch (n8nError) {
       if (n8nError.code === SHARE_NON_TEXT_TURN) throw n8nError;
       if(missing===2 && !openingAttachment && n8nError.code!==SHARE_OPENING_ATTACHMENT)
@@ -478,7 +491,7 @@ async function readShareParts(shareUrl,n8nOnly,splitImages) {
   }
 
   const html = await fetchViaN8n(shareUrl,readDeadline);
-  return parseConversationHtml(html, 'n8n_only');
+  return parseConversationHtml(html, 'n8n_only',false,allowFileHandoff);
 }
 
 // Never flatten a share with an image-only turn. One independently verified
@@ -509,10 +522,35 @@ export async function checkSpeakingSegments(conversation, evaluate, passed, acti
 function normalizedWords(text) {
   return text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
 }
+// A generic repeated instruction alone cannot identify a handoff. Require a
+// shared name in both learners' turns and both tutor prompts outside the tail.
+function namesIn(text) {
+  const names = text.normalize('NFC').match(/(?<!\p{L})\p{Lu}\p{Ll}{2,} \p{Lu}\p{Ll}{2,}(?!\p{L})/gu) || [];
+  return new Set(names);
+}
+function verifyFileHandoff(previous, rows, invalid) {
+  const prior = previous.at(-1);
+  const [echo, answer, feedback] = rows;
+  if (prior?.role !== 'assistant' || echo?.role !== 'assistant'
+    || answer?.role !== 'user' || feedback?.role !== 'assistant') invalid();
+  const question = tutorReply(prior.text);
+  const tail = normalizedWords(question).slice(-24);
+  const prompt = tutorReply(echo.text);
+  if (tail.length !== 24 || new Set(tail).size < 7
+    || !(' '+normalizedWords(prompt).join(' ')+' ').includes(' '+tail.join(' ')+' ')) invalid();
+  const candidates = namesIn(answer.text);
+  const oldPrompt = namesIn(question);
+  const newPrompt = namesIn(prompt);
+  const lastAnswer = previous.at(-2);
+  const known = namesIn(lastAnswer?.role === 'user' ? lastAnswer.text : '');
+  if (![...candidates].some(name => known.has(name) && oldPrompt.has(name) && newPrompt.has(name)
+    && !(' '+tail.join(' ')+' ').includes(' '+name.toLowerCase()+' '))) invalid();
+}
 export function joinSpeakingShares(parts) {
   const invalid=()=>{throw shareReadError('SHARE_CONTINUATION_INVALID','SHARE_CONTINUATION_INVALID');};
   if(parts.length<2 || parts.length>3) invalid();
   if(parts.some(p=>p.segments)){
+    if (parts.some(p=>p.openingFile)) invalid();
     // No joining across an image, even when the image is at the edge.
     return {segments:parts.flatMap(p=>p.segments||[p]),source:'separate_shares'};
   }
@@ -524,24 +562,29 @@ export function joinSpeakingShares(parts) {
     const fingerprint=conversationSnapshot(part).fingerprint;
     const key=componentKey(rows);
     if(continuation.some(p=>p.componentKey===key))invalid();
-    if(hasPreface(rows)){
+    if (part.openingFile) {
+      verifyFileHandoff(messages, rows, invalid);
+    } else if(hasPreface(rows)){
       if(!index)invalid();
       rows=rows.slice(2);
     }
     let start=0;
     if(index){
       const prior=messages.at(-1);
-      if(prior?.role!=='assistant'||rows[0].role!=='user'||rows[1]?.role!=='assistant')invalid();
-      const anchor=normalizedWords(tutorReply(prior.text)).slice(-24);
-      const context=' '+normalizedWords(rows[0].text).join(' ')+' ';
-      if(anchor.length<10||new Set(anchor).size<7||!context.includes(' '+anchor.join(' ')+' '))invalid();
+      if (!part.openingFile) {
+        if(prior?.role!=='assistant'||rows[0].role!=='user'||rows[1]?.role!=='assistant')invalid();
+        const anchor=normalizedWords(tutorReply(prior.text)).slice(-24);
+        const context=' '+normalizedWords(rows[0].text).join(' ')+' ';
+        if(anchor.length<10||new Set(anchor).size<7||!context.includes(' '+anchor.join(' ')+' '))invalid();
+      }
       const end=Number(prior.create_time),begin=Number(rows[0].create_time);
       if(end>0&&begin>0&&begin<end)invalid();
       start=1;
-      const answers=rows.slice(2).filter((m,i)=>m.role==='user'&&rows[i+3]?.role==='assistant');
+      const offset=part.openingFile ? 1 : 2;
+      const answers=rows.slice(offset).filter((m,i)=>m.role==='user'&&rows[i+offset+1]?.role==='assistant');
       if(!answers.length)invalid();
       // A reply consisting only of the newly generated example is not a new attempt.
-      const example=' '+normalizedWords(rows[1].text).join(' ')+' ';
+      const example=' '+normalizedWords(rows[offset-1].text).join(' ')+' ';
       const first=normalizedWords(answers[0].text.replace(/^(?:sửa lại|viết lại)\s*:\s*/iu,''));
       if(first.length>=8){
         const words=new Set(example.trim().split(' '));
@@ -551,7 +594,7 @@ export function joinSpeakingShares(parts) {
     }
     const begin=messages.length+1;
     for(const message of rows.slice(start))messages.push(message);
-    continuation.push({fingerprint,componentKey:key,begin,end:messages.length});
+    continuation.push({fingerprint,componentKey:key,begin,end:messages.length,...(part.openingFile && {openingFile:true})});
   }
   assertSpeakingConversationLength(messages);
   console.info(JSON.stringify({event:'speaking_continuation_verified',links:parts.length,turns:messages.length}));
