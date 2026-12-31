@@ -55,3 +55,16 @@ test('Listening, old definitions, zero score, partial release and forbidden answ
  grade.items.pop();grade.items.pop();grade.items.pop();
  assert.equal(read().status,'unavailable');assert.deepEqual(read().items,[]);
 });
+
+test('Never include ungraded or zero-weight rows alongside released answers',()=>{
+  const items=[
+    {itemVersionId:'counted',maxScore:1,graderType:'exact_option'},
+    {itemVersionId:'zero',maxScore:0,graderType:'exact_option'},
+    {itemVersionId:'disabled',maxScore:1,graderType:'none'}
+  ];
+  const form={answerPolicyVersion:2,answerReleasePolicy:'immediate',formVersionId:'x',blocks:[{blockId:'b',items}]};
+  const grade={formVersionId:'x',items:items.map(i=>({...i,verdict:'correct',scoreEarned:i.maxScore,expectedAnswer:'secret'}))};
+  const [part]=studentPartResults(form,grade,['b']);
+  assert.deepEqual(part.items.map(i=>i.itemVersionId),['counted']);
+  assert.deepEqual(part.summary,{scoreEarned:1,maxScore:1});
+});
