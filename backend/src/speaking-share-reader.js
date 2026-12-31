@@ -402,7 +402,7 @@ function parseConversationHtml(html, source, splitImages, allowFileHandoff) {
       messages.push({ id, node_id: row.key || id, role, create_time: null, update_time: null, text });
     }
     if (openingFile && (imageBreak || messages[0]?.role !== 'assistant')) {
-      throw shareReadError(SHARE_CONTINUATION_INVALID, 'SHARE_CONTINUATION_INVALID');
+      fileMismatch();
     }
     if(imageBreak){
       if(messages.length)segments.push({source,messages});
