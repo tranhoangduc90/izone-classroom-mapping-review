@@ -36,6 +36,10 @@ export function speakingCheckView(link, job, statusKey = 'status') {
     return { ...link, [statusKey]: 'rejected', retryable, evidence: { ...link.evidence, checkMessage } };
   }
   if (retryable && link.check_code === SHARE_OPENING_ATTACHMENT) {
+    if (/\s/.test((link.share_url || '').trim())) {
+      const checkMessage='Một đoạn chat bắt đầu bằng tệp nên chưa xác minh được chỗ nối. Giữ nguyên các link và bài đã làm. Gửi giảng viên các link cùng ảnh chụp chỗ nối để được hỗ trợ. Chưa cần làm lại.';
+      return { ...link, [statusKey]: 'rejected', retryable, evidence: { ...link.evidence, checkMessage } };
+    }
     const action = statusKey === 'check_status' ? 'Mở bài luyện' : 'Mở bài đã chọn';
     const checkMessage = `Chưa đọc được nội dung đoạn chat của em vì nó khởi đầu bằng một tệp. Em hãy quay lại nhấn ${action} và chat ngay trong đoạn chat vừa mở. Nếu vẫn không được, hãy gửi link cho giảng viên kèm theo ảnh chụp màn hình để được hỗ trợ.`;
     return { ...link, [statusKey]: 'rejected', retryable, evidence: { ...link.evidence, checkMessage } };

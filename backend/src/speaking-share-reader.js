@@ -528,23 +528,26 @@ function namesIn(text) {
   const names = text.normalize('NFC').match(/(?<!\p{L})\p{Lu}\p{Ll}{2,} \p{Lu}\p{Ll}{2,}(?!\p{L})/gu) || [];
   return new Set(names);
 }
-function verifyFileHandoff(previous, rows, invalid) {
+function fileMismatch() {
+  throw shareReadError(SHARE_OPENING_ATTACHMENT, 'FILE_HANDOFF_UNVERIFIED');
+}
+function verifyFileHandoff(previous, rows) {
   const prior = previous.at(-1);
   const [echo, answer, feedback] = rows;
   if (prior?.role !== 'assistant' || echo?.role !== 'assistant'
-    || answer?.role !== 'user' || feedback?.role !== 'assistant') invalid();
+    || answer?.role !== 'user' || feedback?.role !== 'assistant') fileMismatch();
   const question = tutorReply(prior.text);
   const tail = normalizedWords(question).slice(-24);
   const prompt = tutorReply(echo.text);
   if (tail.length !== 24 || new Set(tail).size < 7
-    || !(' '+normalizedWords(prompt).join(' ')+' ').includes(' '+tail.join(' ')+' ')) invalid();
+    || !(' '+normalizedWords(prompt).join(' ')+' ').includes(' '+tail.join(' ')+' ')) fileMismatch();
   const candidates = namesIn(answer.text);
   const oldPrompt = namesIn(question);
   const newPrompt = namesIn(prompt);
   const lastAnswer = previous.at(-2);
   const known = namesIn(lastAnswer?.role === 'user' ? lastAnswer.text : '');
   if (![...candidates].some(name => known.has(name) && oldPrompt.has(name) && newPrompt.has(name)
-    && !(' '+tail.join(' ')+' ').includes(' '+name.toLowerCase()+' '))) invalid();
+    && !(' '+tail.join(' ')+' ').includes(' '+name.toLowerCase()+' '))) fileMismatch();
 }
 export function joinSpeakingShares(parts) {
   const invalid=()=>{throw shareReadError('SHARE_CONTINUATION_INVALID','SHARE_CONTINUATION_INVALID');};
@@ -563,7 +566,7 @@ export function joinSpeakingShares(parts) {
     const key=componentKey(rows);
     if(continuation.some(p=>p.componentKey===key))invalid();
     if (part.openingFile) {
-      verifyFileHandoff(messages, rows, invalid);
+      verifyFileHandoff(messages, rows);
     } else if(hasPreface(rows)){
       if(!index)invalid();
       rows=rows.slice(2);

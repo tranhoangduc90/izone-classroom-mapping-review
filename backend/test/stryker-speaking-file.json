@@ -5,8 +5,8 @@
   "mutate": [
     "backend/src/speaking-share-reader.js:363:0-365:0",
     "backend/src/speaking-share-reader.js:404:0-406:0",
-    "backend/src/speaking-share-reader.js:527:0-548:0",
-    "backend/src/speaking-share-reader.js:565:0-567:0"
+    "backend/src/speaking-share-reader.js:527:0-551:0",
+    "backend/src/speaking-share-reader.js:568:0-570:0"
   ],
   "ignorePatterns": ["docs/**","backend/ops/**"],
   "timeoutMS": 5000,
