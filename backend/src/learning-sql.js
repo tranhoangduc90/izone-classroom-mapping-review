@@ -59,7 +59,7 @@ function publicAssignmentQuery(includeWindow) {
       'releaseVersion', release.release_version,
       'partScores', learning.part_scores_enabled(assignment.course_code,assignment.id), 'answersReleased', release.answers_released_at IS NOT NULL OR COALESCE(assignment.answer_release_override='immediate',false)
         OR EXISTS (SELECT 1 FROM learning.form_version av WHERE av.id=assignment.form_version_id
-          AND av.public_definition->>'answerReleasePolicy'='immediate'),
+          AND (av.public_definition->>'answerPolicyVersion') IS NULL AND av.public_definition->>'answerReleasePolicy'='immediate'),
       'releasedAt', release.released_at
     ) ORDER BY release.checkpoint)
     FROM learning.assignment_block_release AS release
@@ -1470,7 +1470,7 @@ export const fetchLearningTeacherDashboardSql = `SELECT
       'releaseVersion', release.release_version,
       'partScores', learning.part_scores_enabled(assignment.course_code,assignment.id), 'answersReleased', release.answers_released_at IS NOT NULL OR COALESCE(assignment.answer_release_override='immediate',false)
         OR EXISTS (SELECT 1 FROM learning.form_version av WHERE av.id=assignment.form_version_id
-          AND av.public_definition->>'answerReleasePolicy'='immediate'),
+          AND (av.public_definition->>'answerPolicyVersion') IS NULL AND av.public_definition->>'answerReleasePolicy'='immediate'),
       'releasedAt', release.released_at
     ) ORDER BY release.checkpoint)
     FROM learning.assignment_block_release AS release
@@ -1819,7 +1819,16 @@ WHERE NOT EXISTS (SELECT 1 FROM updated);`;
 export const releasePartAnswersSql = `WITH allowed AS (
   SELECT r.assignment_id,r.block_id,r.answers_released_at FROM learning.assignment_block_release r
   JOIN learning.form_assignment a ON a.id=r.assignment_id
-  WHERE learning.part_scores_enabled(a.course_code,a.id) AND a.id=$1::uuid AND r.block_id=$2::uuid AND a.status IN ('published','closed')
+  JOIN learning.form_version fv ON fv.id=a.form_version_id
+  WHERE learning.part_scores_enabled(a.course_code,a.id) AND a.id=$1::uuid AND r.block_id=$2::uuid
+    AND ((fv.public_definition->>'answerPolicyVersion') IS NULL OR EXISTS (
+      SELECT 1 FROM jsonb_array_elements(fv.public_definition->'blocks') b,
+        jsonb_array_elements(b->'items') i
+      WHERE b->>'blockId'=r.block_id::text AND (i->>'maxScore')::numeric > 0
+        AND i->>'graderType'<>'none'
+        AND COALESCE(NULLIF(i->>'releasePolicy','inherit'),NULLIF(b->>'releasePolicy','inherit'),
+                     fv.public_definition->>'answerReleasePolicy')='teacher_release'
+    )) AND a.status IN ('published','closed')
     AND ($4::boolean OR ${buildLearningClassAccessPredicate({reviewerEmailSql:'$3',classIdSql:'a.erp_course_class_id'})})
   FOR UPDATE OF r
 ), changed AS (
