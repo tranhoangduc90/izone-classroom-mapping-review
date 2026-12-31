@@ -349,6 +349,26 @@ export function createLearningDemoApp({ pool, fetchSource, allowedOrigin, grantS
       return res.status(201).json({ ok: true, run });
     } catch (error) { return next(error); }
   });
+  // This route exists only in the isolated preview service. Never accept a class or a student id.
+  app.post('/api/demo/runs/review', createLimiter, authenticate, async (req,res,next)=>{
+    try {
+      const {publicToken,opened}=req.body || {};
+      if(typeof opened!=='boolean'||typeof publicToken!=='string')
+        return res.status(400).json({ok:false,error:'INVALID_PREVIEW'});
+      const result=await pool.query(`UPDATE learning.assignment_block_release r
+        SET answers_released_at=CASE WHEN $3::boolean THEN now() ELSE NULL END,
+            answers_released_by=CASE WHEN $3::boolean THEN $1 ELSE NULL END,
+            release_version=r.release_version+1
+        FROM learning_demo.run d
+        JOIN learning.form_assignment a ON a.id=d.assignment_id
+        JOIN learning.form_version v ON v.id=a.form_version_id
+        WHERE d.teacher_email=$1 AND d.reset_at IS NULL AND d.expires_at>now()
+          AND a.public_token::text=$2 AND v.public_definition->>'answerPolicyVersion'='2'
+          AND r.assignment_id=d.assignment_id RETURNING r.block_id`,[req.reviewer.email,publicToken,opened]);
+      if(!result.rowCount)return res.status(404).json({ok:false,error:'RUN_NOT_FOUND'});
+      return res.json({ok:true,opened});
+    } catch(error){return next(error)}
+  });
   app.post('/api/demo/runs/open-blocks', createLimiter, authenticate, async (req, res, next) => {
     try {
       const result = await pool.query(`UPDATE learning.assignment_block_release AS release
