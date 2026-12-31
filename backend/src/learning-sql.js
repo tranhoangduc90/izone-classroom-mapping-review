@@ -57,9 +57,9 @@ function publicAssignmentQuery(includeWindow) {
       'checkpoint', release.checkpoint,
       'status', release.status,
       'releaseVersion', release.release_version,
-      'partScores', learning.part_scores_enabled(assignment.course_code,assignment.id), 'answersReleased', release.answers_released_at IS NOT NULL OR COALESCE(assignment.answer_release_override='immediate',false)
+      'partScores', learning.part_scores_enabled(assignment.course_code,assignment.id), 'answersReleased', release.answers_released_at IS NOT NULL
         OR EXISTS (SELECT 1 FROM learning.form_version av WHERE av.id=assignment.form_version_id
-          AND (av.public_definition->>'answerPolicyVersion') IS NULL AND av.public_definition->>'answerReleasePolicy'='immediate'),
+          AND (av.public_definition->>'answerPolicyVersion') IS NULL AND (assignment.answer_release_override='immediate' OR av.public_definition->>'answerReleasePolicy'='immediate')),
       'releasedAt', release.released_at
     ) ORDER BY release.checkpoint)
     FROM learning.assignment_block_release AS release
@@ -1468,9 +1468,9 @@ export const fetchLearningTeacherDashboardSql = `SELECT
       'checkpoint', release.checkpoint,
       'status', release.status,
       'releaseVersion', release.release_version,
-      'partScores', learning.part_scores_enabled(assignment.course_code,assignment.id), 'answersReleased', release.answers_released_at IS NOT NULL OR COALESCE(assignment.answer_release_override='immediate',false)
+      'partScores', learning.part_scores_enabled(assignment.course_code,assignment.id), 'answersReleased', release.answers_released_at IS NOT NULL
         OR EXISTS (SELECT 1 FROM learning.form_version av WHERE av.id=assignment.form_version_id
-          AND (av.public_definition->>'answerPolicyVersion') IS NULL AND av.public_definition->>'answerReleasePolicy'='immediate'),
+          AND (av.public_definition->>'answerPolicyVersion') IS NULL AND (assignment.answer_release_override='immediate' OR av.public_definition->>'answerReleasePolicy'='immediate')),
       'releasedAt', release.released_at
     ) ORDER BY release.checkpoint)
     FROM learning.assignment_block_release AS release

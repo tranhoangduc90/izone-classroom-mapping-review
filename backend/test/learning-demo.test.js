@@ -509,7 +509,7 @@ test('old hidden worksheet: score before final, release only to submitted learne
 
 import {fixture as numberedFixture} from './fixtures/numbered-grading.js';
 
-function lesson11() {
+function lesson11(modern=false) {
   const {definition,gradingKey,items}=numberedFixture();
   const id=()=>crypto.randomUUID();
   const exercise=(n,position,skill='listening')=>{
@@ -527,17 +527,24 @@ function lesson11() {
     {blockId:id(),checkpoint:2,title:'Reading',items:[exercise(3,6,'reading')]},
     {blockId:id(),checkpoint:3,title:'Speaking',items:[survey(7)]}
   ];
-  const form=parseFormDefinition({...definition,kind:'mixed',answerReleasePolicy:'hidden',blocks});
+  if(modern){
+    blocks[0].releasePolicy='teacher_release';
+    blocks[0].items[0].releasePolicy='immediate';
+    blocks[0].items[2].releasePolicy='hidden';
+    blocks[1].releasePolicy='hidden';
+  }
+  const form=parseFormDefinition({...definition,kind:'mixed',answerReleasePolicy:'hidden',blocks,
+    ...(modern?{answerPolicyVersion:2,courseCode:modern}:{})});
   return {title:form.title,definition:form,definitionHash:sha256(stableStringify(form)),courseCode:'67',
     gradingKey:parseFormGradingKey(gradingKey),sessionNumber:11,
     blockReleases:blocks.map((b,i)=>({blockId:b.blockId,status:i?'locked':'open'}))};
 }
 
-test('IC2376 lesson 11: ten slots and two surveys while later parts stay locked',async()=>{
+for (const modern of [false,'56','67']) test('IC2376 lesson 11: ten slots and two surveys while later parts stay locked '+(modern||'legacy'),async()=>{
   const db=new PGlite();
   try {
     await initializeLearningDemoDatabase(db);
-    const pool=createPGlitePool(db), source={...sources().get(sourceTokenB),...lesson11()};
+    const pool=createPGlitePool(db), source={...sources().get(sourceTokenB),...lesson11(modern),...(modern?{courseCode:modern}:{})};
     const app=createLearningDemoApp({pool,allowedOrigin:origin,grantSecret,fetchSource:async()=>source});
     const post=async(route,body,status=200,headers=demoHeaders)=>
       (await request(app).post('/api/'+route).set(headers).send(body).expect(status)).body;
@@ -561,7 +568,10 @@ test('IC2376 lesson 11: ten slots and two surveys while later parts stay locked'
       const first=await submit();
       assert.deepEqual(first.result.parts[0].summary,{scoreEarned,maxScore:10});
       assert.equal(first.result.parts.length,1);
-      assert.equal(JSON.stringify(first.result).includes('slotResults'),false);
+      if(modern){
+        assert.deepEqual(first.result.items.map(i=>i.itemVersionId),[listening.items[0].itemVersionId]);
+        assert.deepEqual(first.result.parts[0].reviewCounts,{total:3,visible:1,waiting:1,hidden:1});
+      }else assert.equal(JSON.stringify(first.result).includes('slotResults'),false);
       assert.equal((await submit()).checkpointSubmissionId,first.checkpointSubmissionId);
       const resume=async()=>(await post('learning/attempts/resume',identity)).attempt.checkpointSubmissions[0];
       assert.deepEqual((await resume()).result.parts,first.result.parts);
@@ -576,7 +586,15 @@ test('IC2376 lesson 11: ten slots and two surveys while later parts stay locked'
     assert.deepEqual((await open()).blockReleases.map(r=>r.status),['open','locked','locked']);
     await post('learning/teacher/blocks/answers',{assignmentId:run.assignmentId,blockId:listening.blockId},200,teacher);
     const {attemptToken,responses,resume}=attempts[0];
-    assert.equal((await resume()).result.items.flatMap(i=>i.slotResults||[]).length,10);
+    assert.equal((await resume()).result.items.flatMap(i=>i.slotResults||[]).length,modern?6:10);
+    if(modern){
+      const preview=opened=>post('demo/runs/review',{publicToken:run.publicToken,opened},200,teacher);
+      await preview(false);
+      assert.equal((await resume()).result.items.length,1);
+      await preview(true);
+      assert.equal((await resume()).result.items.length,2);
+      await preview(false);
+    }
     await post('demo/runs/open-blocks',{},200,teacher);
     responses[reading.items[0].itemVersionId]=['word0','word1','wrong'];
     const submission={attemptToken,submissionId:crypto.randomUUID(),definitionHash,draftRevision:0,responses};
