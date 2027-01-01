@@ -1,3 +1,4 @@
+import {makeupWindow} from "./learning-delivery-readiness.js";
 import {deliveryRosterSource,rosterProblem} from './learning-delivery-roster.js';
 import {lockPortalRosterClass} from './learning-portal-roster-provision.js';
 import crypto from 'node:crypto';
@@ -949,7 +950,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         const submissionWindow = await measureJourney(timing,'windowMs',()=>requireSubmissionWindow(client, context.assignment_id,timing));
         const submittedAt = submissionWindow.serverNow;
         if (!['DEMO-56', 'DEMO-67'].includes(context.course_code)) {
-          await measureJourney(timing,'scheduleGuardMs',()=>guardAssignmentSchedule(client, context.assignment_id, true));
+          await measureJourney(timing,'scheduleGuardMs',()=>guardAssignmentSchedule(client, context.assignment_id, !context.is_makeup));
         }
         const inserted = await measureJourney(timing,'writeMs',()=>client.query(insertLearningCheckpointSubmissionSql, [
           checkpointSubmissionId, context.attempt_id, context.assignment_id, context.form_version_id,
@@ -958,7 +959,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           `checkpoint:${checkpointSubmissionId}:v1`, idempotencyKey, submittedAt
         ]));
         const row = assertSingleRow(inserted, 'CHECKPOINT_NOT_SAVED', 'Không lưu được phần vừa hoàn thành.', 500);
-        const attendance = await measureJourney(timing,'attendanceMs',()=>recordCheckpointAttendance(client, context, row.checkpoint_submission_id, submittedAt));
+        const attendance = context.is_makeup ? {status:null,portalSyncQueued:false,makeup:true} : await measureJourney(timing,'attendanceMs',()=>recordCheckpointAttendance(client, context, row.checkpoint_submission_id, submittedAt));
         if(timing&&logger?.info){
           // The trigger owns this assignment revision until COMMIT. Never pair a later write with this receipt.
           timing.boardTrace=sha256(String(context.assignment_id)).slice(0,16);
@@ -1032,13 +1033,13 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         const quizResult = gradeLearningSubmission({ definition, gradingKey, responses });
         const admission = await measureJourney(timing,'windowMs',()=>requireSubmissionWindow(client, context.assignment_id,timing));
         if (context.course_code !== 'DEMO-56' && context.course_code !== 'DEMO-67')
-          await measureJourney(timing,'scheduleGuardMs',()=>guardAssignmentSchedule(client, context.assignment_id, true));
+          await measureJourney(timing,'scheduleGuardMs',()=>guardAssignmentSchedule(client, context.assignment_id, !context.is_makeup));
         const receivedAt = admission.serverNow;
         // Nộp cuối giữ quyết định đã có từ checkpoint/giảng viên, kể cả phiếu còn câu trống.
         const priorAttendance = context.attendance_status
           ? { status: context.attendance_status, decided_by_email: context.attendance_decided_by_email } : null;
-        const attendanceChanged = !priorAttendance || (priorAttendance.status === 'pending_teacher' && !priorAttendance.decided_by_email);
-        const attendanceStatus = attendanceChanged ? 'self_confirmed' : priorAttendance.status;
+        const attendanceChanged = !context.is_makeup && (!priorAttendance || (priorAttendance.status === "pending_teacher" && !priorAttendance.decided_by_email));
+        const attendanceStatus = context.is_makeup ? "makeup_exempt" : attendanceChanged ? 'self_confirmed' : priorAttendance.status;
         const receipt = buildSubmissionReceipt({ submissionId, receivedAt, completeness, quizResult, attendanceStatus });
         const evidence = buildEvidenceEnvelope({
           evidenceId: crypto.randomUUID(),
@@ -1590,9 +1591,10 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
             .then(raw=>assignmentPortalSchedule(classId,raw,{portalFirst})).catch(()=>null)
         ]);
         const today=vietnamDate.format(new Date());
+        const makeupAllowed=Boolean(sources&&process.env.LEARNING_DELIVERY_MAKEUP==="1");
         const sessions=schedule?portalAssignmentTargets(schedule)
-          .filter(row=>row.date>=today&&!isPortalAssignmentOccupied(booked.rows,row,portalFirst))
-          .map(row=>({sessionNumber:row.erpSessionNumber,date:row.date,kind:'lesson',status:'available',
+          .filter(row=>(row.date>=today||makeupAllowed&&makeupWindow(row.startsAt,Date.now()))&&!isPortalAssignmentOccupied(booked.rows,row,portalFirst))
+          .map(row=>({sessionNumber:row.erpSessionNumber,date:row.date,...(row.date<today?{makeup:true}:{}),kind:'lesson',status:'available',
             portalTarget:{id:row.erpSessionId,startsAt:row.startsAt}})):[];
         return {classId:target.class_id,rosterStatus:rosterUnavailable||!rosterIsVerified(roster)?'unverified':!roster.rowCount?'empty':'verified',
           ...(roster.intraday?{rosterRevision:roster.rosterRevision,rosterCheckedAt:roster.rosterCheckedAt,rosterCount:roster.rowCount}:{}),

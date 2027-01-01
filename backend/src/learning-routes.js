@@ -408,7 +408,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     return async id=>{
       const sources=deliveryRosterSource(id,await rule?.(id));
       const fresh=await refreshClassRoster(id,{fresh:true,deliveryLive:Boolean(sources)});
-      return sources ? {sources,revision:fresh.revision} : null;
+      return sources ? {sources,revision:fresh.revision,verifySession:fresh.verifySession} : null;
     };
   };
   const service = createLearningService({ resultsForClass,
@@ -1143,6 +1143,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     const input=parseOrReply(z.object({operationId:uuidSchema,confirmedHash:z.string().regex(/^[a-f0-9]{64}$/u).optional(),origin:z.object({source:z.enum(['draft','library']),id:uuidSchema}).strict().optional(),targets:z.array(z.object({
       classId:z.string().regex(/^\d{1,18}$/u),sessionNumber:z.number().int().min(1).max(100),
       rosterRevision:z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+        makeupReason:z.string().trim().min(1).max(300).optional(),
       portalTarget:z.object({id:z.string().regex(/^[1-9]\d{0,17}$/u),startsAt:z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/u)}).strict().optional()
     }).strict()).min(1).max(100)}).strict(),req.body,res,'INVALID_DELIVERY');if(!input)return;
     res.locals.sharedDraft={publicationId:path.id,operationId:input.operationId,targetCount:input.targets.length,
@@ -1157,6 +1158,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
       expectedHash:z.string().regex(/^[a-f0-9]{64}$/u),confirmedAnswers:z.literal(true),confirmedHash:z.string().regex(/^[a-f0-9]{64}$/u).optional(),
       targets:z.array(z.object({classId:z.string().regex(/^\d{1,18}$/u),sessionNumber:z.number().int().min(1).max(100),
         rosterRevision:z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+        makeupReason:z.string().trim().min(1).max(300).optional(),
       portalTarget:z.object({id:z.string().regex(/^[1-9]\d{0,17}$/u),startsAt:z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/u)}).strict()
       }).strict()).min(1).max(100)}).strict(),req.body,res,'INVALID_CLASS_DRAFT_DELIVERY');if(!input)return;
     const delivery=await drafts.assignOwnedDraft({...path,...input,reviewer:req.reviewer,assertAssignable:checkedDelivery()});

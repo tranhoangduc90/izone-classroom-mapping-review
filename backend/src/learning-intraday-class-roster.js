@@ -86,6 +86,6 @@ export function createIntradayClassRoster({pool,portalRoster,logger=null}){
     if(result.written)try{logger?.info?.(JSON.stringify({type:'progress_log_operation',
       operation:'class_roster_verified',classId,sourceRevision:revision,eligible:members.length,
       sourceCheckedAt:checkedAt,serverOccurredAt:new Date().toISOString()}));}catch{}
-    return result.source;
+    return {...result.source,verifySession:snapshot.verifySession};
   };
 }

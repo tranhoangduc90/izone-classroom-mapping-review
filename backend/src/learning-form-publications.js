@@ -1,3 +1,4 @@
+import {makeupWindow} from "./learning-delivery-readiness.js";
 import {aiReview} from './learning-ai-review.js';
 import { readPortalCommentBindings } from './learning-comment-portal-session.js';
 import {readIntradayRosterClassIds} from './learning-intraday-class-roster.js';
@@ -183,9 +184,21 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
     const refs=new Set(current.rows.map(s=>s.student_ref)),roster=current.portalSource?current.rows
       :(await database.query(fetchLearningRosterForClassSql,[target.classId])).rows.filter(s=>refs.has(s.student_ref));
     if(roster.length!==refs.size)throw fail('DRAFT_ROSTER_CHANGED','Danh sách học viên cần được đối chiếu lại.');
+    const clock=(await database.query("SELECT clock_timestamp() AS stamp")).rows[0].stamp;
+    const today=new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Ho_Chi_Minh"}).format(clock);
+    const past=target.portalTarget?.startsAt?.slice(0,10)<today;
+    let window;
+    if(past||target.makeupReason){
+      if(!past||!target.makeupReason||process.env.LEARNING_DELIVERY_MAKEUP!=="1"||!confirmed?.verifySession)
+        throw fail("MAKEUP_NOT_ALLOWED","Hãy chọn Giao bù buổi trước và ghi lý do cho buổi đủ điều kiện.");
+      window=makeupWindow(target.portalTarget.startsAt,clock.getTime());
+      if(!window)throw fail("MAKEUP_EXPIRED","Đã hết 72 giờ giao bù tính từ khi buổi học bắt đầu.");
+      try{confirmed.verifySession(target.portalTarget.id,roster.map(row=>String(row.student_id)));}
+      catch{throw fail("MAKEUP_ROSTER_UNVERIFIED","Chưa xác minh đủ người nhận của buổi gốc. Hãy đối chiếu trên Portal.");}
+    }
     await prepareVersion?.(storage);
-    const assignment=(await database.query(insertLearningAssignmentSql,[definition.formVersionId,definition.courseCode||null,
-      target.classId,classInfo.class_name,storage,definition.title,null,null,reviewer.email])).rows[0];
+    const assignment=(await database.query(window?insertMakeupSql:insertLearningAssignmentSql,[definition.formVersionId,definition.courseCode||null,
+      target.classId,classInfo.class_name,storage,definition.title,window?.opensAt??null,window?.closesAt??null,reviewer.email,...(window?[target.makeupReason]:[])])).rows[0];
     if(target.portalTarget)await database.query(`INSERT INTO learning.form_assignment_portal_target
       (assignment_id,portal_session_id,starts_at,attendance_fingerprint) VALUES($1::uuid,$2::bigint,$3,$4)`,
       [assignment.assignment_id,target.portalTarget.id,target.portalTarget.startsAt,attendanceFingerprint]);
@@ -452,3 +465,9 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
     }
   };
 }
+
+const insertMakeupSql=`INSERT INTO learning.form_assignment (
+  form_version_id,course_code,erp_course_class_id,class_name_snapshot,session_number,title,status,
+  opens_at,closes_at,created_by_email,makeup_reason)
+  VALUES ($1::uuid,$2,$3::bigint,$4,$5,$6,'published',$7::timestamptz,$8::timestamptz,$9,$10)
+  RETURNING id::text AS assignment_id,public_token::text AS public_token`;

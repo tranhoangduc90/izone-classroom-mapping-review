@@ -50,6 +50,7 @@ export function createLearningAssignmentManagement({pool}) {
         if(!['published','closed'].includes(row.status))throw fail('ASSIGNMENT_WITHDRAWN','Phiếu đã thu hồi; chỉ xem lại lịch sử.');
         const before=snapshot(row);
         if(action==='extend'){
+          if(row.makeup_reason)throw fail("MAKEUP_FIXED_WINDOW","Phiếu giao bù nhận bài trong 24 giờ kể từ lúc giao.");
           if(typeof closesAt!=='string'||!/(?:Z|[+-]\d{2}:\d{2})$/u.test(closesAt)||!Number.isFinite(Date.parse(closesAt)))
             throw fail('EXTENSION_TIME_INVALID','Thời điểm gia hạn chưa hợp lệ.',400);
           const limit=Date.parse(closesAt),now=Date.parse(row.server_now),window=submissionWindowFromRow({...row,complete_students:0});
