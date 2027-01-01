@@ -97,3 +97,9 @@ test('Only zero cells in an exactly matched session can proceed to ERP verificat
   assert.throws(()=>check([{...cell,student_id:124}]),bad);
   assert.throws(()=>check([null]),bad);
 });
+test('Original session accepts short and long numeric ids without coercion',()=>{
+ for(const id of ['1','123456789012345678']){
+  assert.equal(verifiedSessionMembers({meta:{class_sessions:[{id,course_class_id:5,status:0,session_start_datetime:startsAt}]},
+   data:[{class_session_id:id,student_id:4}]},'5',id,['4'],startsAt),true);
+ }
+});

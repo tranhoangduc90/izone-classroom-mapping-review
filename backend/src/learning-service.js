@@ -1,3 +1,4 @@
+import {deliveryStage} from './learning-delivery-stage.js';
 import {makeupWindow} from "./learning-delivery-readiness.js";
 import {deliveryRosterSource,rosterProblem} from './learning-delivery-roster.js';
 import {lockPortalRosterClass} from './learning-portal-roster-provision.js';
@@ -1591,7 +1592,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
             .then(raw=>assignmentPortalSchedule(classId,raw,{portalFirst})).catch(()=>null)
         ]);
         const today=vietnamDate.format(new Date());
-        const makeupAllowed=Boolean(sources&&process.env.LEARNING_DELIVERY_MAKEUP==="1");
+        const makeupAllowed=Boolean(sources&&deliveryStage().makeup);
         const sessions=schedule?portalAssignmentTargets(schedule)
           .filter(row=>(row.date>=today||makeupAllowed&&makeupWindow(row.startsAt,Date.now()))&&!isPortalAssignmentOccupied(booked.rows,row,portalFirst))
           .map(row=>({sessionNumber:row.erpSessionNumber,date:row.date,...(row.date<today?{makeup:true}:{}),kind:'lesson',status:'available',

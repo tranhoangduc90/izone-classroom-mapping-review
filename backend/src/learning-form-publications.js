@@ -1,3 +1,4 @@
+import {deliveryStage} from './learning-delivery-stage.js';
 import {verifyMakeupRecipients} from './learning-makeup-proof.js';
 import {makeupWindow} from "./learning-delivery-readiness.js";
 import {aiReview} from './learning-ai-review.js';
@@ -190,7 +191,7 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
     const past=target.portalTarget?.startsAt?.slice(0,10)<today;
     let window,makeupEvidence;
     if(past||target.makeupReason){
-      if(!past||!target.makeupReason||process.env.LEARNING_DELIVERY_MAKEUP!=="1"||!confirmed?.verifySession)
+      if(!past||!target.makeupReason||!deliveryStage().makeup||!confirmed?.verifySession)
         throw fail("MAKEUP_NOT_ALLOWED","Hãy chọn Giao bù buổi trước và ghi lý do cho buổi đủ điều kiện.");
       window=makeupWindow(target.portalTarget.startsAt,clock.getTime());
       if(!window)throw fail("MAKEUP_EXPIRED","Đã hết 72 giờ giao bù tính từ khi buổi học bắt đầu.");

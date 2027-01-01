@@ -25,3 +25,14 @@ test('scope is exact and optional',()=>{
   assert.equal(deliveryRosterSource('a123','5','all'),undefined);
   assert.equal(deliveryRosterSource('123a','5','all'),undefined);
 });
+
+import {deliveryStage} from '../src/learning-delivery-stage.js';
+test('Operator stages isolate watch, pilot, both courses and makeup',()=>{
+ const stage=value=>deliveryStage({LEARNING_DELIVERY_STAGE_FILE:'demo'},()=>value);
+ for(const value of ['','off','pilot:0','pilot:1a','observe:all','pilot:1234567890123456789',null])
+   assert.deepEqual(stage(value),{});
+ assert.deepEqual(stage('observe:1417'),{watch:'1417',live:undefined,makeup:false});
+ assert.deepEqual(stage('pilot:1417'),{watch:'1417',live:'1417',makeup:false});
+ assert.deepEqual(stage('all'),{watch:'all',live:'all',makeup:false});
+ assert.deepEqual(stage('makeup\n'),{watch:'all',live:'all',makeup:true});
+});

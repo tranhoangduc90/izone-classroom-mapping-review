@@ -1,3 +1,4 @@
+import {deliveryStage} from './learning-delivery-stage.js';
 import {createDeliveryWatch,backgroundSchedules} from './learning-delivery-watch.js';
 import {deliveryRosterSource} from './learning-delivery-roster.js';
 import {assignmentPortalSchedule,occupiedPortalTargetsSql,isPortalAssignmentOccupied} from './learning-portal-assignment-schedule.js';
@@ -14,7 +15,7 @@ const readinessSql=`SELECT EXISTS(
     WHERE erp_course_class_id=$1::bigint AND state='verified') AS sync_at`;
 
 export function startDeliveryMonitor({pool,classPolicy,portalAssignmentReader,classRoster,logger}){
-  const scope=process.env.LEARNING_DELIVERY_WATCH;
+  const scope=deliveryStage().watch;
   if(!scope||scope==='off'||!classPolicy?.deliveryDirectory||!portalAssignmentReader||!classRoster)return;
   const schedules=backgroundSchedules(async id=>{
       const raw=await portalAssignmentReader(id,{background:true,allowEmpty:true});
@@ -23,7 +24,11 @@ export function startDeliveryMonitor({pool,classPolicy,portalAssignmentReader,cl
       return schedule;
   });
   const watch=createDeliveryWatch({
-    list:async()=> (await classPolicy.deliveryDirectory()).filter(c=>deliveryRosterSource(c.class_id,c.course_id,scope)),
+    list:async()=>{
+      const current=deliveryStage().watch;
+      if(!current||current==='off')return [];
+      return (await classPolicy.deliveryDirectory()).filter(c=>deliveryRosterSource(c.class_id,c.course_id,current));
+    },
     inspect:async({class_id:id})=>{
       const schedule=await schedules(id);
       const {rows:[state]}=await pool.query(readinessSql,[id]);

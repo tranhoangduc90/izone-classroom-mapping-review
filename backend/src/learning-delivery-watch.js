@@ -2,7 +2,7 @@ import {deliveryReadiness,portalStart,retryIntervals} from './learning-delivery-
 
 // One background consumer. No calls to publish, auto-enrol, attendance or outbox.
 export function createDeliveryWatch({list,inspect,verify,emit,clock=Date.now}){
-  const states=new Map();
+  const states=new Map(),known=new Map();
   let running=false,closed=false;
   function report(key,info,status,detail={}){
     const old=states.get(key)||{};
@@ -18,12 +18,24 @@ export function createDeliveryWatch({list,inspect,verify,emit,clock=Date.now}){
         attempt:attempts,nextCheckAt:Number.isFinite(next)?new Date(next).toISOString():null});
     }
   }
+  // Prior schedules are for warnings only. They never authorize assignments or mark a class ready.
+  function unavailable(id){
+    for(const info of known.get(id)||[]){
+      const key=id+':'+info.sessionId, old=states.get(key);
+      const left=portalStart(info.startsAt)-clock();
+      if(left>=0&&left<=30*60000&&old?.status!=='assigned'&&
+          !(old?.status==='blocked'&&old.stage==='final'))
+        report(key,{...info,stage:'final'},'blocked',{code:'CLASS_OR_SCHEDULE_UNAVAILABLE'});
+    }
+  }
   async function run(){
     if(closed||running)return;
     running=true;
     try{
       const classes=await list();
       if(!classes.length)throw Error('EMPTY_DIRECTORY');
+      const active=new Set(classes.map(c=>c.class_id));
+      for(const id of known.keys())if(!active.has(id))known.delete(id);
       if(states.get('directory')?.status==='blocked')report('directory',{},'ready');
       for(const entry of classes){
         if(closed)return;
@@ -32,13 +44,15 @@ export function createDeliveryWatch({list,inspect,verify,emit,clock=Date.now}){
         let view;
         try{
           const prior=states.get(classId);
-          if(prior?.status==='blocked'&&clock()<Math.min(prior.next,prior.at+30*60000))continue;
+          if(prior?.status==='blocked'&&clock()<Math.min(prior.next,prior.at+30*60000)){unavailable(classId);continue;}
           view=await inspect(entry);
           if(states.get(classId)?.status==='blocked')report(classId,base,'ready');
         }catch{
+          unavailable(classId);
           report(classId,base,'blocked',{code:'CLASS_OR_SCHEDULE_UNAVAILABLE'});
           continue;
         }
+        known.set(classId,[]);
         for(const slot of view.sessions){
           if(closed)return;
           const now=clock(),start=portalStart(slot.startsAt);
@@ -48,11 +62,13 @@ export function createDeliveryWatch({list,inspect,verify,emit,clock=Date.now}){
           const key=classId+':'+slot.erpSessionId,previous=states.get(key);
           const info={...base,sessionId:slot.erpSessionId,sessionNumber:slot.erpSessionNumber,
             startsAt:slot.startsAt,stage:plan.stage,reason:plan.reason,sourceCheckedAt:view.checkedAt,liveCheckedAt:view.liveAt};
+          known.get(classId).push(info);
           const changed=previous?.startsAt!==slot.startsAt||previous?.stage!==plan.stage||
             (previous?.status==='assigned'&&!slot.booked);
           if(slot.booked){if(previous?.status!=='assigned')report(key,info,'assigned');continue;}
           if(!plan.check&&!previous)continue;
-          if(!changed&&now<previous.next&&!(previous.status==='blocked'&&Date.parse(view.liveAt||view.checkedAt)>previous.at))continue;
+          if(!changed&&now<previous.next&&!(previous.status==='blocked'&&
+            (Date.parse(view.liveAt||view.checkedAt)>previous.at||now-previous.at>=5*60000&&plan.stage==='final')))continue;
           try{
             if(!slot.proposalEligible)throw Object.assign(Error(),{code:'SCHEDULE_REVIEW'});
             if(!view.authorized)throw Object.assign(Error(),{code:'TEACHER_ACCESS_UNVERIFIED'});
@@ -66,7 +82,9 @@ export function createDeliveryWatch({list,inspect,verify,emit,clock=Date.now}){
         }
       }
       for(const [key,state] of states)if(clock()-state.at>48*3600000)states.delete(key);
-    }catch{report('directory',{},'blocked',{code:'DIRECTORY_UNAVAILABLE'});}
+    }catch{
+      for(const id of known.keys())unavailable(id);
+      report('directory',{},'blocked',{code:'DIRECTORY_UNAVAILABLE'});}
     finally{running=false;}
   }
   return {run,close(){closed=true;}};

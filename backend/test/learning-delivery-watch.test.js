@@ -97,3 +97,20 @@ test('Do not accept invalid schedule times or stale background schedules',async(
  await r('1');now+=899999;await r('1');assert.equal(calls,2);
  now++;await r('1');assert.equal(calls,3);
 });
+test('Lost Portal schedule or directory at T30 alerts on the known slot only, recovery reads live again',async()=>{
+ for(const cause of ['list','inspect']){
+  let now=start-6*3600000,down=false,calls=0;
+  const events=[];
+  const watch=createDeliveryWatch({clock:()=>now,emit:e=>events.push(e),
+    list:async()=>{if(down&&cause==='list')throw Error();return [{class_id:'5',class_name:'TEST'}];},
+    inspect:async()=>{if(down)throw Error();return {authorized:true,sessions:[{erpSessionId:'12',erpSessionNumber:6,proposalEligible:true,startsAt:'2026-12-31 19:00:00'}]};},
+    verify:async()=>++calls});
+  await watch.run();assert.equal(events[0].count,1);
+  down=true;now=start-1800001;await watch.run();assert.equal(events.filter(e=>e.sessionId).length,1);
+  now++;await watch.run();await watch.run();
+  const slots=events.filter(e=>e.sessionId);
+  assert.equal(slots.length,2);assert.equal(slots[1].stage,'final');assert.equal(slots[1].code,'CLASS_OR_SCHEDULE_UNAVAILABLE');
+  assert.equal(calls,1);
+  down=false;now+=300000;await watch.run();assert.equal(events.at(-1).status,'recovered');assert.equal(calls,2);
+ }
+});
