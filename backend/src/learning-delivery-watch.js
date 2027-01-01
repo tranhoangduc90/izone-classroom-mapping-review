@@ -31,6 +31,8 @@ export function createDeliveryWatch({list,inspect,verify,emit,clock=Date.now}){
         const base={classId,className};
         let view;
         try{
+          const prior=states.get(classId);
+          if(prior?.status==='blocked'&&clock()<Math.min(prior.next,prior.at+30*60000))continue;
           view=await inspect(entry);
           if(states.get(classId)?.status==='blocked')report(classId,base,'ready');
         }catch{
@@ -45,11 +47,12 @@ export function createDeliveryWatch({list,inspect,verify,emit,clock=Date.now}){
           if(!plan)continue;
           const key=classId+':'+slot.erpSessionId,previous=states.get(key);
           const info={...base,sessionId:slot.erpSessionId,sessionNumber:slot.erpSessionNumber,
-            startsAt:slot.startsAt,stage:plan.stage,reason:plan.reason};
-          const changed=previous?.startsAt!==slot.startsAt||previous?.stage!==plan.stage;
+            startsAt:slot.startsAt,stage:plan.stage,reason:plan.reason,sourceCheckedAt:view.checkedAt,liveCheckedAt:view.liveAt};
+          const changed=previous?.startsAt!==slot.startsAt||previous?.stage!==plan.stage||
+            (previous?.status==='assigned'&&!slot.booked);
           if(slot.booked){if(previous?.status!=='assigned')report(key,info,'assigned');continue;}
           if(!plan.check&&!previous)continue;
-          if(!changed&&now<previous.next&&!(previous.status==='blocked'&&view.checkedAt&&Date.parse(view.checkedAt)>previous.at))continue;
+          if(!changed&&now<previous.next&&!(previous.status==='blocked'&&Date.parse(view.liveAt||view.checkedAt)>previous.at))continue;
           try{
             if(!slot.proposalEligible)throw Object.assign(Error(),{code:'SCHEDULE_REVIEW'});
             if(!view.authorized)throw Object.assign(Error(),{code:'TEACHER_ACCESS_UNVERIFIED'});
@@ -67,4 +70,28 @@ export function createDeliveryWatch({list,inspect,verify,emit,clock=Date.now}){
     finally{running=false;}
   }
   return {run,close(){closed=true;}};
+}
+
+// Cache only background schedule reads. Discard the cache at each checkpoint.
+export function backgroundSchedules(read,clock=Date.now){
+  const cache=new Map();
+  return async id=>{
+    const now=clock(),hit=cache.get(id);
+    if(hit&&now<hit.until)return hit.value;
+    cache.delete(id);
+    const value=await read(id);
+    let until=now+15*60000;
+    for(const slot of value.sessions){
+      const start=portalStart(slot.startsAt);
+      if(!Number.isFinite(start))throw Error('SCHEDULE_UNAVAILABLE');
+      if(start>=now&&start-now<=6*3600000)until=Math.min(until,now+5*60000);
+      for(const minutes of [1440,360,120,30]){
+        const boundary=start-minutes*60000;
+        if(boundary>now)until=Math.min(until,boundary);
+      }
+    }
+    for(const [key,item] of cache)if(item.until<=now)cache.delete(key);
+    cache.set(id,{value,until});
+    return value;
+  };
 }

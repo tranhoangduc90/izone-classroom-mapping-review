@@ -24,3 +24,19 @@ test('IC2419 and a second class recover independently, two reads do not publish'
   now=start-1800000;await watch.run();assert.equal(events.at(-1).stage,'final');
   watch.close();const done=calls;await watch.run();assert.equal(calls,done);
 });
+
+import {backgroundSchedules} from '../src/learning-delivery-watch.js';
+test('Background schedule reads expire at checkpoints, isolate failures and retry without stale fallback',async()=>{
+  let now=start-360*60000-1,count=0;
+  const read=backgroundSchedules(async id=>{
+    count++;
+    if(id==='2')throw Error('DOWN');
+    return {sessions:[{startsAt:'2026-12-31 19:00:00'}]};
+  },()=>now);
+  await read('1');await read('1');assert.equal(count,1);
+  now++;await read('1');assert.equal(count,2);
+  await assert.rejects(()=>read('2'),/DOWN/);
+  await assert.rejects(()=>read('2'),/DOWN/);
+  now+=5*60000-1;await read('1');assert.equal(count,4);
+  now++;await read('1');assert.equal(count,5);
+});
