@@ -14,7 +14,7 @@ const access=buildLearningClassAccessPredicate({reviewerEmailSql:'$2',classIdSql
 
 export function createLearningAssignmentRoster({pool,portalRoster,portalSchedule,enabled=()=>false,logger=null,validateSource=null}){
   async function authorized(database,assignmentId,reviewer,lock=false){
-    const {rows:[row]}=await database.query(`SELECT a.id::text,a.erp_course_class_id::text AS class_id,a.session_number,
+    const {rows:[row]}=await database.query(`SELECT (to_jsonb(a)->>'makeup_reason') IS NOT NULL AS is_makeup,a.id::text,a.erp_course_class_id::text AS class_id,a.session_number,
       a.form_version_id::text,a.status,a.title,t.portal_session_id::text AS portal_id,
       b.target_session_id::text AS binding_id,b.review_required
       FROM learning.form_assignment a
@@ -44,6 +44,7 @@ export function createLearningAssignmentRoster({pool,portalRoster,portalSchedule
   }
 
   async function prepare(database,row,{snapshot,session},automatic=false){
+    if(row.is_makeup)throw fail("MAKEUP_ROSTER_FIXED","Chỉ học viên đã xác minh tại buổi gốc được nhận phiếu giao bù.");
     const window=await readSubmissionWindow(database,row.id);
     if(row.status!=='published'||!window.serverNow||
       window.effectiveClosesAt&&Date.parse(window.serverNow)>=Date.parse(window.effectiveClosesAt)||

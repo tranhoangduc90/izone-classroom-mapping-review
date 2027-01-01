@@ -1,3 +1,6 @@
+import {deliveryStage} from './learning-delivery-stage.js';
+import {makeupWindow} from "./learning-delivery-readiness.js";
+import {deliveryRosterSource,rosterProblem} from './learning-delivery-roster.js';
 import {lockPortalRosterClass} from './learning-portal-roster-provision.js';
 import crypto from 'node:crypto';
 import {effectiveItemKind} from './learning-item-kinds.js';
@@ -948,7 +951,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         const submissionWindow = await measureJourney(timing,'windowMs',()=>requireSubmissionWindow(client, context.assignment_id,timing));
         const submittedAt = submissionWindow.serverNow;
         if (!['DEMO-56', 'DEMO-67'].includes(context.course_code)) {
-          await measureJourney(timing,'scheduleGuardMs',()=>guardAssignmentSchedule(client, context.assignment_id, true));
+          await measureJourney(timing,'scheduleGuardMs',()=>guardAssignmentSchedule(client, context.assignment_id, !context.is_makeup));
         }
         const inserted = await measureJourney(timing,'writeMs',()=>client.query(insertLearningCheckpointSubmissionSql, [
           checkpointSubmissionId, context.attempt_id, context.assignment_id, context.form_version_id,
@@ -957,7 +960,7 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
           `checkpoint:${checkpointSubmissionId}:v1`, idempotencyKey, submittedAt
         ]));
         const row = assertSingleRow(inserted, 'CHECKPOINT_NOT_SAVED', 'Không lưu được phần vừa hoàn thành.', 500);
-        const attendance = await measureJourney(timing,'attendanceMs',()=>recordCheckpointAttendance(client, context, row.checkpoint_submission_id, submittedAt));
+        const attendance = context.is_makeup ? {status:null,portalSyncQueued:false,makeup:true} : await measureJourney(timing,'attendanceMs',()=>recordCheckpointAttendance(client, context, row.checkpoint_submission_id, submittedAt));
         if(timing&&logger?.info){
           // The trigger owns this assignment revision until COMMIT. Never pair a later write with this receipt.
           timing.boardTrace=sha256(String(context.assignment_id)).slice(0,16);
@@ -1031,13 +1034,13 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
         const quizResult = gradeLearningSubmission({ definition, gradingKey, responses });
         const admission = await measureJourney(timing,'windowMs',()=>requireSubmissionWindow(client, context.assignment_id,timing));
         if (context.course_code !== 'DEMO-56' && context.course_code !== 'DEMO-67')
-          await measureJourney(timing,'scheduleGuardMs',()=>guardAssignmentSchedule(client, context.assignment_id, true));
+          await measureJourney(timing,'scheduleGuardMs',()=>guardAssignmentSchedule(client, context.assignment_id, !context.is_makeup));
         const receivedAt = admission.serverNow;
         // Nộp cuối giữ quyết định đã có từ checkpoint/giảng viên, kể cả phiếu còn câu trống.
         const priorAttendance = context.attendance_status
           ? { status: context.attendance_status, decided_by_email: context.attendance_decided_by_email } : null;
-        const attendanceChanged = !priorAttendance || (priorAttendance.status === 'pending_teacher' && !priorAttendance.decided_by_email);
-        const attendanceStatus = attendanceChanged ? 'self_confirmed' : priorAttendance.status;
+        const attendanceChanged = !context.is_makeup && (!priorAttendance || (priorAttendance.status === "pending_teacher" && !priorAttendance.decided_by_email));
+        const attendanceStatus = context.is_makeup ? "makeup_exempt" : attendanceChanged ? 'self_confirmed' : priorAttendance.status;
         const receipt = buildSubmissionReceipt({ submissionId, receivedAt, completeness, quizResult, attendanceStatus });
         const evidence = buildEvidenceEnvelope({
           evidenceId: crypto.randomUUID(),
@@ -1571,32 +1574,38 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       }).catch(legacyPublishConflict);
     },
 
-    async getTeacherAssignmentSessions({ classId, source, reviewer, assertAssignable }) {
+    async getTeacherAssignmentSessions({ classId, source, reviewer, assertAssignable, refresh }) {
       const target = await authorizeJourneyTarget(pool, { classId, reviewer });
-      if(assertAssignable)await assertAssignable(target.class_id);
-      const rosterUnavailable=await refreshClassRoster?.(classId).then(()=>false,()=>true);
+      const sources=deliveryRosterSource(classId,await assertAssignable?.(target.class_id));
+      let rosterUnavailable=false,problem;
+      try{await refreshClassRoster?.(classId,{fresh:refresh==="1",deliveryLive:Boolean(sources)});}
+      catch(error){
+        rosterUnavailable=true;problem=rosterProblem(error.code||error.message);
+        logger?.warn?.(JSON.stringify({type:"progress_log_operation",operation:"assignment_roster_check",classId,status:problem,serverOccurredAt:new Date().toISOString()}));
+      }
       const portalFirst=await portalFirstForClass(classId);
       if(source==='portal'||portalFirst){
         const [roster,booked,schedule]=await Promise.all([
-          readCourseCurrentRoster(pool,classId),
+          readCourseCurrentRoster(pool,classId,sources),
           pool.query(occupiedPortalTargetsSql,[classId]),
-          portalAssignmentReader?.(classId,{allowEmpty:true,displayOnly:true,allowStale:true})
+          portalAssignmentReader?.(classId,{allowEmpty:true,displayOnly:true,allowStale:true,fresh:refresh==="1"})
             .then(raw=>assignmentPortalSchedule(classId,raw,{portalFirst})).catch(()=>null)
         ]);
         const today=vietnamDate.format(new Date());
+        const makeupAllowed=Boolean(sources&&deliveryStage().makeup);
         const sessions=schedule?portalAssignmentTargets(schedule)
-          .filter(row=>row.date>=today&&!isPortalAssignmentOccupied(booked.rows,row,portalFirst))
-          .map(row=>({sessionNumber:row.erpSessionNumber,date:row.date,kind:'lesson',status:'available',
+          .filter(row=>(row.date>=today||makeupAllowed&&makeupWindow(row.startsAt,Date.now()))&&!isPortalAssignmentOccupied(booked.rows,row,portalFirst))
+          .map(row=>({sessionNumber:row.erpSessionNumber,date:row.date,...(row.date<today?{makeup:true}:{}),kind:'lesson',status:'available',
             portalTarget:{id:row.erpSessionId,startsAt:row.startsAt}})):[];
         return {classId:target.class_id,rosterStatus:rosterUnavailable||!rosterIsVerified(roster)?'unverified':!roster.rowCount?'empty':'verified',
           ...(roster.intraday?{rosterRevision:roster.rosterRevision,rosterCheckedAt:roster.rosterCheckedAt,rosterCount:roster.rowCount}:{}),
-          ...(roster.portalSource?{rosterSourceStatus:rosterUnavailable?'stale':roster.portalSource}:{}),scheduleStatus:!schedule||schedule.scheduleStale?'unavailable':schedule.ambiguous?'needs_review':schedule.sessions.length?'ready':'empty',
+          ...(roster.portalSource?{rosterSourceStatus:rosterUnavailable?problem:roster.portalSource}:{}),scheduleStatus:!schedule||schedule.scheduleStale?'unavailable':schedule.ambiguous?'needs_review':schedule.sessions.length?'ready':'empty',
           scheduleVersion:schedule?.fingerprint,scheduleCheckedAt:schedule?.scheduleCheckedAt,
           scheduleRefreshInMs:schedule?.scheduleRefreshInMs,scheduleStale:schedule?.scheduleStale===true,sessions,proposals:[]};
       }
       const [planResult, roster, baselineResult] = await Promise.all([
         pool.query(fetchLearningJourneyPlanSql, [classId]),
-        readCourseCurrentRoster(pool,classId),
+        readCourseCurrentRoster(pool,classId,sources),
         pool.query('SELECT erp_snapshot FROM learning.journey_plan_change WHERE class_id=$1::bigint ORDER BY id DESC LIMIT 1', [classId])
       ]);
       const plan = planResult.rows[0];

@@ -55,9 +55,9 @@ function publicRosterRows(members,refs){
 }
 
 export function createIntradayClassRoster({pool,portalRoster,logger=null}){
-  return async (classId,{fresh=false,observed=null}={})=>{
+  return async (classId,{fresh=false,observed=null,background=false}={})=>{
     let snapshot;
-    try{snapshot=observed||await portalRoster(classId,{fresh});}
+    try{snapshot=observed||await portalRoster(classId,{fresh,background});}
     catch{throw fail('ROSTER_SOURCE_UNAVAILABLE','Chưa xác minh được danh sách trên Portal. Hãy thử lại.',503);}
     const {revision,checkedAt,startedAt,members,registeredIds}=snapshot;
     const result=await withTransaction(pool,async db=>{
@@ -86,6 +86,6 @@ export function createIntradayClassRoster({pool,portalRoster,logger=null}){
     if(result.written)try{logger?.info?.(JSON.stringify({type:'progress_log_operation',
       operation:'class_roster_verified',classId,sourceRevision:revision,eligible:members.length,
       sourceCheckedAt:checkedAt,serverOccurredAt:new Date().toISOString()}));}catch{}
-    return result.source;
+    return {...result.source,verifySession:snapshot.verifySession};
   };
 }

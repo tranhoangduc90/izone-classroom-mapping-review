@@ -262,6 +262,7 @@ export const fetchLearningAttemptContextSql = `SELECT
   attempt.draft_hash,
   attempt.draft_revision,
   assignment.organization_key,
+  (to_jsonb(assignment)->>'makeup_reason') IS NOT NULL AS is_makeup,
   assignment.course_code,
   assignment.erp_course_class_id::text AS class_id,
   assignment.class_name_snapshot AS class_name,
@@ -562,6 +563,7 @@ saved_attendance AS (
   )
   SELECT $3::uuid, $5::uuid, $18, saved_submission.id, $19, now(), now()
   FROM saved_submission
+  WHERE $18 IS DISTINCT FROM 'makeup_exempt'
   ON CONFLICT (assignment_id, student_ref) DO UPDATE SET
     status = EXCLUDED.status,
     source_submission_id = EXCLUDED.source_submission_id,
@@ -1689,6 +1691,7 @@ export const overrideLearningAttendanceSql = `WITH target AS (
     ON roster.assignment_id = assignment.id
     AND roster.student_ref = $2::uuid
   WHERE assignment.id = $1::uuid
+    AND (to_jsonb(assignment)->>'makeup_reason') IS NULL
     AND NOT EXISTS (
       SELECT 1 FROM learning.attendance_event
       WHERE operation_key = $7

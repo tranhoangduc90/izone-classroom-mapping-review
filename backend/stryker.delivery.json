@@ -1,0 +1,1 @@
+{"testRunner":"command","commandRunner":{"command":"node --test backend/test/learning-delivery-roster.test.js backend/test/learning-delivery-readiness.test.js"},"mutate":["backend/src/learning-delivery-roster.js","backend/src/learning-delivery-readiness.js"],"coverageAnalysis":"off","concurrency":2,"reporters":["clear-text","json"]}
