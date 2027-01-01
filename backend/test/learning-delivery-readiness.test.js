@@ -1,0 +1,39 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {deliveryReadiness,makeupWindow,verifiedSessionMembers,portalStart} from '../src/learning-delivery-readiness.js';
+const startsAt='2026-12-31 19:00:00',start=Date.parse('2026-12-31T12:00:00Z'),hour=3600000;
+const checkedAt='2026-12-29T21:30:00Z';
+const inspect=(now,checked=checkedAt)=>deliveryReadiness({now,startsAt,checkedAt:checked});
+test('IC2419 predicts the 16:30 expiry at 13:00, before the 19:00 lesson',()=>{
+  assert.equal(portalStart(startsAt),start);
+  assert.equal(inspect(start-6*hour).reason,'expires_before_class');
+  for(const [hours,before,due] of [[6,null,'initial'],[2,'initial','recover'],[0.5,'recover','final']]){
+    const now=start-hours*hour;
+    assert.equal(inspect(now-1).stage,before);
+    assert.equal(inspect(now).stage,due);
+    assert.equal(inspect(now+1).stage,due);
+  }
+  assert.equal(inspect(start+1),null);
+  assert.equal(inspect(start,'2026-12-31T12:00:01Z').reason,'unverified');
+  assert.equal(inspect(start,'2026-12-31T12:00:00').reason,'unverified');
+  for(const [hours,before,after] of [[24,null,'aging'],[36,'expires_before_class','expired']]){
+    const now=start-hour,base=now-hours*hour;
+    for(const offset of [-1,0,1])assert.equal(inspect(now,new Date(base-offset).toISOString()).reason,offset>0?after:before);
+  }
+});
+test('24h from actual delivery even at the end of the 72h window',()=>{
+  assert.equal(makeupWindow(startsAt,start-1),null);
+  assert.equal(makeupWindow(startsAt,start).closesAt,'2027-01-01T12:00:00.000Z');
+  assert.equal(makeupWindow(startsAt,start+72*hour-1).closesAt,'2027-01-04T11:59:59.999Z');
+  for(const delta of [0,1])assert.equal(makeupWindow(startsAt,start+72*hour+delta),null);
+  assert.equal(makeupWindow('2026-02-30 19:00:00',start),null);
+});
+test('same size substitution, duplicate, cancelled, wrong class and missing rows all fail closed',()=>{
+  const data=[1,2].map(student_id=>({student_id,class_session_id:6,course_class_id:42}));
+  const session={course_class_id:42,class_session_id:6,status:1};
+  const check=(rows,ids=['1','2'],sessions=[session])=>verifiedSessionMembers({data:rows,meta:{class_sessions:sessions}},'42','6',ids);
+  assert.equal(check(data),true);
+  for(const args of [[data,['1','3']],[data,['1','1']],[[...data,data[0]]],[data.slice(1)],
+    [data,undefined,[{...session,status:4}]],[data,undefined,[session,session]],[[data[0],{...data[1],course_class_id:45}]]])
+    assert.throws(()=>check(...args),{code:'MAKEUP_ROSTER_UNVERIFIED'});
+});
