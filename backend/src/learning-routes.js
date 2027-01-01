@@ -1,3 +1,4 @@
+import {startDeliveryMonitor} from './learning-delivery-monitor.js';
 import {deliveryRosterSource} from './learning-delivery-roster.js';
 import {formExchange} from './learning-form-exchange.js';
 import { learningTestSlugPattern } from './learning-test-slugs.js';
@@ -349,11 +350,13 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
     pool,monitor:portalAssignmentReader,warmDirectory:classPolicy?.warmDirectory,logger
   }):null;
   router.closeWarmup=()=>{
+    deliveryMonitor?.close();
     upcoming?.close();portalAssignmentReader?.close();monitoredReader?.close();classPolicy?.close?.();
   };
   const intradayIds=readIntradayRosterClassIds();
   const intradayEnabled=classId=>Boolean(portalClassRosterReader&&intradayIds.has(String(classId)));
   const classRoster=portalClassRosterReader?createIntradayClassRoster({pool,portalRoster:portalClassRosterReader,logger}):null;
+  const deliveryMonitor=startDeliveryMonitor({pool,classPolicy,portalAssignmentReader,classRoster,logger});
   const rosterActivity=new Map();
   const refreshClassRoster=(classId,options={})=>{
     const id=String(classId);

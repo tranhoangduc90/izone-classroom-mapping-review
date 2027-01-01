@@ -170,6 +170,11 @@ export function createLearningClassPolicy({
     const entry=readPortalClass(classId)?await readClass(classId):(await load())?.get(String(classId));
     return isRunning(entry,localDate.format(now()))?entry.course_id:null;
   }
-  return {reviewer,courseClass,classRead,assignmentRead,options,deliveryCheck,sourceCourseId,runningCourseId,close,
+  async function deliveryDirectory(){
+    const current=await load({background:true});
+    if(!current)throw Error("DIRECTORY_UNAVAILABLE");
+    return [...current.values()].filter(c=>["4","5"].includes(c.course_id)&&isRunning(c,localDate.format(now())));
+  }
+  return {deliveryDirectory,reviewer,courseClass,classRead,assignmentRead,options,deliveryCheck,sourceCourseId,runningCourseId,close,
     ...(warming?{warmDirectory}:{})};
 }

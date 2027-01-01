@@ -1,0 +1,70 @@
+import {deliveryReadiness,portalStart,retryIntervals} from './learning-delivery-readiness.js';
+
+// One background consumer. No calls to publish, auto-enrol, attendance or outbox.
+export function createDeliveryWatch({list,inspect,verify,emit,clock=Date.now}){
+  const states=new Map();
+  let running=false,closed=false;
+  function report(key,info,status,detail={}){
+    const old=states.get(key)||{};
+    const signature=[status,detail.code,info.stage,info.startsAt].join('|');
+    const changed=old.signature!==signature;
+    const failure=status==='blocked';
+    const attempts=failure?(old.attempts||0)+1:0;
+    const delay=failure?retryIntervals[attempts-1]:null;
+    const next=delay?clock()+delay:Infinity;
+    states.set(key,{signature,stage:info.stage,startsAt:info.startsAt,status,attempts,next,at:clock()});
+    if(changed||failure&&attempts<=4){
+      emit({...info,...detail,status:!failure&&old.status==='blocked'?'recovered':status,
+        attempt:attempts,nextCheckAt:Number.isFinite(next)?new Date(next).toISOString():null});
+    }
+  }
+  async function run(){
+    if(closed||running)return;
+    running=true;
+    try{
+      const classes=await list();
+      if(!classes.length)throw Error('EMPTY_DIRECTORY');
+      if(states.get('directory')?.status==='blocked')report('directory',{},'ready');
+      for(const entry of classes){
+        if(closed)return;
+        const {class_id:classId,class_name:className}=entry;
+        const base={classId,className};
+        let view;
+        try{
+          view=await inspect(entry);
+          if(states.get(classId)?.status==='blocked')report(classId,base,'ready');
+        }catch{
+          report(classId,base,'blocked',{code:'CLASS_OR_SCHEDULE_UNAVAILABLE'});
+          continue;
+        }
+        for(const slot of view.sessions){
+          if(closed)return;
+          const now=clock(),start=portalStart(slot.startsAt);
+          if(start-now>24*3600000)continue;
+          const plan=deliveryReadiness({now,startsAt:slot.startsAt,checkedAt:view.checkedAt});
+          if(!plan)continue;
+          const key=classId+':'+slot.erpSessionId,previous=states.get(key);
+          const info={...base,sessionId:slot.erpSessionId,sessionNumber:slot.erpSessionNumber,
+            startsAt:slot.startsAt,stage:plan.stage,reason:plan.reason};
+          const changed=previous?.startsAt!==slot.startsAt||previous?.stage!==plan.stage;
+          if(slot.booked){if(previous?.status!=='assigned')report(key,info,'assigned');continue;}
+          if(!plan.check&&!previous)continue;
+          if(!changed&&now<previous.next&&!(previous.status==='blocked'&&view.checkedAt&&Date.parse(view.checkedAt)>previous.at))continue;
+          try{
+            if(!slot.proposalEligible)throw Object.assign(Error(),{code:'SCHEDULE_REVIEW'});
+            if(!view.authorized)throw Object.assign(Error(),{code:'TEACHER_ACCESS_UNVERIFIED'});
+            const count=await verify(classId);
+            if(!Number.isSafeInteger(count)||count<1)throw Object.assign(Error(),{code:'EMPTY_ROSTER'});
+            report(key,info,'ready',{count});
+          }catch(error){
+            const code=/^[A-Z_]{3,64}$/.test(error.code)?error.code:'ROSTER_UNAVAILABLE';
+            report(key,info,'blocked',{code});
+          }
+        }
+      }
+      for(const [key,state] of states)if(clock()-state.at>48*3600000)states.delete(key);
+    }catch{report('directory',{},'blocked',{code:'DIRECTORY_UNAVAILABLE'});}
+    finally{running=false;}
+  }
+  return {run,close(){closed=true;}};
+}
