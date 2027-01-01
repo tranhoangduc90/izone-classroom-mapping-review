@@ -19,3 +19,9 @@ test('distinguish missing registration, identity, changed list and outage',()=>{
   assert.deepEqual(['ROSTER_SOURCE_INCOMPLETE','ROSTER_READ_SUPERSEDED','PROGRESS_ROSTER_IDENTITY_CONFLICT','ROSTER_SOURCE_UNAVAILABLE','other'].map(rosterProblem),
     ['incomplete','source_changed','identity_conflict','unavailable','verification_failed']);
 });
+test('scope is exact and optional',()=>{
+  assert.equal(deliveryRosterSource(123,5,'28, 123 ').get('123'),'intraday');
+  assert.equal(deliveryRosterSource('123','5',null),undefined);
+  assert.equal(deliveryRosterSource('a123','5','all'),undefined);
+  assert.equal(deliveryRosterSource('123a','5','all'),undefined);
+});

@@ -37,3 +37,34 @@ test('same size substitution, duplicate, cancelled, wrong class and missing rows
     [data,undefined,[{...session,status:4}]],[data,undefined,[session,session]],[[data[0],{...data[1],course_class_id:45}]]])
     assert.throws(()=>check(...args),{code:'MAKEUP_ROSTER_UNVERIFIED'});
 });
+
+import {retryIntervals} from '../src/learning-delivery-readiness.js';
+test('strict local schedules and absolute instants',()=>{
+  assert.deepEqual(retryIntervals,[300000,900000,1800000]);
+  for(const bad of [' '+startsAt,startsAt+' ','2026-02-29 19:00:00','2026-02-28 25:00:00',null])
+    assert.ok(Number.isNaN(portalStart(bad)));
+  const now=start-8*hour;
+  assert.equal(inspect(now,new Date(now).toISOString()).reason,null);
+  assert.equal(inspect(now,new Date(now).toISOString()).check,false);
+  assert.equal(inspect(now,'2026-12-31T11:00:00+07:00').reason,null);
+  assert.equal(inspect(now,'2026-12-31T04:00:00Z ').reason,'unverified');
+  assert.equal(inspect(start,'2026-12-31T12:00:00Z').check,true);
+  assert.equal(inspect(now).check,true);
+  assert.equal(inspect(now,new Date(start-36*hour).toISOString()).expiresBeforeClass,true);
+});
+test('every scope and session must agree and be uniquely identified',()=>{
+  const cell={class_session_id:'65',student_id:123,course_class_id:'45'};
+  const s={id:65,course_class_id:45,status:'1'};
+  const base={course_class_id:45,meta:{course_class_id:45,class_sessions:[s]},data:[cell]};
+  const check=(p,ids=['123'])=>verifiedSessionMembers(p,'45','65',ids);
+  const error={code:'MAKEUP_ROSTER_UNVERIFIED',message:'MAKEUP_ROSTER_UNVERIFIED'};
+  assert.equal(check(base),true);
+  assert.equal(check({...base,data:[{...cell,class_session_id:55},cell]}),true);
+  assert.throws(()=>check(base,[]),error);
+  for(const payload of [null,{}, {data:[cell]}, {...base,data:{}}, {...base,meta:{}},
+    {...base,course_class_id:3},{...base,meta:{...base.meta,course_class_id:7}},
+    {...base,meta:{class_sessions:[{...s,id:22}]}},{...base,meta:{class_sessions:[{...s,course_class_id:12}]}},
+    {...base,meta:{class_sessions:[{...s,status:''}]}},{...base,data:[{...cell,class_session_id:99}]},
+    ...['a1','1a','000','1234567890123456789'].map(student_id=>({...base,data:[cell,{...cell,student_id}]}))])
+    assert.throws(()=>check(payload),error);
+});
