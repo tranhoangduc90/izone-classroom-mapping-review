@@ -36,3 +36,22 @@ test('Operator stages isolate watch, pilot, both courses and makeup',()=>{
  assert.deepEqual(stage('all'),{watch:'all',live:'all',makeup:false});
  assert.deepEqual(stage('makeup\n'),{watch:'all',live:'all',makeup:true});
 });
+test('Stage uses explicit env only without a file and fails closed on bad reads',()=>{
+  const env={LEARNING_DELIVERY_WATCH:'2',LEARNING_DELIVERY_LIVE_ROSTER:'1'};
+  for(const flag of ['1','0','',undefined]){
+    assert.deepEqual(deliveryStage({...env,LEARNING_DELIVERY_MAKEUP:flag}),
+      {watch:'2',live:'1',makeup:flag==='1'});
+  }
+  const file={...env,LEARNING_DELIVERY_MAKEUP:'1',LEARNING_DELIVERY_STAGE_FILE:'stage.txt'};
+  const calls=[];
+  const read=(...args)=>{calls.push(args);return ' pilot:1\n';};
+  assert.deepEqual(deliveryStage(file,read),{watch:'1',live:'1',makeup:false});
+  assert.deepEqual(calls,[['stage.txt','utf8']]);
+  assert.deepEqual(deliveryStage(file,()=> 'xpilot:1'),{});
+  assert.deepEqual(deliveryStage(file,()=>{throw Object.assign(Error(),{code:'ENOENT'});}),{});
+});
+
+test('A missing rollout never selects even a single digit class',()=>{
+  for(const rollout of [null,'',false,0])
+    assert.equal(deliveryRosterSource('1','4',rollout),undefined);
+});

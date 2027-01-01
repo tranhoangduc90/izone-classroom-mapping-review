@@ -103,3 +103,7 @@ test('Original session accepts short and long numeric ids without coercion',()=>
    data:[{class_session_id:id,student_id:4}]},'5',id,['4'],startsAt),true);
  }
 });
+test('Portal time must round-trip exactly even with parseable extra text',()=>{
+  for(const text of [' '+startsAt,startsAt+'.000',startsAt+'Z'])
+    assert.ok(Number.isNaN(portalStart(text)));
+});

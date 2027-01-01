@@ -114,3 +114,135 @@ test('Lost Portal schedule or directory at T30 alerts on the known slot only, re
   down=false;now+=300000;await watch.run();assert.equal(events.at(-1).status,'recovered');assert.equal(calls,2);
  }
 });
+const min=60000, iso=t=>new Date(t).toISOString();
+function scenario(minutes=30){
+  const events=[],slot={erpSessionId:'9',startsAt:'2026-12-31 19:00:00',proposalEligible:true};
+  const s={now:start-minutes*min,classes:[{class_id:'1'}],events,slot,reads:0,checks:0,
+    view:{authorized:true,sessions:[slot]}};
+  const w=createDeliveryWatch({clock:()=>s.now,list:()=>{if(s.stop==='list')w.close();return s.classes;},emit:e=>events.push(e),
+    inspect:()=>{s.reads++;if(s.stop==='inspect')w.close();if(s.down)throw Error();return s.view;},
+    verify:()=>{s.checks++;if(s.code)throw {code:s.code};return 15;}});
+  return Object.assign(s,w,{slots:()=>events.filter(e=>e.sessionId)});
+}
+
+test('Directory repeats stop at four and close stops pending work',async()=>{
+  const s=scenario();
+  s.classes=[];
+  for(let i=0;i<5;i++)await s.run();
+  assert.deepEqual(s.events.map(e=>e.attempt),[1,2,3,4]);
+  for(const at of ['list','inspect','closed']){
+    const w=scenario();
+    w.stop=at;
+    if(at==='closed')w.close();
+    await w.run();
+    assert.equal(w.reads,at==='inspect'?1:0);
+    assert.equal(w.events.length,0);
+    assert.equal(w.checks,0);
+  }
+});
+
+test('Only active unassigned slots warn during an outage through the exact start',async()=>{
+  for(const mode of ['start','final','past','assigned','removed','blocked','quiet']){
+    const s=scenario(mode==='quiet'?420:mode==='final'?30:120);
+    s.slot.booked=mode==='assigned';
+    if(mode==='blocked')s.code='READ_FAILED';
+    if(mode==='quiet')s.view.checkedAt=iso(s.now);
+    await s.run();
+    if(mode==='quiet')assert.equal(s.checks,0);
+    if(mode==='removed'){s.classes=[{class_id:'2'}];s.view.sessions=[];await s.run();}
+    s.events.length=0;
+    s.now=start+Number(mode==='past');
+    s.down=true;
+    if(mode==='removed')s.classes=[];
+    await s.run();
+    const warn=['start','final','blocked','quiet'].includes(mode);
+    assert.deepEqual(s.slots().map(e=>e.code),warn?['CLASS_OR_SCHEDULE_UNAVAILABLE']:[],mode);
+  }
+});
+
+test('A booking stays silent across stages and revocation triggers a fresh check',async()=>{
+  const s=scenario(480);
+  s.slot.booked=true;
+  s.view.checkedAt=iso(s.now);
+  await s.run();
+  s.slot.booked=false;
+  await s.run();
+  assert.equal(s.checks,1);
+  s.slot.booked=true;
+  await s.run();
+  s.now=start;
+  await s.run();
+  assert.deepEqual(s.events.map(e=>e.status),['assigned','ready','assigned']);
+  s.now++;
+  await s.run();
+  assert.equal(s.events.length,3);
+});
+
+test('Final retry requires five minutes or strictly newer evidence while blocked',async()=>{
+  const s=scenario();
+  s.code='READ_FAILED';
+  await s.run();
+  s.now+=5*min;
+  await s.run();
+  s.view.liveAt=iso(s.now);
+  s.now+=5*min-1;
+  await s.run();
+  assert.equal(s.checks,2);
+  s.now++;
+  await s.run();
+  assert.equal(s.checks,3);
+  s.code=null;
+  s.view.liveAt=iso(++s.now);
+  await s.run();
+  assert.equal(s.events.at(-1).status,'recovered');
+  s.view.liveAt=iso(++s.now);
+  await s.run();
+  assert.equal(s.checks,4);
+  for(const code of ['xREAD_FAILED','READ_FAILEDx']){
+    const w=scenario();
+    w.code=code;
+    await w.run();
+    assert.equal(w.events[0].code,'ROSTER_UNAVAILABLE');
+  }
+});
+
+test('Class failure history expires strictly after 48 hours',async()=>{
+  for(const delta of [0,1]){
+    const s=scenario();
+    s.down=true;
+    await s.run();
+    s.down=false;
+    s.view.sessions=[];
+    s.classes=[{class_id:'2'}];
+    s.now+=48*60*min+delta;
+    await s.run();
+    s.classes=[{class_id:'1'}];
+    await s.run();
+    assert.deepEqual(s.events.map(e=>e.status),delta?['blocked']:['blocked','recovered']);
+  }
+});
+
+test('Cache TTL changes just after start and expired values stay evicted after clock correction',async()=>{
+  for(const delta of [0,1]){
+    let now=start+delta,reads=0;
+    const read=backgroundSchedules(()=>({reads:++reads,sessions:[{startsAt:'2026-12-31 19:00:00'}]}),()=>now);
+    await read('1');
+    now+=5*min;
+    assert.equal((await read('1')).reads,delta?1:2);
+  }
+  for(const fail of [true,false]){
+    let now=start,reads=0;
+    const read=backgroundSchedules(id=>{
+      if(fail&&now===start+15*min)throw Error('DOWN');
+      return {id,reads:++reads,sessions:[]};
+    },()=>now);
+    await read('1');
+    await read('2');
+    assert.equal((await read('1')).reads,1);
+    now+=15*min;
+    if(fail)await assert.rejects(read('1'),/DOWN/);
+    else await read('3');
+    now--;
+    assert.equal((await read('1')).reads,fail?3:4);
+  }
+});
