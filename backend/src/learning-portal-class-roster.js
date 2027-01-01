@@ -1,3 +1,4 @@
+import {verifiedSessionMembers} from "./learning-delivery-readiness.js";
 import {createHash} from 'node:crypto';
 import {createPortalTokenReader} from './learning-portal-assignment-schedule.js';
 
@@ -56,7 +57,11 @@ export function createPortalClassRosterReader({credentialsFile,fetchImpl=fetch,l
         if(response.status===401)tokenSource.invalidate(token);
       }
       if(!response.ok)throw unavailable();
-      const snapshot=portalClassRegistrations(await response.json(),classId);
+      const payload=await response.json();
+      const snapshot=portalClassRegistrations(payload,classId);
+      const evidence={course_class_id:payload.course_class_id,meta:{class_sessions:payload.meta.class_sessions,course_class_id:payload.meta.course_class_id},
+        data:Array.isArray(payload.data)?payload.data.map(({student_id,class_session_id,course_class_id})=>({student_id,class_session_id,course_class_id})):null};
+      snapshot.verifySession=(sessionId,ids,startsAt)=>verifiedSessionMembers(evidence,classId,sessionId,ids,startsAt);
       const checkedAt=clock();
       cache.set(classId,{...snapshot,startedAt:new Date(startedAt).toISOString(),checkedAt:new Date(checkedAt).toISOString()});
       try{logger?.info?.(JSON.stringify({type:'progress_log_read',operation:'portal_class_roster',

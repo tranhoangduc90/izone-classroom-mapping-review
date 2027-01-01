@@ -52,8 +52,9 @@ test('Kho phiếu: không tự coi phiếu đã dùng là chuẩn; bản chụp 
    GRANT USAGE ON SCHEMA mapping TO learning_api;
    GRANT SELECT ON ALL TABLES IN SCHEMA mapping TO learning_api;`);
   const reviewer={email:'owner@example.test',canAccessAllClasses:false},other={email:'other@example.test',canAccessAllClasses:false};
-  const startsAt='2026-11-14 18:30:00',portalId='123456';
-  const portalAssignmentReader=async classId=>({classId,sessions:[{erpSessionId:String(classId)==='1294'?portalId:String(classId),startsAt,endsAt:'2026-11-14 21:00:00',date:'2026-11-14',statusCode:1}]});
+  const lessonDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Ho_Chi_Minh'}).format(new Date());
+  const startsAt=lessonDay+' 18:30:00',portalId='123456';
+  const portalAssignmentReader=async classId=>({classId,sessions:[{erpSessionId:String(classId)==='1294'?portalId:String(classId),startsAt,endsAt:lessonDay+' 21:00:00',date:lessonDay,statusCode:1}]});
   const drafts=createLearningFormDraftService({pool,portalAssignmentReader}),library=createLearningFormLibrary({pool,drafts});
   const payload=previewFormImport('type,prompt,skill\nreflection,Câu nguồn A,speaking').payload;payload.definition.courseCode='56';
   payload.definition.answerPolicyVersion=2;

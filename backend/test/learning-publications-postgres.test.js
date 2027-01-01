@@ -129,7 +129,7 @@ test('R30 PostgreSQL: giao bản chụp đợi save đang commit, không khóa n
 });
 
 test('PostgreSQL learning_api: lọc buổi theo ngày Việt Nam, giao và nhận bài vào đúng ID Portal',{timeout:60000},async t=>{
-  const f=await postgresFixture({asApplication:true,studentCount:2});
+  const f=await postgresFixture({clock:{get value(){return Date.now();}},asApplication:true,studentCount:2});
   try{
     for(const file of ['202609160005_publisher_account_lookup.sql','202610010001_progress_log_form_drafts.sql',
       '202610220002_form_library.sql','202610280001_form_publications.sql','202611040001_form_assignment_portal_target.sql'])
@@ -206,7 +206,7 @@ test('K56: roster Portal chưa ghép Classroom, giao và đọc lại đúng 15 
     if (previousPilot === undefined) delete process.env.LEARNING_PORTAL_ROSTER_CLASS_IDS;
     else process.env.LEARNING_PORTAL_ROSTER_CLASS_IDS = previousPilot;
   });
-  const fixture = await postgresFixture({asApplication:true,studentCount:0});
+  const fixture = await postgresFixture({clock:{get value(){return Date.now();}},asApplication:true,studentCount:0});
   try {
     for (const file of ['202609160005_publisher_account_lookup.sql','202610010001_progress_log_form_drafts.sql',
       '202610070001_student_journey_comments.sql','202610220002_form_library.sql','202610280001_form_publications.sql',

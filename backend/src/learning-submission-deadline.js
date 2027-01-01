@@ -18,7 +18,7 @@ export async function refreshSubmissionDeadline(database, assignmentId) {
     SET auto_submission_threshold_at = third.first_at,
       auto_submission_closes_at = (date_trunc('day', third.first_at AT TIME ZONE 'Asia/Ho_Chi_Minh')
         + interval '22 hours') AT TIME ZONE 'Asia/Ho_Chi_Minh'
-    FROM third WHERE assignment.id = $1::uuid AND assignment.auto_submission_threshold_at IS NULL;`, [assignmentId]);
+    FROM third WHERE assignment.id = $1::uuid AND (to_jsonb(assignment)->>'makeup_reason') IS NULL AND assignment.auto_submission_threshold_at IS NULL;`, [assignmentId]);
 }
 
 export async function readSubmissionWindow(database, assignmentId, {withClass=false}={}) {
