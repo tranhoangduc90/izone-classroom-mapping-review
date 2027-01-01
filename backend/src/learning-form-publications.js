@@ -162,7 +162,7 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
       rosterCount:row.roster_count,blockCount:row.block_count};
   }
   async function deliverVersion(database,{target,definition,classInfo,reviewer,assertAssignable,prepareVersion}){
-    if(assertAssignable)await assertAssignable(target.classId);
+    const confirmed=await assertAssignable?.(target.classId);
     await assertCourse(database,{erp_course_class_id:target.classId,public_definition:definition});
     let storage=target.sessionNumber,attendanceFingerprint;
     if(target.portalTarget) ({storage,attendanceFingerprint}=await checkPortalTarget(database,target));
@@ -174,9 +174,10 @@ export function createLearningFormPublications({pool,authorizeClass,owned,author
         AND session_number=$2 AND status IN ('published','closed') LIMIT 1`,[target.classId,target.sessionNumber]);
       if(existing.rowCount)throw fail('ASSIGNMENT_SESSION_CONFLICT','Buổi này đã có phiếu; hãy thu hồi hoặc thay phiếu có giữ lịch sử.');
     }
-    if(readIntradayRosterClassIds().has(String(target.classId)))await lockPortalRosterClass(database,target.classId);
-    const current=await readCourseCurrentRoster(database,target.classId);
-    if(current.intraday&&target.rosterRevision&&target.rosterRevision!==current.rosterRevision)
+    if(confirmed?.sources||readIntradayRosterClassIds().has(String(target.classId)))await lockPortalRosterClass(database,target.classId);
+    const current=await readCourseCurrentRoster(database,target.classId,confirmed?.sources);
+    if((confirmed?.sources&&(!target.rosterRevision||confirmed.revision!==current.rosterRevision))||
+       (current.intraday&&target.rosterRevision&&target.rosterRevision!==current.rosterRevision))
       throw fail('DRAFT_ROSTER_CHANGED','Danh sách học viên vừa đổi. Hãy đọc lại và xác nhận trước khi giao.');
     if(!current.rowCount||!rosterIsVerified(current))throw fail('DRAFT_ROSTER_UNVERIFIED','Đọc lại danh sách ERP trước khi giao bài.');
     const refs=new Set(current.rows.map(s=>s.student_ref)),roster=current.portalSource?current.rows

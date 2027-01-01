@@ -155,6 +155,7 @@ export function createLearningClassPolicy({
         'Chưa xác minh được trạng thái lớp. Hãy tải lại danh sách.',503);
       if(!isRunning(entry,localDate.format(now())))throw new LearningError('CLASS_NOT_ONGOING',
         'Lớp hiện không ở trạng thái đang học. Hãy chọn lớp khác.',409);
+      return entry.course_id;
     };
   }
 

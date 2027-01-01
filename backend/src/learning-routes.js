@@ -1,3 +1,4 @@
+import {deliveryRosterSource} from './learning-delivery-roster.js';
 import {formExchange} from './learning-form-exchange.js';
 import { learningTestSlugPattern } from './learning-test-slugs.js';
 import {createLearningAssignmentRoster} from './learning-assignment-roster.js';
@@ -356,7 +357,7 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   const rosterActivity=new Map();
   const refreshClassRoster=(classId,options={})=>{
     const id=String(classId);
-    if(!intradayEnabled(id))return Promise.resolve(null);
+    if(!intradayEnabled(id)&&!options.deliveryLive)return Promise.resolve(null);
     if(!options.background)rosterActivity.set(id,Date.now());
     return classRoster(id,options);
   };
@@ -401,7 +402,11 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   }
   const checkedDelivery=()=>{
     const rule=classPolicy?.deliveryCheck({fresh:true});
-    return async id=>{await rule?.(id);await refreshClassRoster(id,{fresh:true});};
+    return async id=>{
+      const sources=deliveryRosterSource(id,await rule?.(id));
+      const fresh=await refreshClassRoster(id,{fresh:true,deliveryLive:Boolean(sources)});
+      return sources ? {sources,revision:fresh.revision} : null;
+    };
   };
   const service = createLearningService({ resultsForClass,
     pool,refreshClassRoster, erpScheduleReader: monitoredReader, portalAssignmentReader, portalFirstForClass, portalWindowForClass, testSourceReader, testResultReader,
@@ -945,11 +950,11 @@ export function createLearningRouter({ pool, authenticate:sharedAuthenticate, er
   }));
 
   router.get('/teacher/assignment-sessions', authenticate, asyncRoute(async (req, res) => {
-    const input = parseOrReply(z.object({ classId: z.string().regex(/^\d{1,18}$/u), source:z.literal('portal').optional() }).strict(),
+    const input = parseOrReply(z.object({ classId: z.string().regex(/^\d{1,18}$/u), source:z.literal('portal').optional(),refresh:z.literal('1').optional() }).strict(),
       req.query, res, 'INVALID_ASSIGNMENT_SESSIONS_QUERY');
     if (!input) return;
     const availability = await service.getTeacherAssignmentSessions({ ...input, reviewer: req.reviewer,
-      assertAssignable:classPolicy?.deliveryCheck() });
+      assertAssignable:classPolicy?.deliveryCheck({fresh:input.refresh==="1"}) });
     res.set('Cache-Control', 'no-store');
     return res.json({ ok: true, availability });
   }));

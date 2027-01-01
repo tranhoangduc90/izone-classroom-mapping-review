@@ -1,3 +1,4 @@
+import {deliveryRosterSource,rosterProblem} from './learning-delivery-roster.js';
 import {lockPortalRosterClass} from './learning-portal-roster-provision.js';
 import crypto from 'node:crypto';
 import {effectiveItemKind} from './learning-item-kinds.js';
@@ -1571,16 +1572,21 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
       }).catch(legacyPublishConflict);
     },
 
-    async getTeacherAssignmentSessions({ classId, source, reviewer, assertAssignable }) {
+    async getTeacherAssignmentSessions({ classId, source, reviewer, assertAssignable, refresh }) {
       const target = await authorizeJourneyTarget(pool, { classId, reviewer });
-      if(assertAssignable)await assertAssignable(target.class_id);
-      const rosterUnavailable=await refreshClassRoster?.(classId).then(()=>false,()=>true);
+      const sources=deliveryRosterSource(classId,await assertAssignable?.(target.class_id));
+      let rosterUnavailable=false,problem;
+      try{await refreshClassRoster?.(classId,{fresh:refresh==="1",deliveryLive:Boolean(sources)});}
+      catch(error){
+        rosterUnavailable=true;problem=rosterProblem(error.code||error.message);
+        logger?.warn?.(JSON.stringify({type:"progress_log_operation",operation:"assignment_roster_check",classId,status:problem,serverOccurredAt:new Date().toISOString()}));
+      }
       const portalFirst=await portalFirstForClass(classId);
       if(source==='portal'||portalFirst){
         const [roster,booked,schedule]=await Promise.all([
-          readCourseCurrentRoster(pool,classId),
+          readCourseCurrentRoster(pool,classId,sources),
           pool.query(occupiedPortalTargetsSql,[classId]),
-          portalAssignmentReader?.(classId,{allowEmpty:true,displayOnly:true,allowStale:true})
+          portalAssignmentReader?.(classId,{allowEmpty:true,displayOnly:true,allowStale:true,fresh:refresh==="1"})
             .then(raw=>assignmentPortalSchedule(classId,raw,{portalFirst})).catch(()=>null)
         ]);
         const today=vietnamDate.format(new Date());
@@ -1590,13 +1596,13 @@ export function createLearningService({ pool, erpScheduleReader = null, testSour
             portalTarget:{id:row.erpSessionId,startsAt:row.startsAt}})):[];
         return {classId:target.class_id,rosterStatus:rosterUnavailable||!rosterIsVerified(roster)?'unverified':!roster.rowCount?'empty':'verified',
           ...(roster.intraday?{rosterRevision:roster.rosterRevision,rosterCheckedAt:roster.rosterCheckedAt,rosterCount:roster.rowCount}:{}),
-          ...(roster.portalSource?{rosterSourceStatus:rosterUnavailable?'stale':roster.portalSource}:{}),scheduleStatus:!schedule||schedule.scheduleStale?'unavailable':schedule.ambiguous?'needs_review':schedule.sessions.length?'ready':'empty',
+          ...(roster.portalSource?{rosterSourceStatus:rosterUnavailable?problem:roster.portalSource}:{}),scheduleStatus:!schedule||schedule.scheduleStale?'unavailable':schedule.ambiguous?'needs_review':schedule.sessions.length?'ready':'empty',
           scheduleVersion:schedule?.fingerprint,scheduleCheckedAt:schedule?.scheduleCheckedAt,
           scheduleRefreshInMs:schedule?.scheduleRefreshInMs,scheduleStale:schedule?.scheduleStale===true,sessions,proposals:[]};
       }
       const [planResult, roster, baselineResult] = await Promise.all([
         pool.query(fetchLearningJourneyPlanSql, [classId]),
-        readCourseCurrentRoster(pool,classId),
+        readCourseCurrentRoster(pool,classId,sources),
         pool.query('SELECT erp_snapshot FROM learning.journey_plan_change WHERE class_id=$1::bigint ORDER BY id DESC LIMIT 1', [classId])
       ]);
       const plan = planResult.rows[0];
