@@ -12,6 +12,7 @@ async function checkpoint(fixture, input, block, key = crypto.randomUUID()) {
     definitionHash: input.definitionHash, responses: {}, idempotencyKey: key
   });
 
+}
 test('Giao bù giữ đủ 24h, nộp phần và cuối không thay điểm danh', async () => {
   const clock = { value: '2026-12-31T16:00:00Z' };
   const fixture = await postgresFixture({ asApplication: true, clock, studentCount: 5 });
