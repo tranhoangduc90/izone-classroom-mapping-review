@@ -1,4 +1,5 @@
 import {matchNewAttempt} from './rollout67.mjs';
+import {practiceEntry} from './practice-delivery.mjs';
 import {selectionView} from './practice-context.js';
 import {lib,runStep,clipData,readProgress67} from './support67.js';
 import {attemptCode,subset,lessonOf,take} from './support-scope.js';
@@ -38,16 +39,22 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
   return expected;
  }
  const teacherUrl=id=>`${pageBase}teacher.html#submission=${id}`;
- async function support67(db,b,input,guard=false){
-  const pack=matchNewAttempt(lib,b);
-  if(!pack)return {enabled:false};
+ async function support67(db,b,input,guard=false,existing){
+  let attempts=existing;
+  if(!attempts){
+   const current=await db.query('SELECT state FROM listening_practice.work WHERE binding_id=$1',[b.id]);
+   attempts=current.rows[0]?.state?.attempts||[];
+   if(attempts.at(-1)?.status==='running')return {enabled:false};
+  }
+  const {pack,pinned,decision}=await practiceEntry(db,b,lib,preHomework?.decision67,clock(),{enter:true,attempts});
+  if(!pack)return guard?{enabled:false,decision}:{enabled:false};
   requireClassroomStart(b,clock);
   if(b.assignment_status!=='open')fail('ASSIGNMENT_CLOSED','Bài chưa mở hoặc đã đóng.');
   if(!preHomework?.k67)fail('SUPPORT_CONFIG','Chưa kết nối phân nhóm. Thử lại.',503);
-  const enabled=await preHomework.k67(b);
+  const enabled=pinned||await preHomework.k67(b);
   if(!enabled)return {enabled:false};
   const optional=pack.legacy;
-  if(optional&&guard)return {enabled:true};
+  if(optional&&guard)return {enabled:true,decision};
   const req=input.action==='audio'?{action:'inspect'}:input;
   const result=await runStep(db,[b.id,b.assignment_id||b.classroom_delivery_id,b.student_ref],pack,req,clock(),guard);
   if(input.action==='audio')return clipData(pack,input.key,result);
@@ -66,7 +73,10 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
    :entryToken?'b.entry_hash=$1':'b.id=$1';
   const rows=(await db.query(`SELECT b.*,a.class_id,COALESCE(a.class_code,d.class_name) AS class_code,CASE WHEN shared.status='closed' THEN 'closed' WHEN d.id IS NOT NULL THEN 'open' ELSE a.status END AS assignment_status,
    d.course_id AS classroom_course_id,d.coursework_id AS classroom_coursework_id,d.classroom_release_at,
-   d.template_document_id,COALESCE(a.content_id,d.content_id) AS content_id,
+   d.template_document_id,a.source_course_id,a.source_work_id,
+   EXISTS(SELECT 1 FROM listening_practice.doc_job proof WHERE proof.binding_id=b.id AND proof.kind='cta'
+    AND proof.sequence=0 AND proof.status='verified' AND proof.verified_at IS NOT NULL) AS confirmed_link,
+   COALESCE(a.content_id,d.content_id) AS content_id,
    c.code,c.version,c.definition,c.answer_key,c.explanations FROM listening_practice.binding b
    LEFT JOIN listening_practice.assignment a ON a.id=b.assignment_id
    LEFT JOIN listening_practice.classroom_delivery d ON d.id=b.classroom_delivery_id
@@ -93,7 +103,9 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
   return{identity:{studentRef:b.student_ref,name:b.member.name,classCode:b.class_code,assignmentId:b.assignment_id||b.classroom_delivery_id,
    bindingId:b.id,entryMode:preparation?'classroom':b.document_id?'homework':'shared',documentId:b.document_id||b.owner_proof?.homework?.documentId||null,documentUrl:(b.document_id||b.owner_proof?.homework?.documentId)?`https://docs.google.com/document/d/${b.document_id||b.owner_proof.homework.documentId}/edit?tab=${encodeURIComponent(b.tab_id||b.owner_proof.homework.tabId)}`:null},
    lesson:lessonForAttempt(b,state.attempts.at(-1)),
-   ...(targeted(b)&&preHomework?{listeningRoutes:true}:{}),hasSupport67:!!matchNewAttempt(lib,b),attempts:state.attempts.map(publicAttempt),events,firstCompleted:state.firstCompleted,annotationLimit:LISTENING_ANNOTATION_LIMIT,
+   ...(targeted(b)&&preHomework?{listeningRoutes:true}:{}),hasSupport67:state.attempts.length?
+    !!(await practiceEntry(db,b,lib,preHomework?.decision67,clock(),{attempts:state.attempts})).pack:
+    !!(await practiceEntry(db,b,lib,preHomework?.decision67,clock(),{enter:true,attempts:state.attempts})).pack,attempts:state.attempts.map(publicAttempt),events,firstCompleted:state.firstCompleted,annotationLimit:LISTENING_ANNOTATION_LIMIT,
    ...(preparation?{preparation,contentVersion:b.version}:{}),...(lease?{lease}:{}),...(definition?{definition:scopedDefinition(b.definition,state.attempts.at(-1))}:{})};
  }
  async function work(db,b){
@@ -359,8 +371,8 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
   });
  }
  async function issueNew(db,b,state,input,record){
-  const guided=await support67(db,b,{action:'inspect'},true);
-  const code=targeted(b)&&preHomework ? await preHomework.authorize(b,state,input.variant) : attemptCode(b,guided.enabled);
+  const guided=await support67(db,b,{action:'inspect'},true,state.attempts);
+  const code=targeted(b)&&preHomework ? await preHomework.authorize(b,state,input.variant,guided.decision) : attemptCode(b,guided.enabled);
   const {a,lease}=createAttempt(state,input.owner,code);
   freezeRoute(a,b);
   if(r2Eligible(scopedDefinition(b.definition,a).audio.sha256))a.audioDeliveryPolicy=R2_POLICY;
@@ -378,7 +390,8 @@ export function createListeningService({pool,context,preHomework,clock=Date.now,
    if(last?.status==='running')fail('ATTEMPT_ACTIVE','Bạn đang làm bài chính. Hãy tiếp tục lượt hiện tại.');
    if(last?.status==='paused')checkLease(last,input.lease);
    const before=state.listeningPre?.revision;
-   const result=await preHomework.step(b,state,input,clip);
+   const route=await practiceEntry(db,b,lib,preHomework.decision67,clock(),{enter:true,attempts:state.attempts});
+   const result=await preHomework.step(b,state,input,clip,route.decision);
    if(before!==state.listeningPre?.revision)await save(db,b,state);
    return result;
   });

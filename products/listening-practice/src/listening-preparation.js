@@ -44,7 +44,7 @@ function extendListening(p,input,duration,sha){
 export function buildListeningPreparation({context,supportPool,mappingAuthority,pack,mode,clock=Date.now,release=()=>({}),grant=preparationGrant,media,log=console.info}){
  const audit=(event,b,meta={})=>log(JSON.stringify({event:'listening_route_'+event,
   binding:hash(b.id).slice(0,16),version:pack.version,...meta}));
- async function classification(b) {
+ async function classification(b,pinned) {
   const enabled=mode();
   if(enabled==='legacy')return {variant:'full'};
   if(enabled!=='on')fail('NEW_ATTEMPTS_PAUSED','Đang tạm ngừng mở lượt mới. Bạn vẫn có thể tiếp tục lượt đã lưu.',503);
@@ -62,11 +62,14 @@ export function buildListeningPreparation({context,supportPool,mappingAuthority,
    const contactId=active[0].erp_student_contact_id;
    if(!contactId||!snapshot.memberships.some(row=>row.erp_course_class_id===String(classId)&&
     row.erp_student_contact_id===contactId&&row.source_state==='active'))unavailable();
+   const scope=hash(JSON.stringify([String(classId),contactId,b.assignment_id||b.classroom_delivery_id,b.content_id,pack.version]));
+   if(pinned==='needs_support'||pinned==='standard')
+    return {decision:pinned,variant:pinned==='needs_support'?'parts34':'full',scope};
    const {rows}=await supportPool.query('SELECT decision FROM assessment_support.k67_effective_classification WHERE erp_course_class_id=$1 AND erp_student_contact_id=$2',[String(classId),contactId]);
    const decision=rows[0]?.decision??'pending';
    if(rows.length>1 || !['needs_support','standard','pending'].includes(decision))unavailable();
-   return {variant:decision==='needs_support'?'parts34':'full',
-    scope:hash(JSON.stringify([String(classId),contactId,b.assignment_id||b.classroom_delivery_id,b.content_id,pack.version]))};
+   return {decision,variant:decision==='needs_support'?'parts34':'full',
+    scope};
   }catch{audit('unavailable',b);unavailable();}
  }
  const fresh=(scope)=>({scope,version:pack.version,revision:0,stage:'intro',index:0,marks:[],
@@ -87,8 +90,8 @@ export function buildListeningPreparation({context,supportPool,mappingAuthority,
   }
   return p;
  }
- async function authorize(b,state,variant){
-  const plan=await classification(b);
+ async function authorize(b,state,variant,pinned){
+  const plan=await classification(b,pinned);
   if(!variant&&mode()==='legacy')return FULL;
   if(plan.variant!==variant)fail('ROUTE_CHANGED','Lộ trình vừa thay đổi. Hãy xem lại phần chuẩn bị.');
   if(variant==='full')return FULL;
@@ -131,8 +134,8 @@ export function buildListeningPreparation({context,supportPool,mappingAuthority,
   }
   return value;
  }
- async function step(b,state,input,clip=false){
-  const {variant,scope}=await classification(b);
+ async function step(b,state,input,clip=false,pinned){
+  const {variant,scope}=await classification(b,pinned);
   if(variant!=='parts34'){
     if(clip)invalid();
     return {variant:'full',stage:'ready',lesson:lessonForAttempt(b,{code:FULL})};
@@ -217,7 +220,7 @@ export function buildListeningPreparation({context,supportPool,mappingAuthority,
    checks:p.checks,correct:score(p),expired:!!p.expired,plays:p.plays,tries:p.tries});
   return present(b,p);
  }
- return {authorize,step,audit,k67:async b=>(await classification(b)).variant==='parts34',legacy:()=>mode()==='legacy'};
+ return {authorize,step,audit,decision67:async b=>(await classification(b)).decision,k67:async b=>(await classification(b)).variant==='parts34',legacy:()=>mode()==='legacy'};
 }
 
 function readRelease(directory){

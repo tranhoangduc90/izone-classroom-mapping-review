@@ -56,7 +56,7 @@ export function buildPreHomework({pool, supportPool, mappingAuthority, context, 
    return {classId:String(classId),contactId};
   } catch {unavailable(binding,'identity');}
  }
- async function readiness(binding,db=pool) {
+ async function readiness(binding,db=pool,pinned) {
   let classes, material;
   const config=binding.code===code14?lesson14:binding.code===FROZEN_FOOD_CODE?frozenFood:null;
   if(config) {
@@ -72,8 +72,12 @@ export function buildPreHomework({pool, supportPool, mappingAuthority, context, 
   const subject=await subjectFor(binding,classes);
   if(!subject)return null;
   if(classes && (!material || material.contentVersion!==binding.version))unavailable(binding,'material');
+  // No second decision on this run. Membership is checked above.
+  if(pinned==='unavailable')return {needsSupport:false};
   let rows;
-  try {
+  // Identity and membership are always fresh. Only the initial classification is immutable.
+  if(pinned==='standard'||pinned==='needs_support')rows=[{decision:pinned}];
+  else try {
    ({rows}=await supportPool.query('SELECT decision FROM assessment_support.k67_effective_classification WHERE erp_course_class_id=$1 AND erp_student_contact_id=$2',[subject.classId,subject.contactId]));
   } catch {unavailable(binding,'classification');}
   const decision=rows[0]?.decision ?? 'pending';
@@ -89,8 +93,8 @@ export function buildPreHomework({pool, supportPool, mappingAuthority, context, 
   const done=material.vocabulary.every((_,index)=>marks['v'+index]===true)&&material.practice.every((_,index)=>marks['p'+index]===true);
   return {needsSupport:true,done,keys,marks,material};
  }
- async function gate(binding,db) {
-  const view=await readiness(binding,db);
+ async function gate(binding,db,pinned) {
+  const view=await readiness(binding,db,pinned);
   if(view)log(binding,view.needsSupport&&!view.done?'blocked':'allowed',counts(view));
   if(!view?.needsSupport||view.done)return;
   if(view.lesson14)fail('READING14_PRE_REQUIRED','Hãy mở lại phần ôn Buổi 14 để tiếp tục. Lượt đang làm vẫn được giữ.',409);
@@ -117,14 +121,14 @@ export function buildPreHomework({pool, supportPool, mappingAuthority, context, 
     ...material.practice.map((item,index)=>["p"+index,item])
    ].filter(([id])=>marks[id]===true).map(([id,{answer,evidence,explanation}])=>[id,{answer,evidence,explanation}]))};
  }
- async function open(binding) {
-  const view=await readiness(binding);
+ async function open(binding,pinned) {
+  const view=await readiness(binding,pool,pinned);
   if(view?.needsSupport)log(binding,'opened',counts(view));
   if(view?.lesson14)return state14(view.material,view.marks,Date.now());
   return {...publicState(view),...(view?.needsSupport?{document:view.material.document,glossary:view.material.glossary}:{})};
  }
- async function answer(binding,input) {
-  const view=await readiness(binding);
+ async function answer(binding,input,pinned) {
+  const view=await readiness(binding,pool,pinned);
   if(!view?.needsSupport)fail('PRE_HOMEWORK_NOT_AVAILABLE','Hồ sơ này đang dùng luồng thông thường.',403);
   const {material,keys}=view;
   if(view.lesson14){
