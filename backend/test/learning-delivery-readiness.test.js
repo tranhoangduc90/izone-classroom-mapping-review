@@ -80,3 +80,20 @@ test('Ignore empty or unrelated cells, but require an identified cell in the sco
   assert.equal(check([null,row]),true);
   assert.throws(()=>check([null]),{code:'MAKEUP_ROSTER_UNVERIFIED'});
 });
+
+test('Only zero cells in an exactly matched session can proceed to ERP verification',()=>{
+  const slot={class_session_id:65,course_class_id:45,status:0,session_start_datetime:'2026-12-31T19:00:00'};
+  const check=(data,changes={})=>verifiedSessionMembers({meta:{class_sessions:[{...slot,...changes}]},data},'45','65',['123'],startsAt);
+  const cell={class_session_id:65,student_id:123};
+  assert.equal(check([]),'no_cells');
+  assert.equal(check([cell]),true);
+  assert.equal(check([cell],{session_start_datetime:startsAt}),true);
+  assert.equal(check([{...cell,class_session_id:66}]),'no_cells');
+  const bad={code:'MAKEUP_ROSTER_UNVERIFIED'};
+  for(const session_start_datetime of [undefined,null,'','2026-12-31T19:00:01','2026-12-31T19:00:00Z'])
+    assert.throws(()=>check([],{session_start_datetime}),bad);
+  for(const class_session_id of [null,undefined,0,-1,'','00','1x','x1','1234567890123456789'])
+    assert.throws(()=>check([{class_session_id}]),bad);
+  assert.throws(()=>check([{...cell,student_id:124}]),bad);
+  assert.throws(()=>check([null]),bad);
+});
