@@ -1,10 +1,10 @@
 BEGIN;
 SET LOCAL lock_timeout='3s';
-ALTER TABLE learning.form_assignment ADD COLUMN IF NOT EXISTS makeup_reason text;
-GRANT SELECT(makeup_reason), INSERT(makeup_reason) ON learning.form_assignment TO learning_api;
+ALTER TABLE learning.form_assignment ADD COLUMN IF NOT EXISTS makeup_reason text, ADD COLUMN IF NOT EXISTS makeup_evidence text;
+GRANT SELECT(makeup_reason,makeup_evidence), INSERT(makeup_reason,makeup_evidence) ON learning.form_assignment TO learning_api;
 ALTER TABLE learning.form_assignment ADD CONSTRAINT progress_makeup_window_v1
   CHECK (makeup_reason IS NULL OR (
-    length(btrim(makeup_reason)) BETWEEN 1 AND 300 AND opens_at IS NOT NULL AND closes_at IS NOT NULL
+    (makeup_evidence IS NULL OR makeup_evidence ~ '^(portal|erp:[1-9][0-9]*)$') AND length(btrim(makeup_reason)) BETWEEN 1 AND 300 AND opens_at IS NOT NULL AND closes_at IS NOT NULL
     AND closes_at=opens_at+interval '24 hours' AND extension_closes_at IS NULL
     AND auto_submission_closes_at IS NULL AND auto_submission_threshold_at IS NULL
   )) NOT VALID;

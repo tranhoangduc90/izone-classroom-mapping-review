@@ -49,13 +49,13 @@ test('Giao bù từ danh sách mới, đổi người cùng sĩ số, thiếu ô
       GRANT SELECT,INSERT ON learning.class_student_public_ref TO learning_api;
       ALTER TABLE mapping.erp_class_membership_snapshot ADD COLUMN source_state text DEFAULT 'active',
         ADD COLUMN registration_status text DEFAULT 'on_going'`);
-    let tick=Date.parse(clock.value),swap=false,missing=false;
+    let tick=Date.parse(clock.value),swap=false,missing=false,empty=false;
     const portalRoster=createPortalClassRosterReader({clock:()=>++tick,tokenReader:{get:async()=>'fixture'},
       fetchImpl:async()=>{
         const regs=Array.from({length:16},(_,i)=>({student_id:9001+i,full_name:'Fixture '+i,
           status:i===(swap?0:15)?'transferred':'on_going'}));
-        return Response.json({meta:{class_registrations:regs,class_sessions:[{class_session_id:71901,course_class_id:2139,status:1}]},
-          data:regs.slice(0,missing?15:16).map(r=>({student_id:r.student_id,class_session_id:71901}))});
+        return Response.json({meta:{class_registrations:regs,class_sessions:[{class_session_id:71901,course_class_id:2139,status:1,session_start_datetime:startsAt.replace(" ","T")}]},
+          data:empty?[]:regs.slice(0,missing?15:16).map(r=>({student_id:r.student_id,class_session_id:71901}))});
       }});
     const refreshClassRoster=createIntradayClassRoster({pool:clockPool,portalRoster});
     const service=createLearningService({pool:clockPool,portalAssignmentReader,refreshClassRoster});
@@ -84,11 +84,35 @@ test('Giao bù từ danh sách mới, đổi người cùng sĩ số, thiếu ô
     assert.equal((await send()).error,'MAKEUP_ROSTER_UNVERIFIED');
     assert.equal((await pool.query('SELECT id FROM learning.form_assignment')).rowCount,0);
     missing=false;
+    await pool.query(`CREATE TABLE learning.progress_log_roster_sync(erp_course_class_id bigint,source_run_id bigint,
+      source_observed_at timestamptz,state text,eligible int,verified int);
+      INSERT INTO learning.progress_log_roster_sync VALUES(2139,2626,'2026-11-04T21:30:00Z','verified',15,15);
+      ALTER TABLE mapping.erp_class_membership_snapshot ADD COLUMN sync_run_id bigint DEFAULT 2626,
+        ADD COLUMN registration_updated_at timestamptz DEFAULT '2026-11-04T11:29:59Z',
+        ADD COLUMN last_seen_at timestamptz DEFAULT '2026-11-04T21:30:00Z';
+      GRANT SELECT ON mapping.erp_class_membership_snapshot,learning.progress_log_roster_sync TO learning_api;
+      DELETE FROM mapping.erp_class_membership_snapshot;
+      INSERT INTO mapping.erp_class_membership_snapshot(erp_course_class_id,erp_student_contact_id)
+        SELECT 2139,n FROM generate_series(9001,9015) n`);
+    empty=true;
+    assert.equal((await send()).error,'MAKEUP_ROSTER_UNVERIFIED');
+    await pool.query("UPDATE mapping.erp_class_membership_snapshot SET erp_student_contact_id=9016 WHERE erp_student_contact_id=9001");
+    for(const update of ["registration_updated_at='2026-11-04T11:30:00Z'","registration_updated_at=NULL",
+      "sync_run_id=2625","last_seen_at='2026-11-04T11:29:00Z'","registration_status='transferred'"]){
+      await pool.query('UPDATE mapping.erp_class_membership_snapshot SET '+update+' WHERE erp_student_contact_id=9016');
+      assert.equal((await send()).error,'MAKEUP_ROSTER_UNVERIFIED',update);
+      await pool.query("UPDATE mapping.erp_class_membership_snapshot SET registration_updated_at=DEFAULT,sync_run_id=DEFAULT,last_seen_at=DEFAULT,registration_status=DEFAULT");
+    }
+    empty=false;missing=true;
+    assert.equal((await send()).error,'MAKEUP_ROSTER_UNVERIFIED');
+    empty=true;
+    assert.equal((await pool.query('SELECT id FROM learning.form_assignment')).rowCount,0);
     const result=await send();
     assert.equal(result.ok,true,JSON.stringify(result));
     assert.equal((await send()).delivery.replayed,true);
-    const rows=await pool.query('SELECT makeup_reason, opens_at, closes_at FROM learning.form_assignment');
+    const rows=await pool.query('SELECT makeup_reason, makeup_evidence, opens_at, closes_at FROM learning.form_assignment');
     assert.equal(rows.rowCount,1);
+    assert.equal(rows.rows[0].makeup_evidence,'erp:2626');
     assert.equal(rows.rows[0].makeup_reason,target.makeupReason);
     assert.equal(rows.rows[0].closes_at-rows.rows[0].opens_at,86400000);
     assert.deepEqual((await pool.query('SELECT erp_student_contact_id FROM learning.form_assignment_roster ORDER BY 1')).rows.map(row=>Number(row.erp_student_contact_id)),Array.from({length:15},(_,i)=>9002+i));

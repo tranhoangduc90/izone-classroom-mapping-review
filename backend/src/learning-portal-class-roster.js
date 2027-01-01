@@ -61,7 +61,7 @@ export function createPortalClassRosterReader({credentialsFile,fetchImpl=fetch,l
       const snapshot=portalClassRegistrations(payload,classId);
       const evidence={course_class_id:payload.course_class_id,meta:{class_sessions:payload.meta.class_sessions,course_class_id:payload.meta.course_class_id},
         data:Array.isArray(payload.data)?payload.data.map(({student_id,class_session_id,course_class_id})=>({student_id,class_session_id,course_class_id})):null};
-      snapshot.verifySession=(sessionId,ids)=>verifiedSessionMembers(evidence,classId,sessionId,ids);
+      snapshot.verifySession=(sessionId,ids,startsAt)=>verifiedSessionMembers(evidence,classId,sessionId,ids,startsAt);
       const checkedAt=clock();
       cache.set(classId,{...snapshot,startedAt:new Date(startedAt).toISOString(),checkedAt:new Date(checkedAt).toISOString()});
       try{logger?.info?.(JSON.stringify({type:'progress_log_read',operation:'portal_class_roster',

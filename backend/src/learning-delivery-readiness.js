@@ -27,7 +27,7 @@ export function makeupWindow(startsAt,now){
 }
 
 // Require an unambiguous Portal cell for every intended recipient at the original session.
-export function verifiedSessionMembers(payload,classId,sessionId,studentIds){
+export function verifiedSessionMembers(payload,classId,sessionId,studentIds,startsAt){
   const bad=()=>{throw Object.assign(new Error('MAKEUP_ROSTER_UNVERIFIED'),{code:'MAKEUP_ROSTER_UNVERIFIED'});};
   const rows=payload?.data,sessions=payload?.meta?.class_sessions;
   if(!Array.isArray(rows)||!Array.isArray(sessions)||!studentIds.length||
@@ -35,14 +35,17 @@ export function verifiedSessionMembers(payload,classId,sessionId,studentIds){
   const matching=sessions.filter(s=>String(s.class_session_id??s.id)===sessionId);
   if(matching.length!==1||String(matching[0].course_class_id)!==classId||
      ![0,1,'0','1'].includes(matching[0].status))bad();
+  if(startsAt&&matching[0].session_start_datetime?.replace('T',' ')!==startsAt)bad();
   const seen=new Set();
   for(const row of rows){
+    if(startsAt&&!/^[1-9]\d{0,17}$/u.test(String(row?.class_session_id)))bad();
     if(String(row?.class_session_id)!==sessionId)continue;
     const id=String(row.student_id);
     if(!/^[1-9]\d{0,17}$/u.test(id)||seen.has(id)||
        (row.course_class_id!=null&&String(row.course_class_id)!==classId))bad();
     seen.add(id);
   }
+  if(startsAt&&!seen.size)return 'no_cells';
   if(new Set(studentIds).size!==studentIds.length||studentIds.some(id=>!seen.has(id)))bad();
   return true;
 }
