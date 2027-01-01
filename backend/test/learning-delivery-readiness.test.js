@@ -68,3 +68,15 @@ test('every scope and session must agree and be uniquely identified',()=>{
     ...['a1','1a','000','1234567890123456789'].map(student_id=>({...base,data:[cell,{...cell,student_id}]}))])
     assert.throws(()=>check(payload),error);
 });
+test('Non-text timestamps and trailing content never count as verified',()=>{
+  const now=start-8*hour;
+  for(const bad of [['2026-12-31T04:00:00Z'],'2026-12-31 04:00:00Z '])
+    assert.equal(inspect(now,bad).reason,'unverified');
+});
+test('Ignore empty or unrelated cells, but require an identified cell in the scoped session',()=>{
+  const meta={class_sessions:[{id:65,course_class_id:45,status:1}]};
+  const row={class_session_id:65,student_id:123};
+  const check=data=>verifiedSessionMembers({meta,data},'45','65',['123']);
+  assert.equal(check([null,row]),true);
+  assert.throws(()=>check([null]),{code:'MAKEUP_ROSTER_UNVERIFIED'});
+});
