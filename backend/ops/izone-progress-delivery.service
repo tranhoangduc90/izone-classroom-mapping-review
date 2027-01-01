@@ -1,0 +1,23 @@
+[Unit]
+Description=Progress Log delivery alerts for Team AI
+After=docker.service network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -B /opt/izone-progress-delivery/current/delivery_alert.py --serve
+Restart=on-failure
+RestartSec=60
+StateDirectory=izone-progress-delivery
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target
