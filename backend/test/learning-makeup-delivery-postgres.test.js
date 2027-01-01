@@ -91,6 +91,6 @@ test('Giao bù từ danh sách mới, đổi người cùng sĩ số, thiếu ô
     assert.equal(rows.rowCount,1);
     assert.equal(rows.rows[0].makeup_reason,target.makeupReason);
     assert.equal(rows.rows[0].closes_at-rows.rows[0].opens_at,86400000);
-    assert.equal((await pool.query('SELECT * FROM learning.assignment_roster')).rowCount,15);
+    assert.deepEqual((await pool.query('SELECT erp_student_contact_id FROM learning.form_assignment_roster ORDER BY 1')).rows.map(row=>Number(row.erp_student_contact_id)),Array.from({length:15},(_,i)=>9002+i));
   }finally{await f.close();}
 });
